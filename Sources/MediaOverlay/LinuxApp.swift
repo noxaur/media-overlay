@@ -1,21 +1,85 @@
 #if os(Linux)
 import Foundation
 import LinuxAdapter
+import OverlayCairo
 import OverlayCore
 import PlatformInterface
 
-/// Until the Linux presentation layer lands, the record plays in the terminal:
-/// the shared core runs for real on MPRIS and the PipeWire monitor, and one status line shows its state.
-///   media-overlay --capabilities   what this desktop allows and what is built
-///   keys (then Enter): p play/pause, n next, b previous, f/r wind ±10 s, q quit
+/// The Linux composition root: the shared core on MPRIS and the PipeWire monitor, drawn with Cairo
+/// in a layer-shell overlay, with a tray icon. Without a display (or layer-shell) it falls back to the terminal.
+///   media-overlay                  the floating record
+///   media-overlay --capabilities   what this desktop allows and what works
+///   media-overlay --terminal       now playing + spectrum in the terminal; p, n, b, f, r, q then Enter
 enum LinuxApp {
     static func main() {
+        let args = CommandLine.arguments
+        let gui = !args.contains("--terminal") && GtkRuntime.start()
         let platform = LinuxPlatform()
-        if CommandLine.arguments.contains("--capabilities") {
+        if args.contains("--capabilities") {
             report(platform)
             exit(0)
         }
+        guard gui else {
+            if !args.contains("--terminal") { print("No Wayland or X11 display with layer-shell here, so the record plays in the terminal.\n") }
+            runInTerminal(platform)
+        }
+        runOverlay(platform)
+    }
+
+    // MARK: overlay
+
+    static func runOverlay(_ platform: LinuxPlatform) -> Never {
+        let model = Model(media: platform.makeMedia(), audio: platform.makeAudio())
+        let scene = CairoScene(model: model)
+        guard let surface = LayerSurface(platform: platform,
+                                         size: CGSize(width: Metrics.windowWidth, height: Metrics.windowHeight),
+                                         draw: { cr, w, h in scene.draw(cr, width: w, height: h) }) else {
+            print("This session has no wlr-layer-shell, so the record plays in the terminal.\n")
+            runInTerminal(platform)
+        }
+        platform.discHitRadius = Double(Metrics.discDiameter / 2) * 1.18
+        platform.renderTrayIcon = { cr, size in TrayIcon.draw(model, cr, size: size) }
+        platform.trayTooltip = {
+            let info = model.info
+            let player = model.deck.media.appName.map { " · \($0)" } ?? ""
+            return (info.title, (info.artist.isEmpty ? "" : info.artist) + player)
+        }
+        model.onTick = { [unowned surface] in surface.redraw() }
+        for line in platform.applyHyprlandRules() where ProcessInfo.processInfo.environment["MO_DEBUG"] != nil {
+            FileHandle.standardError.write("layerrule \(line)\n".data(using: .utf8)!)
+        }
+        let controller = OverlayController(model: model, platform: platform, surface: surface)
+        withExtendedLifetime(controller) { GtkRuntime.run() }
+    }
+
+    // MARK: capabilities
+
+    static func report(_ platform: LinuxPlatform) {
+        print("Media Overlay on \(platform.desktop)\n")
+        print("The desktop allows:\n\(indent(platform.desktop.allowed))\n")
+        print("Working in this build:\n\(indent(platform.capabilities))\n")
+        let policy = DockingPolicy(capabilities: platform.capabilities)
+        let docks = [("floating", Dock.free), ("tucked into an edge", .left), ("in the tray", .menubar)]
+            .filter { policy.allows($0.1) }.map(\.0)
+        print("Homes the record can have here: \(docks.joined(separator: ", "))")
+        if let h = platform.hyprland {
+            print("\nHyprland IPC: \(h.socketPath)")
+            for s in platform.screenSpace.screens {
+                let m = s.monitor
+                print("  \(m.name)\(m.focused ? " (focused)" : ""): \(Int(m.logicalFrame.width))×\(Int(m.logicalFrame.height)) at \(Int(m.x)),\(Int(m.y)), scale \(m.scale), bar \(Int(m.insets.top)) px")
+            }
+        }
+    }
+
+    private static func indent(_ c: PlatformCapabilities) -> String {
+        c.description.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n")
+    }
+
+    // MARK: terminal
+
+    static func runInTerminal(_ platform: LinuxPlatform) -> Never {
         report(platform)
+        print("")
         let model = Model(media: platform.makeMedia(), audio: platform.makeAudio())
         var last: Double = 0
         platform.startFrameClock { t in
@@ -26,20 +90,6 @@ enum LinuxApp {
         }
         readCommands(model)
         dispatchMain()
-    }
-
-    static func report(_ platform: LinuxPlatform) {
-        print("Media Overlay on \(platform.desktop)\n")
-        print("The desktop allows:\n\(indent(platform.desktop.allowed))\n")
-        print("Working in this build:\n\(indent(platform.capabilities))\n")
-        let policy = DockingPolicy(capabilities: platform.desktop.allowed)
-        let docks = [("floating", Dock.free), ("tucked into an edge", .left), ("in the menu bar / tray", .menubar)]
-            .filter { policy.allows($0.1) }.map(\.0)
-        print("Homes the record can have here: \(docks.joined(separator: ", "))\n")
-    }
-
-    private static func indent(_ c: PlatformCapabilities) -> String {
-        c.description.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n")
     }
 
     private static func draw(_ m: Model) {

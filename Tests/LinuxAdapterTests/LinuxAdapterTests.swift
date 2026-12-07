@@ -1,33 +1,56 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 @testable import LinuxAdapter
 import PlatformInterface
 import Testing
 
 @Suite struct DesktopDetectionTests {
-    func detect(_ env: [String: String], omarchyDir: Bool = false) -> LinuxDesktop {
-        LinuxDesktop.detect(env: env.merging(["HOME": "/home/me"]) { a, _ in a },
-                            fileExists: { omarchyDir && $0 == "/home/me/.local/share/omarchy" })
+    func detect(_ env: [String: String], omarchyPath: String? = nil, trayHost: Bool = false) -> LinuxDesktop {
+        LinuxDesktop.detect(env: env.merging(["HOME": "/home/me"]) { a, _ in a }, trayHost: trayHost,
+                            fileExists: { $0 == omarchyPath })
     }
 
-    @Test func omarchy() {
-        let d = detect(["XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland", "HYPRLAND_INSTANCE_SIGNATURE": "x"], omarchyDir: true)
+    static let hyprland = ["XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland", "HYPRLAND_INSTANCE_SIGNATURE": "x"]
+
+    @Test func omarchy4() {
+        // Omarchy 4 is a system package with OMARCHY_PATH set and its own Quickshell bar as the tray host.
+        let d = detect(Self.hyprland.merging(["OMARCHY_PATH": "/usr/share/omarchy"]) { a, _ in a }, trayHost: true)
         #expect(d.shell == .hyprland && d.isOmarchy && d.session == .wayland)
         #expect(d.allowed.freePlacement)       // layer-shell
-        #expect(d.allowed.statusArea)          // Waybar tray
-        #expect(!d.allowed.offscreenPlacement) // layer surfaces stay on the output
+        #expect(d.allowed.statusArea)          // the bar's tray
+        #expect(d.allowed.offscreenPlacement)  // Hyprland leaves layer surfaces past the monitor edge
         #expect(!d.allowed.globalClickMonitor)
         #expect(d.description == "Omarchy (Hyprland) on Wayland")
+    }
+
+    @Test func omarchyFromItsInstallPaths() {
+        #expect(detect(Self.hyprland, omarchyPath: "/usr/share/omarchy").isOmarchy)
+        #expect(detect(Self.hyprland, omarchyPath: "/home/me/.local/share/omarchy").isOmarchy)
+        #expect(!detect(Self.hyprland).isOmarchy)
+    }
+
+    @Test func trayNeedsAHost() {
+        // No StatusNotifierWatcher (a bar without a tray module): nowhere to live but the desktop.
+        #expect(!detect(Self.hyprland).allowed.statusArea)
+        #expect(detect(Self.hyprland, trayHost: true).allowed.statusArea)
     }
 
     @Test func gnomeWayland() {
         let d = detect(["XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"])
         #expect(d.shell == .gnome)
-        #expect(!d.allowed.freePlacement && !d.allowed.statusArea)
+        #expect(!d.allowed.freePlacement && !d.allowed.statusArea && !d.allowed.offscreenPlacement)
         #expect(d.allowed.mediaControl && d.allowed.systemAudio)
     }
 
+    @Test func swayKeepsLayersOnScreen() {
+        let d = detect(["XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "sway", "SWAYSOCK": "/tmp/s"])
+        #expect(d.allowed.freePlacement && !d.allowed.offscreenPlacement)
+    }
+
     @Test func kdeX11() {
-        let d = detect(["XDG_SESSION_TYPE": "x11", "DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "KDE"])
+        let d = detect(["XDG_SESSION_TYPE": "x11", "DISPLAY": ":0", "XDG_CURRENT_DESKTOP": "KDE"], trayHost: true)
         #expect(d.session == .x11 && d.shell == .kde)
         #expect(d.allowed == .all)
     }
@@ -36,6 +59,50 @@ import Testing
         let d = detect([:])
         #expect(d.session == .unknown && d.shell == .unknown)
         #expect(!d.allowed.freePlacement && !d.allowed.clickThrough)
+    }
+}
+
+/// The monitors on the machine this was built on: a 1.25× laptop-sized panel in the middle, one either side.
+@Suite struct ScreenSpaceTests {
+    static let json = """
+    [{"id":0,"name":"HDMI-A-1","x":-1920,"y":80,"width":1920,"height":1200,"scale":1.00,"transform":0,"reserved":[0,26,0,0],"focused":false},
+     {"id":1,"name":"DP-1","x":2048,"y":0,"width":1920,"height":1080,"scale":1.00,"transform":0,"reserved":[0,26,0,0],"focused":false},
+     {"id":2,"name":"DP-2","x":0,"y":0,"width":2560,"height":1440,"scale":1.25,"transform":0,"reserved":[0,26,0,0],"focused":true}]
+    """
+    let space = ScreenSpace(monitors: HyprMonitor.parse(Data(json.utf8)))
+
+    @Test func parsesHyprctlMonitors() {
+        #expect(space.monitors.map(\.name) == ["HDMI-A-1", "DP-1", "DP-2"])
+        // Hyprland gives physical pixels; the layout is in logical ones.
+        #expect(space.monitors[2].logicalFrame == CGRect(x: 0, y: 0, width: 2048, height: 1152))
+    }
+
+    @Test func flipsToYUp() {
+        // The lowest monitor bottom (HDMI-A-1, 80 + 1200) becomes y = 0.
+        #expect(space.bottom == 1280)
+        #expect(space.toCore(CGPoint(x: 10, y: 0)) == CGPoint(x: 10, y: 1280))
+        #expect(space.fromCore(space.toCore(CGPoint(x: 5, y: 7))) == CGPoint(x: 5, y: 7))
+    }
+
+    @Test func barBecomesTheMenuBar() {
+        let s = space.screens[2]
+        #expect(s.frame == CGRect(x: 0, y: 128, width: 2048, height: 1152))
+        #expect(s.visible == CGRect(x: 0, y: 128, width: 2048, height: 1126))
+        #expect(s.barBottom == CGFloat(1280 - 26))
+    }
+
+    @Test func rotatedMonitorSwapsSides() {
+        let m = HyprMonitor(name: "X", x: 0, y: 0, width: 1920, height: 1080, transform: 1)
+        #expect(m.logicalFrame.size == CGSize(width: 1080, height: 1920))
+    }
+
+    @Test func tuckedRecordStaysOnItsMonitor() {
+        // Tucked past DP-2's right edge, the centre is 128 px into DP-1: the surface stays on DP-2.
+        #expect(space.monitor(for: CGPoint(x: 2176, y: 500), current: "DP-2")?.name == "DP-2")
+        // Dragged well onto DP-1, it moves over.
+        #expect(space.monitor(for: CGPoint(x: 2400, y: 500), current: "DP-2")?.name == "DP-1")
+        // With no current monitor, the one under the centre.
+        #expect(space.monitor(for: CGPoint(x: 2176, y: 500), current: nil)?.name == "DP-1")
     }
 }
 

@@ -18,16 +18,24 @@ public struct LinuxDesktop: Equatable, CustomStringConvertible {
 
     public var session: Session
     public var shell: Shell
-    /// Omarchy: Hyprland with Waybar, which has a tray.
+    /// Omarchy: Hyprland with Omarchy's own bar (a Quickshell shell since 4.x, Waybar before), both with a tray.
     public var isOmarchy: Bool
+    /// A StatusNotifierWatcher is on the session bus, so a tray will show our icon
+    /// (Waybar, the Omarchy shell, KDE, GNOME with the AppIndicator extension…).
+    public var trayHost: Bool
 
-    public init(session: Session, shell: Shell, isOmarchy: Bool) {
+    public init(session: Session, shell: Shell, isOmarchy: Bool, trayHost: Bool = false) {
         self.session = session
         self.shell = shell
         self.isOmarchy = isOmarchy
+        self.trayHost = trayHost
     }
 
+    /// Paths an Omarchy install leaves: the system package (4.x) and the older git checkout in the home folder.
+    static let omarchyPaths = ["/usr/share/omarchy", "/.local/share/omarchy"]
+
     public static func detect(env: [String: String] = ProcessInfo.processInfo.environment,
+                              trayHost: Bool = false,
                               fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> LinuxDesktop {
         let type = env["XDG_SESSION_TYPE"]?.lowercased()
         let session: Session
@@ -57,8 +65,10 @@ public struct LinuxDesktop: Equatable, CustomStringConvertible {
         }
 
         let home = env["HOME"] ?? ""
-        let omarchy = env["OMARCHY_PATH"] != nil || (!home.isEmpty && fileExists(home + "/.local/share/omarchy"))
-        return LinuxDesktop(session: session, shell: shell, isOmarchy: omarchy && shell == .hyprland)
+        let omarchy = env["OMARCHY_PATH"] != nil
+            || fileExists(omarchyPaths[0])
+            || (!home.isEmpty && fileExists(home + omarchyPaths[1]))
+        return LinuxDesktop(session: session, shell: shell, isOmarchy: omarchy && shell == .hyprland, trayHost: trayHost)
     }
 
     /// What this desktop permits, whatever this build implements.
@@ -73,13 +83,16 @@ public struct LinuxDesktop: Equatable, CustomStringConvertible {
             c.freePlacement = true
             c.offscreenPlacement = true
             c.globalClickMonitor = true
-            c.statusArea = shell != .gnome   // GNOME has no tray without an extension
+            c.statusArea = trayHost
         case .wayland:
-            // Plain toplevels can't choose their position; layer-shell surfaces can, but stay on the output.
+            // Plain toplevels can't choose their position; layer-shell surfaces can.
             c.freePlacement = shell.hasLayerShell
-            c.offscreenPlacement = false
+            // Hyprland places a layer surface wherever its margins say, past the monitor edge included
+            // (checked on Hyprland 0.57). Others clamp or are untested.
+            c.offscreenPlacement = shell == .hyprland
             c.globalClickMonitor = false
-            c.statusArea = shell == .kde || shell == .sway || shell == .hyprland && isOmarchy
+            // Whatever the desktop, the tray is whoever runs a StatusNotifierWatcher.
+            c.statusArea = trayHost
         case .unknown:
             break
         }
