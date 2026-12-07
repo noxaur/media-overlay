@@ -19,9 +19,12 @@ jobs:
   # The shared core, the platform interface and the Linux adapter must keep building on Linux.
   linux:
     runs-on: ubuntu-latest
-    container: swift:6.1
+    # Noble for GTK 4.14 and gtk4-layer-shell, which the overlay and tray need.
+    container: swift:6.1-noble
     steps:
       - uses: actions/checkout@v5
+      - name: Install GTK 4 and gtk4-layer-shell
+        run: apt-get update && apt-get install -y --no-install-recommends libgtk-4-dev libgtk4-layer-shell-dev pkg-config
       - name: Build
         run: swift build
       - name: Test
