@@ -62,7 +62,7 @@ struct DiscBody: View {
         let H = simd_normalize(L + SIMD3(0, 0, 1))
         let diffuse = max(0, simd_dot(N, simd_normalize(SIMD3(L.x, L.y, max(L.z, 0.2)))))
         let brightness = min(1.0, max(0.80, light.ambient + 0.45 + light.intensity * diffuse * 0.5))
-        let tint = mix(SIMD3(1, 1, 1), light.color, 0.22) * brightness
+        let tint = mix(SIMD3(1, 1, 1), light.color, 0.11) * brightness
         let spec = pow(max(0, simd_dot(N, H)), 6) * light.intensity
         let lightAngle = atan2(-L.y, L.x)  // SwiftUI angle (y down) the light comes from
         let tiltPhase = (m.tiltX.x - m.tiltY.x) * 0.035
@@ -181,15 +181,18 @@ struct CoverArt: View {
         } else {
             // A warm, grainy default cover in the spirit of a film-score CD.
             ZStack {
-                MeshGradient(width: 3, height: 3, points: [
-                    [0, 0], [0.5, 0], [1, 0],
-                    [0, 0.5], [0.62, 0.42], [1, 0.5],
-                    [0, 1], [0.5, 1], [1, 1],
+                // A still frame of the sbrf shader: sunlit yellow and gold, a soft mauve fold, a violet corner.
+                MeshGradient(width: 4, height: 4, points: [
+                    [0, 0], [0.30, 0], [0.68, 0], [1, 0],
+                    [0, 0.34], [0.30, 0.36], [0.62, 0.26], [1, 0.34],
+                    [0, 0.66], [0.40, 0.70], [0.74, 0.58], [1, 0.70],
+                    [0, 1], [0.34, 1], [0.70, 1], [1, 1],
                 ], colors: [
-                    Color(red: 1.00, green: 0.78, blue: 0.30), Color(red: 1.00, green: 0.58, blue: 0.22), Color(red: 0.96, green: 0.36, blue: 0.30),
-                    Color(red: 0.98, green: 0.50, blue: 0.24), Color(red: 0.92, green: 0.30, blue: 0.40), Color(red: 0.70, green: 0.20, blue: 0.48),
-                    Color(red: 0.45, green: 0.20, blue: 0.55), Color(red: 0.28, green: 0.18, blue: 0.52), Color(red: 0.12, green: 0.12, blue: 0.36),
-                ])
+                    hex(0x9F7EA0), hex(0xCFA575), hex(0xFDE604), hex(0xFCFC00),
+                    hex(0xAF8B8E), hex(0xDDA844), hex(0xFCFC00), hex(0xFDE604),
+                    hex(0xEEB94E), hex(0xFDD419), hex(0xFCC41B), hex(0x9F7EA0),
+                    hex(0xCFA575), hex(0xEEB94E), hex(0x8F72A0), hex(0x4834F3),
+                ], smoothsColors: true)
                 GrainOverlay()
             }
         }
@@ -204,7 +207,7 @@ struct GrainOverlay: View {
                 let x = rng.next() * size.width, y = rng.next() * size.height
                 let v = rng.next()
                 ctx.fill(Path(CGRect(x: x, y: y, width: 1, height: 1)),
-                         with: .color(v > 0.5 ? .white.opacity(0.07) : .black.opacity(0.10)))
+                         with: .color(v > 0.5 ? .white.opacity(0.05) : .black.opacity(0.05)))
             }
         }
         .allowsHitTesting(false)
@@ -220,8 +223,9 @@ struct LabelPrint: View {
             .tracking(-D * 0.002)
             .lineLimit(1)
             .minimumScaleFactor(0.4)
-            .foregroundStyle(.white.opacity(0.62))
-            .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
+            // White on a real cover, warm brown ink on the yellow default.
+            .foregroundStyle(info.artwork == nil ? hex(0x5A3A12).opacity(0.6) : .white.opacity(0.62))
+            .shadow(color: .black.opacity(info.artwork == nil ? 0 : 0.25), radius: 1, y: 0.5)
             .frame(width: D * 0.6)
             .offset(y: -D * 0.30)
     }
@@ -420,3 +424,7 @@ struct Ring: Shape {
 
 func rgb(_ v: SIMD3<Double>) -> Color { Color(red: v.x, green: v.y, blue: v.z) }
 
+
+func hex(_ v: UInt32) -> Color {
+    Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
+}

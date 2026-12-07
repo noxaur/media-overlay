@@ -15,25 +15,28 @@ final class SystemAudio {
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "media-overlay.tap", qos: .userInteractive)
+    private let control = DispatchQueue(label: "media-overlay.tap-control", qos: .utility)
     private var listener: AudioObjectPropertyListenerBlock?
 
     init() {
         ring = .allocate(capacity: SystemAudio.ringSize)
         ring.initialize(repeating: 0, count: SystemAudio.ringSize)
-        start()
+        // Starting the tap can block until the user answers the System Audio Recording prompt,
+        // so it never runs on the main thread.
+        control.async { [weak self] in self?.start() }
         // Follow the output when you switch to headphones, AirPods, etc.
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
                                               mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            DispatchQueue.main.async { self?.stop(); self?.start() }
+            self?.control.async { self?.stop(); self?.start() }
         }
         listener = block
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, block)
     }
 
     deinit {
-        stop()
+        control.sync { stop() }
         ring.deallocate()
     }
 
