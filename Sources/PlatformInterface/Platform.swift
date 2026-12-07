@@ -70,6 +70,8 @@ public protocol Platform: AnyObject {
     var mainDisplay: Display? { get }
     var mouseLocation: CGPoint { get }
     var preferences: PreferenceStore { get }
+    /// What people call the status area here, for menus: "menu bar" on macOS, "tray" on Linux.
+    var statusAreaName: String { get }
 
     func makeMedia() -> MediaController
     func makeAudio() -> AudioSource
@@ -84,6 +86,7 @@ public protocol Platform: AnyObject {
 
 extension Platform {
     public var mainDisplay: Display? { displays.first }
+    public var statusAreaName: String { "menu bar" }
 
     /// The display holding `p`, or the nearest one.
     public func display(at p: CGPoint) -> Display? {

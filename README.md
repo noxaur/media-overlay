@@ -45,23 +45,46 @@ The app is split into layers, so a new platform only means a new adapter:
 
 | Layer | Module | What it holds |
 | --- | --- | --- |
-| Presentation | `OverlayUI` | The floating record, the edge tab and the menu bar icon (SwiftUI). |
+| Presentation | `OverlayUI` | The floating record, the edge tab and the menu bar icon (SwiftUI, macOS). |
+| Presentation | `OverlayCairo` | The same record, tab and tray icon drawn with Cairo and Pango (Linux). |
 | Shared application core | `OverlayCore` | Playback and winding (`Deck`), frame state (`Model`), gestures and docking (`OverlayController`, `DockingPolicy`), audio analysis, sky lighting. |
 | Platform abstraction | `PlatformInterface` | Protocols for media, audio, windows, the status area and capabilities. |
 | macOS adapter | `MacAdapter` | MediaRemote bridge, Core Audio process tap, `NSPanel`, `NSStatusItem`. |
-| Linux adapter | `LinuxAdapter` | MPRIS through `playerctl`, the PipeWire/PulseAudio monitor, desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). |
+| Linux adapter | `LinuxAdapter` | MPRIS through `playerctl`, the PipeWire/PulseAudio monitor, a GTK 4 wlr-layer-shell surface, a StatusNotifierItem tray icon, Hyprland IPC, desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). |
 
 `Sources/MediaOverlay` is the composition root: it picks the adapter for the platform it was built on and wires it to the core and the UI.
 
 The core never asks which OS it is on. It reads `PlatformCapabilities` instead: edge tucking needs windows that can sit anywhere and hang off screen, and the menu bar home needs a status area. On plain GNOME Wayland the record can only float; on Omarchy it can float and live in the Waybar tray.
 
-### Linux status
+### Linux
 
-The core and the Linux adapter build and run on Linux. Now Playing, play and pause, winding, and audio analysis all work through MPRIS and the audio monitor. The overlay window and tray icon don't exist yet, so for now the record plays in the terminal:
+On Linux the record floats in a wlr-layer-shell overlay (GTK 4 and gtk4-layer-shell), drawn with Cairo, and lives in the tray through a StatusNotifierItem. It is built and tested on Omarchy 4.6 (Hyprland 0.57, the Omarchy shell's tray):
 
 ```sh
+swift run MediaOverlay                  # the floating record
 swift run MediaOverlay --capabilities   # what this desktop allows, and what works
-swift run MediaOverlay                  # now playing + spectrum; p, n, b, f, r, q then Enter
+swift run MediaOverlay --terminal       # now playing + spectrum in the terminal; p, n, b, f, r, q then Enter
 ```
 
-Needs `playerctl`, plus `parec` or `pw-record` for the scribble.
+Needs `playerctl`, `gtk4`, `gtk4-layer-shell`, and `parec` or `pw-record` for the scribble. On Arch: `pacman -S playerctl gtk4 gtk4-layer-shell libpulse`.
+
+What each desktop gets:
+
+| | Float | Tuck into an edge | Tray |
+| --- | --- | --- | --- |
+| Omarchy, Hyprland (tested) | yes | yes | yes, with any StatusNotifierItem tray |
+| Sway, KDE on Wayland (untested) | should, through layer-shell | no: treated as keeping layer surfaces on screen | with a tray |
+| GNOME on Wayland | terminal only: no layer-shell | no | no |
+| X11 | terminal only for now: no X11 overlay yet | no | no |
+
+Hyprland's IPC fills in what Wayland keeps from apps: the monitor layout, where the bars are (the "menu bar" the record drops into), and the pointer, so clicks fall through everywhere but the disc. At start the app adds a runtime layer rule (`hyprctl eval`, nothing written to your config) so Hyprland doesn't animate the overlay as it moves. To set it yourself in `~/.config/hypr/hyprland.lua`:
+
+```lua
+hl.layer_rule({ match = { namespace = "^(media-overlay)$" }, no_anim = true, animation = "none" })
+```
+
+On Omarchy the tray shows pinned icons and keeps the rest in its drawer. Open the drawer's manage popup and pin Media Overlay to see the record in the bar.
+
+Wayland doesn't let an app watch clicks in other apps, so a record dropped down from the tray closes with another click on the icon (or Esc, once you've clicked the record), not with a click elsewhere. A record tucked into an edge shared with another monitor stays on its own monitor, because a layer surface shows on one output only.
+
+Preferences live in `~/.config/media-overlay/preferences.json`. `MO_DEBUG=1` logs pointer and input-region events.

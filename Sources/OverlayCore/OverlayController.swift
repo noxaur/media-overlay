@@ -308,9 +308,17 @@ public final class OverlayController: OverlayInputHandler {
         }
     }
 
+    /// The display a tucked record belongs to. Its centre hangs past the edge, maybe over a neighbouring
+    /// display; the tab itself is on the record's own.
+    private func tabDisplay(_ side: Dock) -> Display? {
+        let edge = side == .right ? cx.x - policy.hideDistance - 1 : cx.x + policy.hideDistance + 1
+        return platform.display(at: CGPoint(x: edge, y: cy.x))
+    }
+
     private func stash(_ side: Dock, y: CGFloat? = nil) {
         let c = CGPoint(x: cx.x, y: cy.x)
-        guard side.isTucked, policy.canTuck, let vf = platform.display(at: c)?.visibleFrame else { return }
+        let display = model.dock.isTucked ? tabDisplay(model.dock) : platform.display(at: c)
+        guard side.isTucked, policy.canTuck, let vf = display?.visibleFrame else { return }
         target = policy.tuckedCenter(side: side, y: y ?? cy.x, visibleFrame: vf)
         model.dock = side
         let limit = side == .right ? vf.maxX + policy.hideDistance : vf.minX - policy.hideDistance
@@ -318,9 +326,8 @@ public final class OverlayController: OverlayInputHandler {
     }
 
     private func unstash() {
-        let c = CGPoint(x: cx.x, y: cy.x)
-        guard let vf = platform.display(at: c)?.visibleFrame else { return }
         let side = model.dock
+        guard let vf = tabDisplay(side)?.visibleFrame else { return }
         model.dock = .free
         target = CGPoint(x: side == .left ? vf.minX + r + 60 : vf.maxX - r - 60, y: cy.x)
     }
@@ -367,8 +374,9 @@ public final class OverlayController: OverlayInputHandler {
 
     /// Drops the record down out of the icon, hanging just under the menu bar.
     private func openFromMenubar() {
-        guard model.dock == .menubar, let a = statusItem?.anchor,
-              let display = platform.display(at: a), let bottom = display.menuBarBottom else { return }
+        guard model.dock == .menubar, let a = statusItem?.anchor, let display = platform.display(at: a) else { return }
+        // Without the bar's geometry, hang it from the top of the usable area.
+        let bottom = display.menuBarBottom ?? display.visibleFrame.maxY
         let vf = display.visibleFrame
         menubarOpen = true
         model.menubarGoal = 0
@@ -446,7 +454,8 @@ public final class OverlayController: OverlayInputHandler {
             m.append(MenuEntry(model.dock == .free ? "Tuck into edge" : "Bring back", shortcut: "h") { [weak self] in self?.toggleStash() })
         }
         if policy.canLiveInMenubar {
-            m.append(MenuEntry(model.dock == .menubar ? "Take out of menu bar" : "Keep in menu bar", shortcut: "m") { [weak self] in
+            let home = platform.statusAreaName
+            m.append(MenuEntry(model.dock == .menubar ? "Take out of \(home)" : "Keep in \(home)", shortcut: "m") { [weak self] in
                 self?.toggleMenubar()
             })
         }

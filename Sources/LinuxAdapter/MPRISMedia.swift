@@ -32,6 +32,53 @@ struct MPRISUpdate: Equatable {
     }
 }
 
+/// Which of several MPRIS players the record follows: the one you hear. Stay on the current player while it plays;
+/// otherwise take whichever most recently started playing; with nothing playing, keep the current one so it can resume.
+struct PlayerSelection {
+    private(set) var players: [String: MPRISUpdate] = [:]
+    private(set) var current: String?
+    /// When each player last started playing, as a running count.
+    private var startedAt: [String: Int] = [:]
+    /// When each player's position was reported, so a cached one can be carried forward on a switch.
+    private(set) var reportedAt: [String: TimeInterval] = [:]
+    private var clock = 0
+
+    var chosen: MPRISUpdate? { current.flatMap { players[$0] } }
+
+    /// One player changed. A player with no title (a stopped browser tab) doesn't count.
+    mutating func update(_ u: MPRISUpdate) {
+        record(u)
+        choose()
+    }
+
+    /// Every player there is right now, from `playerctl --all-players`; the ones missing have gone away.
+    mutating func sync(_ all: [MPRISUpdate]) {
+        let present = Set(all.map(\.instance))
+        for name in players.keys where !present.contains(name) { players[name] = nil }
+        all.forEach { record($0) }
+        choose()
+    }
+
+    private mutating func record(_ u: MPRISUpdate) {
+        let wasPlaying = players[u.instance]?.playing ?? false
+        players[u.instance] = u.title.isEmpty ? nil : u
+        reportedAt[u.instance] = u.title.isEmpty ? nil : Date().timeIntervalSince1970
+        if u.playing && !wasPlaying && !u.title.isEmpty {
+            clock += 1
+            startedAt[u.instance] = clock
+        }
+    }
+
+    private mutating func choose() {
+        if let c = current, players[c]?.playing == true { return }
+        if let latest = players.values.filter(\.playing).max(by: { startedAt[$0.instance, default: 0] < startedAt[$1.instance, default: 0] }) {
+            current = latest.instance
+        } else if current == nil || players[current!] == nil {
+            current = players.keys.sorted().first
+        }
+    }
+}
+
 /// Whatever Linux is playing, over MPRIS. Uses `playerctl`, which ships with Omarchy and most desktops,
 /// rather than linking a D-Bus library.
 public final class MPRISMedia: MediaController {
@@ -50,12 +97,19 @@ public final class MPRISMedia: MediaController {
     private var instance: String?
     private var artURL = ""
     private var follower: StreamingProcess?
-    private var lines = LineBuffer()
+    private var lines = RecordFramer()
+    private var selection = PlayerSelection()
+    private var syncing = false
 
-    public init() {
-        playerctl = which("playerctl")
+    public convenience init() { self.init(following: true) }
+
+    /// `following: false` builds one that never starts playerctl, for tests.
+    init(following: Bool) {
+        playerctl = following ? which("playerctl") : nil
         available = playerctl != nil
         follow()
+        // Following only reports changes; a player that quits says nothing, so look at the whole list now and then.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.periodicSync() }
     }
 
     // MARK: commands
@@ -88,27 +142,57 @@ public final class MPRISMedia: MediaController {
 
     // MARK: following the player
 
+    /// Follows every player, not just playerctl's pick, which sticks to the first player it sees
+    /// even while it is paused and another one plays.
     private func follow() {
         guard let playerctl else { return }
-        follower = StreamingProcess(playerctl, ["--follow", "metadata", "--format", MPRISUpdate.format], onData: { [weak self] d in
+        sync()
+        follower = StreamingProcess(playerctl, ["--all-players", "--follow", "metadata", "--format", MPRISUpdate.format], onData: { [weak self] d in
             DispatchQueue.main.async { self?.consume(d) }
         }, onExit: { [weak self] in
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.follow() }
         })
     }
 
+    private func periodicSync() {
+        sync()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.periodicSync() }
+    }
+
+    /// Every player's state at once.
+    private func sync() {
+        guard let playerctl, !syncing else { return }
+        syncing = true
+        runCapturing(playerctl, ["--all-players", "metadata", "--format", MPRISUpdate.format]) { [weak self] out in
+            guard let self else { return }
+            self.syncing = false
+            var framer = RecordFramer()
+            self.selection.sync(framer.append(out + Data([0x0A])).compactMap { $0.flatMap(MPRISUpdate.parse) })
+            self.apply(self.selection.chosen)
+        }
+    }
+
     private func consume(_ d: Data) {
-        for line in lines.append(d) {
-            if let u = MPRISUpdate.parse(line) { apply(u) } else if line.isEmpty { apply(nil) }
+        for record in lines.append(d) {
+            guard let line = record else { sync(); continue }
+            if let u = MPRISUpdate.parse(line) {
+                let before = selection.current
+                selection.update(u)
+                // Only the chosen player's own news (or a new choice) moves the clock; others' updates don't.
+                if selection.current != before || u.instance == selection.current {
+                    apply(selection.chosen, at: selection.chosen.flatMap { selection.reportedAt[$0.instance] })
+                }
+            }
         }
     }
 
     /// nil: the player went away.
-    func apply(_ u: MPRISUpdate?) {
+    /// `at`: when the player reported `u.position`; now when nil.
+    func apply(_ u: MPRISUpdate?, at reported: TimeInterval? = nil) {
         guard let u, !u.title.isEmpty else {
             let had = info.title != TrackInfo.nothing.title
             info = .nothing
-            clock.playing = false
+            clock = PlaybackClock()
             instance = nil
             appName = nil
             artURL = ""
@@ -119,7 +203,7 @@ public final class MPRISMedia: MediaController {
         appName = u.player.isEmpty ? nil : u.player.prefix(1).uppercased() + u.player.dropFirst()
         clock.playing = u.playing
         clock.duration = u.duration
-        clock.report(position: u.position)
+        clock.report(position: u.position, at: reported)
 
         let changed = u.title != info.title || u.artist != info.artist || u.artURL != artURL
         info.title = u.title
