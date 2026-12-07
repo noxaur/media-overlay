@@ -1,15 +1,15 @@
+#if os(macOS)
 import AudioToolbox
 import CoreAudio
 import Foundation
+import PlatformInterface
 
 /// Listens to everything the Mac plays through a Core Audio process tap (macOS 14.2+),
 /// so the scribble can react to Spotify, YouTube or anything else.
 /// The first start asks for "System Audio Recording" permission; until granted the samples are silent.
-final class SystemAudio {
-    static let ringSize = 8192
-    private let ring: UnsafeMutablePointer<Float>
-    private var writeIndex = 0
-    private(set) var sampleRate: Double = 48_000
+public final class ProcessTapAudio: AudioSource {
+    private let ring = SampleRing()
+    public private(set) var sampleRate: Double = 48_000
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
@@ -18,9 +18,7 @@ final class SystemAudio {
     private let control = DispatchQueue(label: "media-overlay.tap-control", qos: .utility)
     private var listener: AudioObjectPropertyListenerBlock?
 
-    init() {
-        ring = .allocate(capacity: SystemAudio.ringSize)
-        ring.initialize(repeating: 0, count: SystemAudio.ringSize)
+    public init() {
         // Starting the tap can block until the user answers the System Audio Recording prompt,
         // so it never runs on the main thread.
         control.async { [weak self] in self?.start() }
@@ -37,15 +35,11 @@ final class SystemAudio {
 
     deinit {
         control.sync { stop() }
-        ring.deallocate()
     }
 
     /// Copies the most recent `count` samples (mono) into `dst`.
-    func latestSamples(into dst: UnsafeMutablePointer<Float>, count: Int) {
-        let w = writeIndex
-        for i in 0..<count {
-            dst[i] = ring[(w - count + i + SystemAudio.ringSize) & (SystemAudio.ringSize - 1)]
-        }
+    public func latestSamples(into dst: UnsafeMutablePointer<Float>, count: Int) {
+        ring.latest(into: dst, count: count)
     }
 
     private func start() {
@@ -87,29 +81,24 @@ final class SystemAudio {
         }
 
         let ring = self.ring
-        let status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { [weak self] _, input, _, _, _ in
-            guard let self else { return }
+        let status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { _, input, _, _, _ in
             let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             guard let first = buffers.first, let d0 = first.mData?.assumingMemoryBound(to: Float.self) else { return }
-            var w = self.writeIndex
             if interleaved || buffers.count == 1 {
                 let ch = interleaved ? channels : 1
                 let frames = Int(first.mDataByteSize) / 4 / ch
                 for f in 0..<frames {
                     var s: Float = 0
                     for c in 0..<min(ch, 2) { s += d0[f * ch + c] }
-                    ring[w] = s / Float(min(ch, 2))
-                    w = (w + 1) & (SystemAudio.ringSize - 1)
+                    ring.append(s / Float(min(ch, 2)))
                 }
             } else {
                 let d1 = buffers[1].mData?.assumingMemoryBound(to: Float.self) ?? d0
                 let frames = Int(first.mDataByteSize) / 4
                 for f in 0..<frames {
-                    ring[w] = (d0[f] + d1[f]) * 0.5
-                    w = (w + 1) & (SystemAudio.ringSize - 1)
+                    ring.append((d0[f] + d1[f]) * 0.5)
                 }
             }
-            self.writeIndex = w
         }
         guard status == noErr, AudioDeviceStart(aggregateID, procID) == noErr else {
             NSLog("could not start listening to system audio")
@@ -143,3 +132,4 @@ final class SystemAudio {
         return uid.takeRetainedValue() as String
     }
 }
+#endif

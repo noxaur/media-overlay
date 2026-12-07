@@ -1,84 +1,106 @@
-import AppKit
-import SwiftUI
-import simd
+import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+import PlatformInterface
 
-struct Spring {
-    var x: Double
-    var v: Double = 0
-    mutating func step(to target: Double, dt: Double, omega: Double, damping: Double = 1) {
-        let a = omega * omega * (target - x) - 2 * damping * omega * v
-        v += a * dt
-        x += v * dt
-    }
-}
-
-enum Dock: Equatable {
+public enum Dock: Equatable {
     case free, left, right
     /// Lives in the menu bar as a small spinning record, and hangs below it when opened.
     case menubar
     /// Tucked into a screen edge as a tab.
-    var isTucked: Bool { self == .left || self == .right }
+    public var isTucked: Bool { self == .left || self == .right }
 }
 
-/// Everything the renderer needs for one frame. Updated by `OverlayController` at display rate.
-final class Model: ObservableObject {
-    static let windowWidth: CGFloat = 660
-    static let windowHeight: CGFloat = 300
-    static let discDiameter: CGFloat = 168
-    var radius: Double { Double(Model.discDiameter) / 2 }
+/// Sizes shared by the presentation layer and the hit testing in the core.
+public enum Metrics {
+    public static let windowWidth: CGFloat = 660
+    public static let windowHeight: CGFloat = 300
+    public static let discDiameter: CGFloat = 168
+    /// Diameter of the record when it lives in the menu bar.
+    public static let menubarDisc: Double = 16
+    public static let menubarItemWidth: CGFloat = 28
+}
 
-    // Created on first use, so rendering the icon never starts the bridge or asks for audio permission.
-    lazy var deck: Deck = {
-        let d = Deck()
-        d.onTrackChange = { [weak self] info in self?.info = info }
-        return d
-    }()
-    lazy var audio = SystemAudio()
-    let analyzer = Analyzer()
-    let place = Place.fromTimeZone()
+/// Vertical layout of the stash tab, relative to its centre (y down). Shared by drawing and hit testing.
+public enum TabLayout {
+    public static let width: CGFloat = 44
+    public static let height: CGFloat = 164
+    public static let corner: CGFloat = 12
+    /// Only this much of the tab is on screen; content is centred in it.
+    public static let visible: CGFloat = 26
+    public enum Item: Int, CaseIterable { case disc, back, play, forward }
+    public static func y(_ item: Item) -> CGFloat {
+        switch item {
+        case .disc: return -60
+        case .back: return -27
+        case .play: return 0
+        case .forward: return 27
+        }
+    }
+    public static let timeY: CGFloat = 62
+    public static func item(atY y: CGFloat) -> Item? {
+        Item.allCases.min { abs(self.y($0) - y) < abs(self.y($1) - y) }.flatMap { abs(self.y($0) - y) <= 12 ? $0 : nil }
+    }
+}
 
-    var t: Double = 0
-    var info: TrackInfo
+/// Everything the presentation layer needs for one frame. Advanced by `OverlayController` at display rate.
+public final class Model {
+    public var radius: Double { Double(Metrics.discDiameter) / 2 }
+
+    public let deck: Deck
+    public let audio: AudioSource
+    public let analyzer = Analyzer()
+    public let place = Place.fromTimeZone()
+
+    /// Called after every tick, so the presentation layer can redraw.
+    public var onTick: (() -> Void)?
+
+    public var t: Double = 0
+    public var info: TrackInfo
 
     // Lighting
-    var light = Lighting()
-    var dayCyclePreview = false
+    public var light = Lighting()
+    public var dayCyclePreview = false
     private var previewClock: Double = 0
     private var lastLightUpdate: Double = -10
-    var simulatedDate = Date()
+    public var simulatedDate = Date()
 
     // Pose (degrees). tiltX > 0: top edge leans away. tiltY > 0: right edge leans away.
-    var tiltX = Spring(x: 0)
-    var tiltY = Spring(x: 0)
-    var lift = Spring(x: 0)          // pressed into / lifted off the "desk"
-    var bob: CGSize = .zero
-    var discAngle: Double = 0        // radians, clockwise
+    public var tiltX = Spring(x: 0)
+    public var tiltY = Spring(x: 0)
+    public var lift = Spring(x: 0)          // pressed into / lifted off the "desk"
+    public var bob: CGSize = .zero
+    public var discAngle: Double = 0        // radians, clockwise
 
     // Interaction state, written by the controller.
-    var handOn = false
-    var hoverAmount = Spring(x: 0)
-    var dock: Dock = .free
-    var stash = Spring(x: 0)         // 0 = disc visible, 1 = tucked away as a tab
-    var tabSide: Dock = .right
+    public var handOn = false
+    public var hoverAmount = Spring(x: 0)
+    public var dock: Dock = .free
+    public var stash = Spring(x: 0)         // 0 = disc visible, 1 = tucked away as a tab
+    public var tabSide: Dock = .right
     /// 0 = full-size record, 1 = shrunk into the menu bar icon. Between: on its way, or hovering the bar.
-    var menubar = Spring(x: 0)
-    var menubarGoal: Double = 0
-    var menubarIconOpacity: Double = 0
+    public var menubar = Spring(x: 0)
+    public var menubarGoal: Double = 0
+    public var menubarIconOpacity: Double = 0
     /// How big the record draws: from full size down to the menu bar icon.
-    var discScale: Double { 1 - menubar.x * (1 - MenubarIcon.disc / Double(Model.discDiameter)) }
-    var dark = false
+    public var discScale: Double { 1 - menubar.x * (1 - Metrics.menubarDisc / Double(Metrics.discDiameter)) }
+    public var dark = false
 
     // Stash tab controls (TabLayout.Item raw values).
-    var pressedButton: Int?
+    public var pressedButton: Int?
 
+    public static let demo = ProcessInfo.processInfo.environment["MO_DEMO"] != nil
 
-    static let demo = ProcessInfo.processInfo.environment["MO_DEMO"] != nil
-
-    init() {
+    /// Defaults to no player and silence, which is what the icon renderer wants.
+    public init(media: MediaController = NullMedia(), audio: AudioSource = SilentAudio()) {
+        deck = Deck(media: media)
+        self.audio = audio
         info = .nothing
+        media.onChange = { [weak self] info in self?.info = info }
     }
 
-    func tick(dt: Double, edgeLean: CGVector, cursor: CGVector?, pressPoint: CGVector?) {
+    public func tick(dt: Double, edgeLean: CGVector, cursor: CGVector?, pressPoint: CGVector?) {
         t += dt
         analyzer.update(from: audio, dt: dt)
 
@@ -117,8 +139,8 @@ final class Model: ObservableObject {
         // Mouse tilt: the side under the cursor sinks, fading out away from the disc.
         if let c = cursor {
             let r = radius
-            let dist = hypot(c.dx, c.dy)
-            let near = exp(-max(0, Double(dist) - r) / (r * 0.9))
+            let dist = hypot(Double(c.dx), Double(c.dy))
+            let near = exp(-max(0, dist - r) / (r * 0.9))
             let far = 0.25
             let k = max(near, far * (1 - near))
             let nx = max(-1.4, min(1.4, Double(c.dx) / r))
@@ -143,13 +165,11 @@ final class Model: ObservableObject {
 
         stash.step(to: dock.isTucked ? 1 : 0, dt: dt, omega: 11)
         menubar.step(to: menubarGoal, dt: dt, omega: 10, damping: 0.8)
-        objectWillChange.send()
+        onTick?()
     }
 
-    func toggleDayCycle() {
+    public func toggleDayCycle() {
         dayCyclePreview.toggle()
         lastLightUpdate = -10
     }
 }
-
-

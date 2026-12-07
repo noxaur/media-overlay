@@ -38,3 +38,30 @@ It shows Spotify, Apple Music, YouTube or anything else in Now Playing. Allow Sy
 ```sh
 ./scripts/bundle.sh --run
 ```
+
+## Architecture
+
+The app is split into layers, so a new platform only means a new adapter:
+
+| Layer | Module | What it holds |
+| --- | --- | --- |
+| Presentation | `OverlayUI` | The floating record, the edge tab and the menu bar icon (SwiftUI). |
+| Shared application core | `OverlayCore` | Playback and winding (`Deck`), frame state (`Model`), gestures and docking (`OverlayController`, `DockingPolicy`), audio analysis, sky lighting. |
+| Platform abstraction | `PlatformInterface` | Protocols for media, audio, windows, the status area and capabilities. |
+| macOS adapter | `MacAdapter` | MediaRemote bridge, Core Audio process tap, `NSPanel`, `NSStatusItem`. |
+| Linux adapter | `LinuxAdapter` | MPRIS through `playerctl`, the PipeWire/PulseAudio monitor, desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). |
+
+`Sources/MediaOverlay` is the composition root: it picks the adapter for the platform it was built on and wires it to the core and the UI.
+
+The core never asks which OS it is on. It reads `PlatformCapabilities` instead: edge tucking needs windows that can sit anywhere and hang off screen, and the menu bar home needs a status area. On plain GNOME Wayland the record can only float; on Omarchy it can float and live in the Waybar tray.
+
+### Linux status
+
+The core and the Linux adapter build and run on Linux. Now Playing, play and pause, winding, and audio analysis all work through MPRIS and the audio monitor. The overlay window and tray icon don't exist yet, so for now the record plays in the terminal:
+
+```sh
+swift run MediaOverlay --capabilities   # what this desktop allows, and what works
+swift run MediaOverlay                  # now playing + spectrum; p, n, b, f, r, q then Enter
+```
+
+Needs `playerctl`, plus `parec` or `pw-record` for the scribble.

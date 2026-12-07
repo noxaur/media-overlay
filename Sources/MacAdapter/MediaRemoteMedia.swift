@@ -1,37 +1,22 @@
+#if os(macOS)
 import AppKit
-
-struct TrackInfo {
-    var title: String
-    var artist: String
-    var artwork: NSImage?
-
-    static let nothing = TrackInfo(title: "Nothing playing", artist: "", artwork: nil)
-}
+import PlatformInterface
 
 /// Whatever the Mac is playing (Spotify, Music, a YouTube tab...), read from the system Now Playing service.
 ///
 /// MediaRemote only talks to Apple-signed processes on macOS 15.4+, so a tiny bridge library
 /// (Bridge/MediaRemoteBridge.m, shipped in the app's Resources) is loaded into /usr/bin/perl.
 /// It streams JSON lines on stdout and takes commands (toggle, next, previous, seek <s>) on stdin.
-final class NowPlaying {
-    private(set) var info = TrackInfo.nothing
-    private(set) var appName: String?
-    private(set) var pid: pid_t = 0
-    private(set) var playing = false
-    private(set) var duration: Double = 0
-    private var elapsedBase: Double = 0
-    private var stamp: TimeInterval = Date().timeIntervalSince1970
-    private var rate: Double = 1
+public final class MediaRemoteMedia: MediaController {
+    public private(set) var info = TrackInfo.nothing
+    public private(set) var appName: String?
+    private var pid: pid_t = 0
+    private var clock = PlaybackClock()
 
-    var onChange: ((TrackInfo) -> Void)?
-    var hasTrack: Bool { info.title != TrackInfo.nothing.title }
-
-    /// Current position, extrapolated between updates.
-    var elapsed: Double {
-        var e = elapsedBase
-        if playing { e += (Date().timeIntervalSince1970 - stamp) * rate }
-        return duration > 0 ? min(max(0, e), duration) : max(0, e)
-    }
+    public var onChange: ((TrackInfo) -> Void)?
+    public var isPlaying: Bool { clock.playing }
+    public var duration: Double { clock.duration }
+    public var elapsed: Double { clock.elapsed }
 
     private var process: Process?
     private var input: FileHandle?
@@ -45,36 +30,30 @@ final class NowPlaying {
     main::run();
     """
 
-    init() { launch() }
+    public init() { launch() }
 
     deinit { process?.terminate() }
 
     // MARK: commands
 
-    func toggle() {
-        rebase()
-        playing.toggle()
+    public func toggle() {
+        clock.rebase()
+        clock.playing.toggle()
         send("toggle")
     }
 
-    func next() { send("next") }
-    func previous() { send("previous") }
+    public func next() { send("next") }
+    public func previous() { send("previous") }
 
-    func seek(to seconds: Double) {
-        let s = duration > 0 ? min(max(0, seconds), duration - 0.5) : max(0, seconds)
-        elapsedBase = s
-        stamp = Date().timeIntervalSince1970
+    public func seek(to seconds: Double) {
+        let s = clock.clampSeek(seconds)
+        clock.report(position: s)
         send(String(format: "seek %.3f", s))
     }
 
-    func showApp() {
+    public func showApp() {
         guard pid > 0, let app = NSRunningApplication(processIdentifier: pid) else { return }
         app.activate()
-    }
-
-    private func rebase() {
-        elapsedBase = elapsed
-        stamp = Date().timeIntervalSince1970
     }
 
     private func send(_ line: String) {
@@ -91,7 +70,7 @@ final class NowPlaying {
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        p.arguments = ["-e", NowPlaying.script, lib.path]
+        p.arguments = ["-e", MediaRemoteMedia.script, lib.path]
         let out = Pipe(), inp = Pipe()
         p.standardOutput = out
         p.standardInput = inp
@@ -135,18 +114,16 @@ final class NowPlaying {
             next = .nothing
         }
         if let art = o["artwork"] as? String {
-            next.artwork = art.isEmpty ? nil : Data(base64Encoded: art).flatMap(NSImage.init(data:))
+            next.artwork = art.isEmpty ? nil : Data(base64Encoded: art).map(Artwork.init(data:))
         } else if title == nil {
             next.artwork = nil
         }
 
-        playing = (o["playing"] as? NSNumber)?.boolValue ?? false
-        duration = (o["duration"] as? NSNumber)?.doubleValue ?? 0
-        let r = (o["rate"] as? NSNumber)?.doubleValue ?? 0
-        rate = r > 0 ? r : 1
+        clock.playing = (o["playing"] as? NSNumber)?.boolValue ?? false
+        clock.duration = (o["duration"] as? NSNumber)?.doubleValue ?? 0
+        clock.rate = (o["rate"] as? NSNumber)?.doubleValue ?? 0
         if let e = (o["elapsed"] as? NSNumber)?.doubleValue {
-            elapsedBase = e
-            stamp = (o["timestamp"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970
+            clock.report(position: e, at: (o["timestamp"] as? NSNumber)?.doubleValue)
         }
         pid = pid_t((o["pid"] as? NSNumber)?.int32Value ?? 0)
         appName = o["app"] as? String
@@ -157,3 +134,4 @@ final class NowPlaying {
         if changed { onChange?(info) }
     }
 }
+#endif

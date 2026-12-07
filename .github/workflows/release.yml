@@ -16,6 +16,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The shared core, the platform interface and the Linux adapter must keep building on Linux.
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: swift build
+      - name: Test
+        run: swift test
+      - name: Report capabilities
+        run: swift run MediaOverlay --capabilities
+
   build:
     runs-on: macos-latest
     steps:
@@ -23,6 +36,9 @@ jobs:
         with:
           # The build number is the commit count on main.
           fetch-depth: 0
+
+      - name: Test
+        run: swift test
 
       - name: Build
         run: |

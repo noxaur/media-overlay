@@ -1,10 +1,13 @@
+#if canImport(SwiftUI)
 import AppKit
+import OverlayCore
+import PlatformInterface
 import SwiftUI
 
 /// `MediaOverlay --render-icon out.png` draws the app icon from the real disc views (used by scripts/bundle.sh).
-enum IconRenderer {
+public enum IconRenderer {
     @MainActor
-    static func render(to path: String) {
+    public static func render(to path: String) {
         let model = Model()
         model.info = TrackInfo(title: "", artist: "", artwork: nil)
         model.dark = false
@@ -12,7 +15,7 @@ enum IconRenderer {
         model.discAngle = -0.35
         model.tiltX = Spring(x: 9)
         model.tiltY = Spring(x: -7)
-        let D = Model.discDiameter
+        let D = Metrics.discDiameter
         let rx = model.tiltX.x * .pi / 180, ry = model.tiltY.x * .pi / 180
         let N = SIMD3(sin(ry), sin(rx), cos(rx) * cos(ry))
         let view = ZStack {
@@ -35,3 +38,4 @@ enum IconRenderer {
         try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     }
 }
+#endif
