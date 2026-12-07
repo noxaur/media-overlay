@@ -308,9 +308,17 @@ public final class OverlayController: OverlayInputHandler {
         }
     }
 
+    /// The display a tucked record belongs to. Its centre hangs past the edge, maybe over a neighbouring
+    /// display; the tab itself is on the record's own.
+    private func tabDisplay(_ side: Dock) -> Display? {
+        let edge = side == .right ? cx.x - policy.hideDistance - 1 : cx.x + policy.hideDistance + 1
+        return platform.display(at: CGPoint(x: edge, y: cy.x))
+    }
+
     private func stash(_ side: Dock, y: CGFloat? = nil) {
         let c = CGPoint(x: cx.x, y: cy.x)
-        guard side.isTucked, policy.canTuck, let vf = platform.display(at: c)?.visibleFrame else { return }
+        let display = model.dock.isTucked ? tabDisplay(model.dock) : platform.display(at: c)
+        guard side.isTucked, policy.canTuck, let vf = display?.visibleFrame else { return }
         target = policy.tuckedCenter(side: side, y: y ?? cy.x, visibleFrame: vf)
         model.dock = side
         let limit = side == .right ? vf.maxX + policy.hideDistance : vf.minX - policy.hideDistance
@@ -319,9 +327,7 @@ public final class OverlayController: OverlayInputHandler {
 
     private func unstash() {
         let side = model.dock
-        // The centre hangs past the edge, maybe over a neighbouring display; the tab itself is on the record's own.
-        let edge = side == .right ? cx.x - policy.hideDistance - 1 : cx.x + policy.hideDistance + 1
-        guard let vf = platform.display(at: CGPoint(x: edge, y: cy.x))?.visibleFrame else { return }
+        guard let vf = tabDisplay(side)?.visibleFrame else { return }
         model.dock = .free
         target = CGPoint(x: side == .left ? vf.minX + r + 60 : vf.maxX - r - 60, y: cy.x)
     }

@@ -198,12 +198,16 @@ func drawText(_ cr: OpaquePointer, _ text: String, x: Double, y: Double, size: D
     pango_cairo_show_layout(cr, layout)
 }
 
+/// Marks artwork GdkPixbuf or Cairo couldn't take, so it isn't decoded again on every frame.
+final class UndecodableArtwork {}
+
 extension Artwork {
     /// Decoded once, then kept on the artwork.
     var cairoImage: CairoImage? {
         if let img = decoded as? CairoImage { return img }
+        if decoded is UndecodableArtwork { return nil }
         let img = CairoImage.decode(data)
-        decoded = img
+        decoded = img ?? UndecodableArtwork()
         return img
     }
 }

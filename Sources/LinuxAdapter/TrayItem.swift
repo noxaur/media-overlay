@@ -28,7 +28,11 @@ final class TrayItem: StatusAreaItem {
             secondary_activate: { ctx, _, _ in TrayItem.from(ctx).onClick?() },
             scroll: { _, _, _ in },
             menu_about_to_show: { ctx in TrayItem.from(ctx).refreshMenu() },
-            menu_clicked: { ctx, id in TrayItem.from(ctx).menuActions[Int(id)]?() },
+            // Later, not inside the D-Bus dispatch: an action may take the record out of the tray and free it.
+            menu_clicked: { ctx, id in
+                guard let run = TrayItem.from(ctx).menuActions[Int(id)] else { return }
+                DispatchQueue.main.async(execute: run)
+            },
             host_changed: { ctx, present in if present != 0 { TrayItem.from(ctx).lastIcon = -1 } })
         // The C side only holds a weak, unretained pointer; deinit frees it before self goes away.
         let ctx = Unmanaged.passUnretained(self).toOpaque()
@@ -50,9 +54,12 @@ final class TrayItem: StatusAreaItem {
 
     var anchor: CGPoint? {
         if let clickedAt { return clickedAt }
-        guard let d = platform.mainDisplay, let bar = d.menuBarBottom else { return nil }
-        let barHeight = d.frame.maxY - bar
-        return CGPoint(x: d.frame.maxX - 140, y: bar + barHeight / 2)
+        guard let d = platform.mainDisplay else { return nil }
+        guard let bar = d.menuBarBottom else {
+            // No bar geometry either: the top-right corner of the usable area.
+            return CGPoint(x: d.visibleFrame.maxX - 140, y: d.visibleFrame.maxY - 1)
+        }
+        return CGPoint(x: d.frame.maxX - 140, y: bar + (d.frame.maxY - bar) / 2)
     }
 
     private func activated(x: Int32, y: Int32) {

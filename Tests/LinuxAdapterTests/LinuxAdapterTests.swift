@@ -121,7 +121,7 @@ import Testing
     }
 
     @Test func playerGoingAwayClearsTheTrack() {
-        let m = MPRISMedia()
+        let m = MPRISMedia(following: false)
         var seen: [String] = []
         m.onChange = { seen.append($0.title) }
         m.apply(MPRISUpdate.parse(["Paused", "mpv", "mpv", "Clip", "", "10000000", "0", ""].joined(separator: MPRISUpdate.separator)))
@@ -181,5 +181,33 @@ import Testing
         #expect(s.current == "spotify")
         s.sync([])
         #expect(s.current == nil && s.chosen == nil)
+    }
+}
+
+@Suite struct RecordFramerTests {
+    let s = MPRISUpdate.separator
+
+    @Test func joinsATitleWithANewline() {
+        var f = RecordFramer()
+        let record = ["Playing", "spotify", "spotify", "Two\nLines", "Band", "1", "0", ""].joined(separator: s)
+        let out = f.append(Data((record + "\n").utf8))
+        #expect(out.count == 1)
+        #expect(out.first??.contains("Two\nLines") == true)
+        #expect(MPRISUpdate.parse(out[0]!)?.title == "Two\nLines")
+    }
+
+    @Test func emptyLineMeansAPlayerLeft() {
+        var f = RecordFramer()
+        let record = ["Paused", "mpv", "mpv", "Clip", "", "1", "0", ""].joined(separator: s)
+        #expect(f.append(Data((record + "\n\n").utf8)).map { $0 == nil } == [false, true])
+    }
+}
+
+@Suite struct MPRISClearTests {
+    @Test func playerLeavingResetsTheClock() {
+        let m = MPRISMedia(following: false)
+        m.apply(MPRISUpdate(playing: true, instance: "x", player: "x", title: "T", artist: "", duration: 90, position: 42, artURL: ""))
+        m.apply(nil)
+        #expect(m.duration == 0 && m.elapsed == 0 && !m.isPlaying)
     }
 }
