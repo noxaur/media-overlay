@@ -60,10 +60,12 @@ func runCapturing(_ executable: String, _ arguments: [String], _ done: @escaping
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
-        var data = Data()
+        let data: Data
         if (try? p.run()) != nil {
             data = out.fileHandleForReading.readDataToEndOfFile()
             p.waitUntilExit()
+        } else {
+            data = Data()
         }
         DispatchQueue.main.async { done(data) }
     }
