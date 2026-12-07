@@ -15,6 +15,19 @@ final class StreamingProcess {
     private let process = Process()
     private var stdin: FileHandle?
 
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var running: [ObjectIdentifier: Process] = [:]
+    nonisolated(unsafe) private static var hooked = false
+
+    /// Stops every child still running. Registered with atexit, so quitting leaves no `playerctl --follow` behind.
+    static func terminateAll() {
+        lock.lock()
+        let all = Array(running.values)
+        running = [:]
+        lock.unlock()
+        for p in all where p.isRunning { p.terminate() }
+    }
+
     /// `onData` runs on a background queue; `onExit` runs on the main queue.
     init?(_ executable: String, _ arguments: [String], onData: @escaping (Data) -> Void, onExit: @escaping () -> Void) {
         process.executableURL = URL(fileURLWithPath: executable)
@@ -23,8 +36,21 @@ final class StreamingProcess {
         process.standardOutput = out
         process.standardInput = inp
         process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { _ in DispatchQueue.main.async(execute: onExit) }
+        let id = ObjectIdentifier(self)
+        process.terminationHandler = { _ in
+            StreamingProcess.lock.lock()
+            StreamingProcess.running[id] = nil
+            StreamingProcess.lock.unlock()
+            DispatchQueue.main.async(execute: onExit)
+        }
         do { try process.run() } catch { return nil }
+        Self.lock.lock()
+        Self.running[ObjectIdentifier(self)] = process
+        if !Self.hooked {
+            Self.hooked = true
+            atexit { StreamingProcess.terminateAll() }
+        }
+        Self.lock.unlock()
         stdin = inp.fileHandleForWriting
         let reader = out.fileHandleForReading
         DispatchQueue.global(qos: .userInteractive).async {
@@ -36,7 +62,12 @@ final class StreamingProcess {
         }
     }
 
-    func terminate() { if process.isRunning { process.terminate() } }
+    func terminate() {
+        Self.lock.lock()
+        Self.running[ObjectIdentifier(self)] = nil
+        Self.lock.unlock()
+        if process.isRunning { process.terminate() }
+    }
 
     deinit { terminate() }
 }

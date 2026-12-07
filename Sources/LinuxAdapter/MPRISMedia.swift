@@ -169,8 +169,10 @@ public final class MPRISMedia: MediaController {
     private func consume(_ d: Data) {
         for line in lines.append(d) {
             if let u = MPRISUpdate.parse(line) {
+                let before = selection.current
                 selection.update(u)
-                apply(selection.chosen)
+                // Only the chosen player's own news (or a new choice) moves the clock; others' updates don't.
+                if selection.current != before || u.instance == selection.current { apply(selection.chosen) }
             } else if line.isEmpty {
                 sync()
             }

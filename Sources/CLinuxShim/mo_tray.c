@@ -80,6 +80,8 @@ struct MoTray {
     int row_count;
     guint revision;
     int registered;
+    /// Cancels a RegisterStatusNotifierItem call still in flight when the tray goes away.
+    GCancellable *cancel;
 };
 
 // MARK: menu
@@ -282,6 +284,11 @@ static void registered_cb(GObject *source, GAsyncResult *res, gpointer data) {
     MoTray *t = data;
     GError *err = NULL;
     GVariant *ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+    if (!ret && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        // mo_tray_free ran: `data` is gone.
+        g_error_free(err);
+        return;
+    }
     if (ret) {
         g_variant_unref(ret);
         t->registered = 1;
@@ -296,7 +303,7 @@ static void watcher_appeared(GDBusConnection *c, const gchar *name, const gchar 
     MoTray *t = data;
     g_dbus_connection_call(c, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
                            "RegisterStatusNotifierItem", g_variant_new("(s)", t->bus_name), NULL,
-                           G_DBUS_CALL_FLAGS_NONE, -1, NULL, registered_cb, t);
+                           G_DBUS_CALL_FLAGS_NONE, -1, t->cancel, registered_cb, t);
 }
 
 static void watcher_vanished(GDBusConnection *c, const gchar *name, gpointer data) {
@@ -330,6 +337,7 @@ MoTray *mo_tray_new(const char *id, const char *title, MoTrayCallbacks callbacks
     t->title = g_strdup(title);
     t->status = g_strdup("Active");
     t->revision = 1;
+    t->cancel = g_cancellable_new();
     t->sni_info = g_dbus_node_info_new_for_xml(SNI_XML, NULL);
     t->menu_info = g_dbus_node_info_new_for_xml(MENU_XML, NULL);
 
@@ -353,6 +361,7 @@ fail:
 
 void mo_tray_free(MoTray *t) {
     if (!t) return;
+    if (t->cancel) { g_cancellable_cancel(t->cancel); g_object_unref(t->cancel); }
     if (t->watch_id) g_bus_unwatch_name(t->watch_id);
     if (t->own_id) g_bus_unown_name(t->own_id);
     if (t->sni_reg) g_dbus_connection_unregister_object(t->bus, t->sni_reg);

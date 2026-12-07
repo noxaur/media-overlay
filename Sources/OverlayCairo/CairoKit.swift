@@ -135,8 +135,12 @@ final class CairoImage {
         let channels = Int(gdk_pixbuf_get_n_channels(pixbuf)), stride = Int(gdk_pixbuf_get_rowstride(pixbuf))
         guard w > 0, h > 0, channels >= 3, let src = gdk_pixbuf_get_pixels(pixbuf),
               let surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, Int32(w), Int32(h)) else { return nil }
+        // Cairo hands back an error surface with no pixels for images it can't hold (over 32767 px a side).
+        guard cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS, let dst = cairo_image_surface_get_data(surface) else {
+            cairo_surface_destroy(surface)
+            return nil
+        }
         cairo_surface_flush(surface)
-        let dst = cairo_image_surface_get_data(surface)!
         let dstStride = Int(cairo_image_surface_get_stride(surface))
         for y in 0..<h {
             let row = dst.advanced(by: y * dstStride).withMemoryRebound(to: UInt32.self, capacity: w) { $0 }

@@ -318,9 +318,10 @@ public final class OverlayController: OverlayInputHandler {
     }
 
     private func unstash() {
-        let c = CGPoint(x: cx.x, y: cy.x)
-        guard let vf = platform.display(at: c)?.visibleFrame else { return }
         let side = model.dock
+        // The centre hangs past the edge, maybe over a neighbouring display; the tab itself is on the record's own.
+        let edge = side == .right ? cx.x - policy.hideDistance - 1 : cx.x + policy.hideDistance + 1
+        guard let vf = platform.display(at: CGPoint(x: edge, y: cy.x))?.visibleFrame else { return }
         model.dock = .free
         target = CGPoint(x: side == .left ? vf.minX + r + 60 : vf.maxX - r - 60, y: cy.x)
     }
@@ -367,8 +368,9 @@ public final class OverlayController: OverlayInputHandler {
 
     /// Drops the record down out of the icon, hanging just under the menu bar.
     private func openFromMenubar() {
-        guard model.dock == .menubar, let a = statusItem?.anchor,
-              let display = platform.display(at: a), let bottom = display.menuBarBottom else { return }
+        guard model.dock == .menubar, let a = statusItem?.anchor, let display = platform.display(at: a) else { return }
+        // Without the bar's geometry, hang it from the top of the usable area.
+        let bottom = display.menuBarBottom ?? display.visibleFrame.maxY
         let vf = display.visibleFrame
         menubarOpen = true
         model.menubarGoal = 0
