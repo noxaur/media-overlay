@@ -1,14 +1,16 @@
 import Foundation
-import simd
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Where you are, without asking for location permission:
 /// the system time zone's reference city from /usr/share/zoneinfo/zone.tab.
-struct Place {
-    var latitude: Double
-    var longitude: Double
-    var name: String
+public struct Place {
+    public var latitude: Double
+    public var longitude: Double
+    public var name: String
 
-    static func fromTimeZone(_ tz: TimeZone = .current) -> Place {
+    public static func fromTimeZone(_ tz: TimeZone = .current) -> Place {
         let id = tz.identifier
         if let text = try? String(contentsOfFile: "/usr/share/zoneinfo/zone.tab", encoding: .utf8) {
             for line in text.split(separator: "\n") where !line.hasPrefix("#") {
@@ -43,7 +45,7 @@ struct Place {
 }
 
 /// Low-precision sun and moon positions (after NOAA / suncalc). Plenty for lighting a CD.
-enum Sky {
+public enum Sky {
     private static let rad = Double.pi / 180
     private static let obliquity = 23.4397 * rad
 
@@ -105,16 +107,18 @@ enum Sky {
 }
 
 /// What lights the disc right now. Screen space: x right, y up, z out of the screen toward you.
-struct Lighting {
-    var direction = SIMD3<Double>(0.3, 0.6, 0.75)
-    var color = SIMD3<Double>(1, 0.97, 0.92)
-    var intensity = 0.8
-    var ambient = 0.4
+public struct Lighting {
+    public var direction = SIMD3<Double>(0.3, 0.6, 0.75)
+    public var color = SIMD3<Double>(1, 0.97, 0.92)
+    public var intensity = 0.8
+    public var ambient = 0.4
     /// 1 = full daylight, 0 = night.
-    var day = 1.0
-    var label = ""
+    public var day = 1.0
+    public var label = ""
 
-    static func at(_ date: Date, place: Place) -> Lighting {
+    public init() {}
+
+    public static func at(_ date: Date, place: Place) -> Lighting {
         let sun = Sky.sun(date, place)
         let moon = Sky.moon(date, place)
         let illum = Sky.moonIllumination(date)
@@ -126,7 +130,7 @@ struct Lighting {
         let facing = place.latitude >= 0 ? 0.0 : Double.pi
         func vector(_ az: Double, _ alt: Double) -> SIMD3<Double> {
             let rel = az - facing
-            return simd_normalize(SIMD3(sin(rel) * cos(alt), sin(alt), -cos(rel) * cos(alt)))
+            return normalize3(SIMD3(sin(rel) * cos(alt), sin(alt), -cos(rel) * cos(alt)))
         }
 
         let day = smoothstep(-7, 3, sunAlt)
@@ -141,14 +145,14 @@ struct Lighting {
 
         let moonUp = smoothstep(-3, 8, moonAlt)
         let moonColor = SIMD3<Double>(0.62, 0.74, 1.0)
-        let skyGlowDir = simd_normalize(SIMD3<Double>(0, 1, 0.8))
-        let nightDir = moonUp > 0.05 ? simd_normalize(mix(skyGlowDir, vector(moon.az, max(moon.alt, 0.05)), moonUp)) : skyGlowDir
+        let skyGlowDir = normalize3(SIMD3<Double>(0, 1, 0.8))
+        let nightDir = moonUp > 0.05 ? normalize3(mix(skyGlowDir, vector(moon.az, max(moon.alt, 0.05)), moonUp)) : skyGlowDir
         let nightIntensity = 0.10 + 0.40 * illum * moonUp
         let nightColor = mix(SIMD3<Double>(0.45, 0.52, 0.78), moonColor, moonUp)
 
         var l = Lighting()
         l.day = day
-        l.direction = simd_normalize(mix(nightDir, sunDir, day))
+        l.direction = normalize3(mix(nightDir, sunDir, day))
         l.color = mix(nightColor, sunColor, day)
         l.intensity = mix(nightIntensity, sunIntensity, day)
         l.ambient = mix(0.36, 0.42, day)
@@ -165,10 +169,4 @@ struct Lighting {
     }
 }
 
-func smoothstep(_ a: Double, _ b: Double, _ x: Double) -> Double {
-    let t = max(0, min(1, (x - a) / (b - a)))
-    return t * t * (3 - 2 * t)
-}
-
-func mix(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ t: Double) -> SIMD3<Double> { a + (b - a) * t }
-func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
+private func normalize3(_ v: SIMD3<Double>) -> SIMD3<Double> { v.normalized }

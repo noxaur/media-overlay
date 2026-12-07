@@ -1,0 +1,456 @@
+import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+import PlatformInterface
+
+/// Runs the frame loop and turns pointer input into window motion or platter motion.
+/// Talks to the system only through `Platform`, `OverlaySurface` and `StatusAreaItem`.
+public final class OverlayController: OverlayInputHandler {
+    public let model: Model
+    public let platform: Platform
+    public let surface: OverlaySurface
+    public let policy: DockingPolicy
+
+    private var lastTime: Double = 0
+    private var now: Double = 0
+
+    // Window centre in screen coordinates, animated with springs when not dragged.
+    private var cx = Spring(x: 0), cy = Spring(x: 0)
+    private var target = CGPoint.zero
+    private var dragging = false
+
+    private enum Grab { case none, window(offset: CGVector), platter(lastAngle: Double), tab(start: CGPoint, startCenter: CGPoint, item: TabLayout.Item?) }
+    private var grab: Grab = .none
+    private var mouseDownAt: CGPoint = .zero
+    private var moved = false
+    private var velocity = CGVector.zero
+    private var lastDragPoint: CGPoint = .zero
+    private var lastDragTime: Double = 0
+    private var pressPoint: CGVector?
+    private var scrollReleaseAt: Double = 0
+
+    // Menu bar mode.
+    private var statusItem: StatusAreaItem?
+    private var menubarOpen = false
+    private var clickAway: AnyObject?
+    private static let menubarKey = "livesInMenubar"
+
+    private var r: CGFloat { Metrics.discDiameter / 2 }
+
+    public init(model: Model, platform: Platform, surface: OverlaySurface) {
+        self.model = model
+        self.platform = platform
+        self.surface = surface
+        policy = DockingPolicy(capabilities: platform.capabilities)
+        surface.input = self
+
+        // Start near the right edge, a little above centre.
+        let vf = platform.mainDisplay?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let start = CGPoint(x: vf.maxX - r - 70, y: vf.midY + vf.height * 0.12)
+        cx.x = start.x; cy.x = start.y
+        target = start
+        place()
+        if policy.canLiveInMenubar && platform.preferences.bool(Self.menubarKey) {
+            enterMenubar(animated: false)
+        } else {
+            surface.show()
+            if ProcessInfo.processInfo.environment["MO_START_STASHED"] != nil { toggleStash() }
+        }
+
+        // Runs while the surface is hidden too, so the menu bar icon keeps spinning.
+        platform.startFrameClock { [weak self] t in self?.frame(at: t) }
+    }
+
+    // MARK: frame loop
+
+    private func frame(at time: Double) {
+        now = time
+        let dt = lastTime == 0 ? 1.0 / 60 : min(1.0 / 20, max(1.0 / 240, now - lastTime))
+        lastTime = now
+
+        if model.dock == .menubar && !menubarOpen, let a = statusItem?.anchor {
+            // Home is the icon; follow it if the menu bar rearranges.
+            target = a
+            if !surface.isVisible { cx.x = a.x; cy.x = a.y; cx.v = 0; cy.v = 0 }
+        }
+
+        if !dragging && surface.isVisible {
+            let omega: Double = model.dock == .free ? 13 : model.dock == .menubar ? 15 : 16
+            cx.step(to: target.x, dt: dt, omega: omega, damping: 0.85)
+            cy.step(to: target.y, dt: dt, omega: model.dock == .menubar ? 15 : 13, damping: 0.85)
+            place()
+        }
+
+        if model.dock == .menubar {
+            model.menubarIconOpacity = menubarOpen ? 1 : smoothstep(0.75, 0.97, model.menubar.x)
+            // Fully shrunk onto the icon: the floating record is gone, only the menu bar is left.
+            if !menubarOpen && !dragging && model.menubar.x > 0.985 && surface.isVisible
+                && hypot(cx.x - target.x, cy.x - target.y) < 2 {
+                surface.hide()
+            }
+        } else {
+            model.menubarIconOpacity = 0
+        }
+
+        if scrollReleaseAt > 0 && now > scrollReleaseAt {
+            scrollReleaseAt = 0
+            model.deck.release()
+            model.handOn = false
+        }
+
+        let mouse = platform.mouseLocation
+        let center = CGPoint(x: cx.x, y: cy.x)
+        let rel = CGVector(dx: mouse.x - center.x, dy: mouse.y - center.y)
+        let dist = hypot(rel.dx, rel.dy)
+
+        // Clicks fall through everywhere except on the disc (or the tab when stashed).
+        if !dragging {
+            let hit: Bool
+            switch model.dock {
+            case .free: hit = dist < r * 1.18
+            case .menubar: hit = menubarOpen && model.menubar.x < 0.3 && dist < r * 1.18
+            case .left, .right: hit = tabRect().contains(mouse)
+            }
+            if surface.passesClicksThrough == hit { surface.passesClicksThrough = !hit }
+        }
+
+        model.dark = surface.prefersDark
+        model.tick(dt: dt,
+                   edgeLean: edgeLean(center),
+                   cursor: model.dock.isTucked ? nil : rel,
+                   pressPoint: pressPoint)
+    }
+
+    private func place() {
+        surface.setOrigin(CGPoint(x: (cx.x - Metrics.windowWidth / 2).rounded(), y: (cy.x - Metrics.windowHeight / 2).rounded()))
+    }
+
+    private func tabItem(at p: CGPoint) -> TabLayout.Item? { TabLayout.item(atY: -(p.y - cy.x)) }
+
+    /// -1...1 in each axis: how far the disc sits toward a screen edge.
+    private func edgeLean(_ c: CGPoint) -> CGVector {
+        guard let vf = platform.display(at: c)?.visibleFrame else { return .zero }
+        let nx = (c.x - vf.midX) / (vf.width / 2)
+        let ny = (c.y - vf.midY) / (vf.height / 2)
+        func shape(_ v: CGFloat) -> CGFloat { let a = min(1, abs(v)); return (v < 0 ? -1 : 1) * a * a * (3 - 2 * a) }
+        return CGVector(dx: shape(nx), dy: shape(ny))
+    }
+
+    private func tabRect() -> CGRect {
+        let h = TabLayout.height
+        let tabX = model.tabSide == .right ? cx.x - (r + 48) : cx.x + (r + 48)
+        return CGRect(x: tabX - 22, y: cy.x - h / 2, width: 44, height: h)
+    }
+
+    private func inMenubarZone(_ p: CGPoint) -> Bool {
+        policy.inMenubarZone(p, menuBarBottom: platform.display(at: p)?.menuBarBottom)
+    }
+
+    // MARK: input
+
+    public func pointerDown(_ e: PointerEvent) {
+        let p = e.location
+        let c = CGPoint(x: cx.x, y: cy.x)
+        let rel = CGVector(dx: p.x - c.x, dy: p.y - c.y)
+        let d = hypot(rel.dx, rel.dy)
+        mouseDownAt = p
+        moved = false
+        velocity = .zero
+        lastDragPoint = p
+        lastDragTime = e.timestamp
+        dragging = true
+
+        if model.dock.isTucked {
+            let item = tabItem(at: p)
+            grab = .tab(start: p, startCenter: CGPoint(x: cx.x, y: cy.x), item: item)
+            if let item { model.pressedButton = item.rawValue }
+            return
+        }
+        if e.altHeld || d < r * 0.40 || d > r {
+            // Hub, outer halo, or ⌥: pick up the whole thing.
+            grab = .window(offset: CGVector(dx: c.x - p.x, dy: c.y - p.y))
+            surface.setCursor(.grabbing)
+        } else {
+            // Label area: put a hand on the record.
+            grab = .platter(lastAngle: atan2(Double(rel.dy), Double(rel.dx)))
+            model.deck.grab()
+            model.handOn = true
+            pressPoint = CGVector(dx: rel.dx, dy: rel.dy)
+            surface.setCursor(.grabbing)
+        }
+    }
+
+    public func pointerDragged(_ e: PointerEvent) {
+        let p = e.location
+        if hypot(p.x - mouseDownAt.x, p.y - mouseDownAt.y) > 3 { moved = true }
+        let dtE = max(1.0 / 240, e.timestamp - lastDragTime)
+        let inst = CGVector(dx: (p.x - lastDragPoint.x) / dtE, dy: (p.y - lastDragPoint.y) / dtE)
+        velocity = CGVector(dx: velocity.dx * 0.6 + inst.dx * 0.4, dy: velocity.dy * 0.6 + inst.dy * 0.4)
+        lastDragPoint = p
+        lastDragTime = e.timestamp
+
+        switch grab {
+        case .window(let off):
+            cx.x = p.x + off.dx; cy.x = p.y + off.dy
+            cx.v = velocity.dx; cy.v = velocity.dy
+            place()
+            // Held up against the menu bar: the record starts to shrink, ready to drop in.
+            let armed = inMenubarZone(CGPoint(x: cx.x, y: cy.x))
+            model.menubarGoal = armed ? 0.45 : 0
+            statusItem?.isHighlighted = armed
+        case .platter(let last):
+            let c = CGPoint(x: cx.x, y: cy.x)
+            let rel = CGVector(dx: p.x - c.x, dy: p.y - c.y)
+            let a = atan2(Double(rel.dy), Double(rel.dx))
+            let delta = remainder(a - last, 2 * .pi)
+            // Screen angles grow counter-clockwise; the record plays forward clockwise.
+            model.deck.turn(by: -delta)
+            pressPoint = rel
+            grab = .platter(lastAngle: a)
+        case .tab(let start, let sc, _):
+            model.pressedButton = nil
+            // Slide it along the screen edge, or pull it out sideways.
+            cx.x = sc.x + (p.x - start.x); cx.v = velocity.dx
+            cy.x = sc.y + (p.y - start.y); cy.v = velocity.dy
+            place()
+        case .none: break
+        }
+    }
+
+    public func pointerUp(_ e: PointerEvent) {
+        let p = e.location
+        dragging = false
+        pressPoint = nil
+        defer { grab = .none; surface.setCursor(.arrow) }
+
+        switch grab {
+        case .platter:
+            model.deck.release()
+            model.handOn = false
+            if !moved { model.deck.togglePlay() }
+        case .window:
+            if !moved { model.deck.togglePlay(); target = CGPoint(x: cx.x, y: cy.x); return }
+            settle(afterThrowWith: velocity)
+        case .tab(let start, _, let item):
+            model.pressedButton = nil
+            if !moved, let item, tabItem(at: p) == item {
+                switch item {
+                case .back: model.deck.previous()
+                case .play, .disc: model.deck.togglePlay()
+                case .forward: model.deck.next()
+                }
+                return
+            }
+            // Only a pull brings it back out; a click on the empty tab does nothing.
+            let inward = model.dock == .right ? start.x - p.x : p.x - start.x
+            if moved && inward > 40 { unstash() } else if moved { stash(model.dock, y: cy.x) }
+        case .none: break
+        }
+    }
+
+    public func scrolled(_ e: ScrollEvent) {
+        guard !model.dock.isTucked else { return }
+        // Two-finger swipe nudges the record like a finger on the edge.
+        let dx = e.precise ? e.dx : e.dx * 8
+        let dy = e.precise ? e.dy : e.dy * 8
+        let amount = (abs(dx) > abs(dy) ? -dx : dy) * 0.012
+        if !model.handOn { model.deck.grab(); model.handOn = true }
+        model.deck.turn(by: amount)
+        scrollReleaseAt = now + 0.14
+    }
+
+    public func key(_ k: KeyPress) -> Bool {
+        switch k {
+        case .space: model.deck.togglePlay()
+        case .escape where model.dock == .menubar: closeToMenubar()
+        case .escape: return false
+        case .left: model.deck.seek(by: -5)
+        case .right: model.deck.seek(by: 5)
+        case .character("d"): model.toggleDayCycle()
+        case .character("h"): toggleStash()
+        case .character("m"): toggleMenubar()
+        case .character("q"): platform.quit()
+        case .character: return false
+        }
+        return true
+    }
+
+    // MARK: docking
+
+    private func settle(afterThrowWith v: CGVector) {
+        let c = CGPoint(x: cx.x, y: cy.x)
+        guard let vf = platform.display(at: c)?.visibleFrame else { return }
+        let projected = policy.projected(c, velocity: v)
+
+        // Dropped on (or flung at) the menu bar: become a menu bar app.
+        if inMenubarZone(c) || inMenubarZone(projected) {
+            if model.dock == .menubar { closeToMenubar() } else { enterMenubar(animated: true) }
+            return
+        }
+        if model.dock == .menubar {
+            // A small nudge leaves it hanging under the menu bar; a real pull takes it out.
+            if menubarOpen && hypot(c.x - target.x, c.y - target.y) < 70 && hypot(v.dx, v.dy) < 600 {
+                model.menubarGoal = 0
+                return
+            }
+            leaveMenubar()
+        }
+        switch policy.landing(projected: projected, visibleFrame: vf) {
+        case .edge(let side, let y):
+            model.tabSide = side
+            stash(side, y: y)
+        case .free(let p):
+            model.dock = .free
+            target = p
+        case .menubar:
+            enterMenubar(animated: true)
+        }
+    }
+
+    private func stash(_ side: Dock, y: CGFloat? = nil) {
+        let c = CGPoint(x: cx.x, y: cy.x)
+        guard side.isTucked, policy.canTuck, let vf = platform.display(at: c)?.visibleFrame else { return }
+        target = policy.tuckedCenter(side: side, y: y ?? cy.x, visibleFrame: vf)
+        model.dock = side
+        let limit = side == .right ? vf.maxX + policy.hideDistance : vf.minX - policy.hideDistance
+        cx.x = side == .right ? min(cx.x, limit) : max(cx.x, limit)
+    }
+
+    private func unstash() {
+        let c = CGPoint(x: cx.x, y: cy.x)
+        guard let vf = platform.display(at: c)?.visibleFrame else { return }
+        let side = model.dock
+        model.dock = .free
+        target = CGPoint(x: side == .left ? vf.minX + r + 60 : vf.maxX - r - 60, y: cy.x)
+    }
+
+    // MARK: menu bar
+
+    private func enterMenubar(animated: Bool) {
+        guard policy.canLiveInMenubar else { return }
+        if statusItem == nil {
+            guard let item = platform.makeStatusItem() else { return }
+            item.onClick = { [weak self] in self?.menubarClicked() }
+            item.onContextMenu = { [weak self] in self?.contextMenu() ?? [] }
+            statusItem = item
+        }
+        model.dock = .menubar
+        menubarOpen = false
+        model.menubarGoal = 1
+        statusItem?.isHighlighted = false
+        surface.level = .aboveMenus
+        endClickAway()
+        platform.preferences.set(true, for: Self.menubarKey)
+        if let a = statusItem?.anchor { target = a }
+        if !animated {
+            model.menubar.x = 1
+            model.menubarIconOpacity = 1
+            surface.hide()
+        }
+    }
+
+    private func leaveMenubar() {
+        endClickAway()
+        statusItem = nil
+        menubarOpen = false
+        model.dock = .free
+        model.menubarGoal = 0
+        surface.level = .floating
+        platform.preferences.set(false, for: Self.menubarKey)
+        if !surface.isVisible { surface.show() }
+    }
+
+    private func menubarClicked() {
+        if menubarOpen { closeToMenubar() } else { openFromMenubar() }
+    }
+
+    /// Drops the record down out of the icon, hanging just under the menu bar.
+    private func openFromMenubar() {
+        guard model.dock == .menubar, let a = statusItem?.anchor,
+              let display = platform.display(at: a), let bottom = display.menuBarBottom else { return }
+        let vf = display.visibleFrame
+        menubarOpen = true
+        model.menubarGoal = 0
+        statusItem?.isHighlighted = true
+        target = CGPoint(x: min(max(a.x, vf.minX + r + 24), vf.maxX - r - 24), y: bottom - r - 36)
+        if !surface.isVisible {
+            cx.x = a.x; cy.x = a.y; cx.v = 0; cy.v = 0
+            place()
+            surface.show()
+        }
+        // A click anywhere else puts it back, like a menu.
+        endClickAway()
+        clickAway = platform.monitorClicksElsewhere { [weak self] in self?.closeToMenubar() }
+    }
+
+    private func closeToMenubar() {
+        guard model.dock == .menubar else { return }
+        menubarOpen = false
+        model.menubarGoal = 1
+        statusItem?.isHighlighted = false
+        endClickAway()
+        if let a = statusItem?.anchor { target = a }
+    }
+
+    private func endClickAway() { clickAway = nil }
+
+    public func toggleMenubar() {
+        if model.dock == .menubar {
+            leaveMenubar()
+            let c = CGPoint(x: cx.x, y: cy.x)
+            if let vf = platform.display(at: c)?.visibleFrame {
+                target = CGPoint(x: min(max(c.x, vf.minX + r + 24), vf.maxX - r - 24), y: vf.maxY - r - 90)
+            }
+        } else if policy.canLiveInMenubar {
+            if model.dock.isTucked { model.dock = .free }
+            enterMenubar(animated: true)
+        }
+    }
+
+    public func toggleStash() {
+        guard model.dock != .menubar, policy.canTuck else { return }
+        if model.dock == .free {
+            let c = CGPoint(x: cx.x, y: cy.x)
+            let vf = platform.display(at: c)?.visibleFrame ?? .zero
+            let side: Dock = c.x > vf.midX ? .right : .left
+            model.tabSide = side
+            stash(side)
+        } else {
+            unstash()
+        }
+    }
+
+    // MARK: menu
+
+    public func contextMenu() -> [MenuEntry] {
+        var m: [MenuEntry] = []
+        let deck = model.deck
+        let media = deck.media
+        if media.hasTrack {
+            m.append(.label([media.info.title, media.info.artist].filter { !$0.isEmpty }.joined(separator: " — ")))
+        }
+        m.append(MenuEntry(deck.isPlaying ? "Pause" : "Play", shortcut: " ") { deck.togglePlay() })
+        m.append(MenuEntry("Previous track") { deck.previous() })
+        m.append(MenuEntry("Next track") { deck.next() })
+        if let app = media.appName {
+            m.append(MenuEntry("Show \(app)") { media.showApp() })
+        }
+        m.append(.separator)
+        m.append(MenuEntry("Preview a full day of light", shortcut: "d", checked: model.dayCyclePreview) { [weak self] in
+            self?.model.toggleDayCycle()
+        })
+        m.append(.label("\(model.light.label) · \(model.place.name)"))
+        m.append(.separator)
+        if model.dock != .menubar && policy.canTuck {
+            m.append(MenuEntry(model.dock == .free ? "Tuck into edge" : "Bring back", shortcut: "h") { [weak self] in self?.toggleStash() })
+        }
+        if policy.canLiveInMenubar {
+            m.append(MenuEntry(model.dock == .menubar ? "Take out of menu bar" : "Keep in menu bar", shortcut: "m") { [weak self] in
+                self?.toggleMenubar()
+            })
+        }
+        m.append(MenuEntry("Quit", shortcut: "q") { [weak self] in self?.platform.quit() })
+        return m
+    }
+}

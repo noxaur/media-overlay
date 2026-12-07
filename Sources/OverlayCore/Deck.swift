@@ -1,50 +1,53 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+import PlatformInterface
 
-/// The record as a remote control for whatever the Mac is playing.
+/// The record as a remote control for whatever the computer is playing.
 /// It spins while the music plays (spinning up and coasting down like a platter), and your hand on it
 /// winds the actual track forward or back.
-final class Deck {
-    static let rpm: Double = 12
+public final class Deck {
+    public static let rpm: Double = 12
     /// Radians the record turns per second while playing.
-    static let omega: Double = rpm / 60 * 2 * .pi
+    public static let omega: Double = rpm / 60 * 2 * .pi
     /// Seconds of the song one full turn of the record winds through by hand.
-    static let secondsPerTurn: Double = 8
+    public static let secondsPerTurn: Double = 8
 
-    let media = NowPlaying()
+    public let media: MediaController
 
-    var info: TrackInfo { media.info }
-    var onTrackChange: ((TrackInfo) -> Void)? {
-        get { media.onChange }
-        set { media.onChange = newValue }
+    public init(media: MediaController) {
+        self.media = media
     }
 
-    var duration: Double { media.duration }
-    var isPlaying: Bool { media.playing }
-    var position: Double { scrubbing ? scrubTime : media.elapsed }
+    public var info: TrackInfo { media.info }
+    public var duration: Double { media.duration }
+    public var isPlaying: Bool { media.isPlaying }
+    public var position: Double { scrubbing ? scrubTime : media.elapsed }
 
     /// Visual angle of the record (radians, clockwise).
-    private(set) var angle: Double = 0
+    public private(set) var angle: Double = 0
     private var spin = Spring(x: 0)
     private var scrubbing = false
     private var scrubTime: Double = 0
     private var lastSeekSent: TimeInterval = 0
 
-    func advance(dt: Double) {
+    public func advance(dt: Double) {
         guard !scrubbing else { return }
-        spin.step(to: media.playing ? 1 : 0, dt: dt, omega: media.playing ? 4 : 2.5)
+        spin.step(to: media.isPlaying ? 1 : 0, dt: dt, omega: media.isPlaying ? 4 : 2.5)
         angle += dt * Deck.omega * spin.x
     }
 
     // MARK: hand on the record
 
-    func grab() {
+    public func grab() {
         scrubbing = true
         scrubTime = media.elapsed
         spin.x = 0; spin.v = 0
     }
 
     /// Turn the record by hand (radians, clockwise = forward).
-    func turn(by radians: Double) {
+    public func turn(by radians: Double) {
         guard scrubbing else { return }
         angle += radians
         var t = scrubTime + radians / (2 * .pi) * Deck.secondsPerTurn
@@ -58,7 +61,7 @@ final class Deck {
         }
     }
 
-    func release() {
+    public func release() {
         guard scrubbing else { return }
         scrubbing = false
         media.seek(to: scrubTime)
@@ -66,8 +69,8 @@ final class Deck {
 
     // MARK: transport
 
-    func togglePlay() { media.toggle() }
-    func next() { media.next() }
-    func previous() { media.previous() }
-    func seek(by seconds: Double) { media.seek(to: media.elapsed + seconds) }
+    public func togglePlay() { media.toggle() }
+    public func next() { media.next() }
+    public func previous() { media.previous() }
+    public func seek(by seconds: Double) { media.seek(to: media.elapsed + seconds) }
 }

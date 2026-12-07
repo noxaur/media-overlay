@@ -1,13 +1,19 @@
+#if canImport(SwiftUI)
+import AppKit
+import OverlayCore
+import PlatformInterface
 import SwiftUI
 import simd
 
 /// The whole overlay: shadow on the desk, the tilted disc with its scribble halo, and the stash tab.
-struct DiscScene: View {
+public struct DiscScene: View {
     @ObservedObject var m: Model
 
-    var body: some View {
-        let W = Model.windowWidth, Hh = Model.windowHeight
-        let D = Model.discDiameter
+    public init(m: Model) { self.m = m }
+
+    public var body: some View {
+        let W = Metrics.windowWidth, Hh = Metrics.windowHeight
+        let D = Metrics.discDiameter
         let r = Double(D) / 2
         let rx = m.tiltX.x * .pi / 180, ry = m.tiltY.x * .pi / 180
         let N = simd_normalize(SIMD3(sin(ry), sin(rx), cos(rx) * cos(ry)))
@@ -63,7 +69,7 @@ struct DiscBody: View {
     let N: SIMD3<Double>
 
     var body: some View {
-        let D = Model.discDiameter
+        let D = Metrics.discDiameter
         let r = Double(D) / 2
         let light = m.light
         let L = light.direction
@@ -184,7 +190,7 @@ struct DiscBody: View {
 struct CoverArt: View {
     let info: TrackInfo
     var body: some View {
-        if let img = info.artwork {
+        if let img = info.artwork?.image {
             Image(nsImage: img).resizable().scaledToFill()
         } else {
             // A warm, grainy default cover in the spirit of a film-score CD.
@@ -323,28 +329,6 @@ struct ScribbleHalo: View {
 
 // MARK: - Stash tab
 
-/// Vertical layout of the stash tab, relative to its centre (y down). Shared with hit testing.
-enum TabLayout {
-    static let width: CGFloat = 44
-    static let height: CGFloat = 164
-    static let corner: CGFloat = 12
-    /// Only this much of the tab is on screen; content is centred in it.
-    static let visible: CGFloat = 26
-    enum Item: Int, CaseIterable { case disc, back, play, forward }
-    static func y(_ item: Item) -> CGFloat {
-        switch item {
-        case .disc: return -60
-        case .back: return -27
-        case .play: return 0
-        case .forward: return 27
-        }
-    }
-    static let timeY: CGFloat = 62
-    static func item(atY y: CGFloat) -> Item? {
-        Item.allCases.min { abs(self.y($0) - y) < abs(self.y($1) - y) }.flatMap { abs(self.y($0) - y) <= 12 ? $0 : nil }
-    }
-}
-
 /// What's left on the screen edge when the disc is tucked away, like a stashed Picture in Picture window,
 /// with just enough to run the music.
 struct StashTab: View {
@@ -410,11 +394,6 @@ struct StashTab: View {
     }
 }
 
-func clock(_ s: Double) -> String {
-    let v = max(0, Int(s.rounded(.down)))
-    return String(format: "%d:%02d", v / 60, v % 60)
-}
-
 // MARK: - Helpers
 
 struct Ring: Shape {
@@ -436,3 +415,17 @@ func rgb(_ v: SIMD3<Double>) -> Color { Color(red: v.x, green: v.y, blue: v.z) }
 func hex(_ v: UInt32) -> Color {
     Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
 }
+
+extension Artwork {
+    /// Decoded once, then kept on the artwork.
+    var image: NSImage? {
+        if let cached = decoded as? NSImage { return cached }
+        let img = NSImage(data: data)
+        decoded = img
+        return img
+    }
+}
+
+/// The core model drives SwiftUI: `onTick` sends `objectWillChange` (wired up by the app).
+extension Model: ObservableObject {}
+#endif

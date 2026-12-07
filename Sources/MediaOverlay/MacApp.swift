@@ -1,0 +1,37 @@
+#if os(macOS)
+import AppKit
+import MacAdapter
+import OverlayCore
+import OverlayUI
+import SwiftUI
+
+enum MacApp {
+    static func main() {
+        if let i = CommandLine.arguments.firstIndex(of: "--render-icon"), i + 1 < CommandLine.arguments.count {
+            MainActor.assumeIsolated { IconRenderer.render(to: CommandLine.arguments[i + 1]) }
+            exit(0)
+        }
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var controller: OverlayController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let platform = MacPlatform()
+        let model = Model(media: platform.makeMedia(), audio: platform.makeAudio())
+        model.onTick = { [unowned model] in model.objectWillChange.send() }
+
+        platform.statusItemWidth = Metrics.menubarItemWidth
+        platform.makeStatusIcon = { NSHostingView(rootView: MenubarIcon(m: model)) }
+        let surface = MacSurface(size: CGSize(width: Metrics.windowWidth, height: Metrics.windowHeight),
+                                 content: NSHostingView(rootView: DiscScene(m: model)))
+        controller = OverlayController(model: model, platform: platform, surface: surface)
+    }
+}
+#endif
