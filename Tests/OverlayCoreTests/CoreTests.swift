@@ -151,7 +151,11 @@ import Accelerate
 @Suite struct MatchesAccelerate {
     @Test func magnitudesMatchZrip() {
         let n = 2048, log2n = vDSP_Length(11)
-        let input = (0..<n).map { i in Float(sin(Double(i) * 0.11) * 0.7 + sin(Double(i) * 0.9) * 0.2) }
+        let input: [Float] = (0..<n).map { i in
+            let x = Double(i)
+            let v: Double = sin(x * 0.11) * 0.7 + sin(x * 0.9) * 0.2
+            return Float(v)
+        }
         var mine = [Float](repeating: 0, count: n / 2)
         FFT(size: n).magnitudes(of: input, into: &mine)
 
