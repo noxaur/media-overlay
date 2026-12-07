@@ -9,7 +9,12 @@ import Testing
 @Suite struct FFTTests {
     @Test func matchesNaiveDFTScaledByTwo() {
         let n = 256
-        let input = (0..<n).map { i in Float(sin(Double(i) * 0.37) + 0.5 * cos(Double(i) * 1.9) + 0.1 * Double(i % 7)) }
+        // Spelled out: Swift 6.1 can't type-check it as one expression in time.
+        let input: [Float] = (0..<n).map { i in
+            let x = Double(i)
+            let v: Double = sin(x * 0.37) + 0.5 * cos(x * 1.9) + 0.1 * Double(i % 7)
+            return Float(v)
+        }
         var out = [Float](repeating: 0, count: n / 2)
         FFT(size: n).magnitudes(of: input, into: &out)
         for k in 0..<n / 2 {
