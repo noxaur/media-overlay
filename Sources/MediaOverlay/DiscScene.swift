@@ -15,6 +15,11 @@ struct DiscScene: View {
         let lift = m.lift.x
         let pump = 1 + 0.018 * Double(m.analyzer.bass) + 0.01 * lift
 
+        let scale = m.discScale
+        // Shrinking into the menu bar: the scribble lets go first, then the record hands over to the icon.
+        let haloFade = 1 - smoothstep(0.4, 0.75, m.menubar.x)
+        let discFade = 1 - smoothstep(0.85, 1.0, m.menubar.x)
+
         ZStack {
             // Contact shadow on the desktop, thrown away from the light; longer when the sun is low.
             let reach = (16 + 7 * lift) / max(0.35, L.z) * (0.4 + 0.6 * m.light.intensity)
@@ -23,22 +28,25 @@ struct DiscScene: View {
                 .fill(Color(red: 0.02, green: 0.03, blue: 0.08))
                 .frame(width: D * 0.96, height: D * 0.93)
                 .blur(radius: 12 + 5 * lift)
-                .opacity((0.20 + 0.22 * m.light.intensity) * (1 - m.stash.x))
+                .opacity((0.20 + 0.22 * m.light.intensity) * (1 - m.stash.x) * haloFade)
                 .offset(x: sx + m.bob.width * 0.4, y: sy - m.bob.height * 0.6 + 6)
+                .scaleEffect(scale)
 
             ScribbleHalo(m: m, radius: r)
                 .frame(width: Hh, height: Hh)
                 .scaleEffect(pump)
                 .rotation3DEffect(.radians(hypot(rx, ry)), axis: (x: rx, y: ry, z: 0), perspective: 0.45)
                 .offset(m.bob)
-                .opacity(1 - smoothstep(0.55, 0.95, m.stash.x))
+                .opacity((1 - smoothstep(0.55, 0.95, m.stash.x)) * haloFade)
+                .scaleEffect(scale)
 
             DiscBody(m: m, N: N)
                 .frame(width: D, height: D)
                 .scaleEffect(pump)
                 .rotation3DEffect(.radians(hypot(rx, ry)), axis: (x: rx, y: ry, z: 0), perspective: 0.45)
                 .offset(m.bob)
-                .opacity(1 - smoothstep(0.55, 0.95, m.stash.x))
+                .opacity((1 - smoothstep(0.55, 0.95, m.stash.x)) * discFade)
+                .scaleEffect(scale)
 
             StashTab(m: m)
                 .opacity(smoothstep(0.6, 1.0, m.stash.x))

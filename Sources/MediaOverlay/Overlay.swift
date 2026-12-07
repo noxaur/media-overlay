@@ -46,6 +46,12 @@ final class OverlayController: NSObject {
     private var pressPoint: CGVector?
     private var scrollReleaseAt: CFTimeInterval = 0
 
+    // Menu bar mode.
+    private var menubarItem: MenubarItem?
+    private var menubarOpen = false
+    private var clickAway: Any?
+    private static let menubarKey = "livesInMenubar"
+
     private var r: CGFloat { Model.discDiameter / 2 }
     private var hideDistance: CGFloat { r + 44 }
 
@@ -71,10 +77,15 @@ final class OverlayController: NSObject {
         cx.x = start.x; cy.x = start.y
         target = start
         place()
-        panel.orderFrontRegardless()
-        if ProcessInfo.processInfo.environment["MO_START_STASHED"] != nil { toggleStash() }
+        if UserDefaults.standard.bool(forKey: Self.menubarKey) {
+            enterMenubar(animated: false)
+        } else {
+            panel.orderFrontRegardless()
+            if ProcessInfo.processInfo.environment["MO_START_STASHED"] != nil { toggleStash() }
+        }
 
-        let link = container.displayLink(target: self, selector: #selector(frame(_:)))
+        // Tied to the screen rather than the panel, so the menu bar icon keeps spinning while the panel is hidden.
+        let link = screen.displayLink(target: self, selector: #selector(frame(_:)))
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -86,10 +97,28 @@ final class OverlayController: NSObject {
         let dt = lastTime == 0 ? 1.0 / 60 : min(1.0 / 20, max(1.0 / 240, now - lastTime))
         lastTime = now
 
-        if !dragging {
-            cx.step(to: target.x, dt: dt, omega: model.dock == .free ? 13 : 16, damping: 0.85)
-            cy.step(to: target.y, dt: dt, omega: 13, damping: 0.85)
+        if model.dock == .menubar && !menubarOpen, let a = menubarItem?.anchor {
+            // Home is the icon; follow it if the menu bar rearranges.
+            target = a
+            if !panel.isVisible { cx.x = a.x; cy.x = a.y; cx.v = 0; cy.v = 0 }
+        }
+
+        if !dragging && panel.isVisible {
+            let omega: Double = model.dock == .free ? 13 : model.dock == .menubar ? 15 : 16
+            cx.step(to: target.x, dt: dt, omega: omega, damping: 0.85)
+            cy.step(to: target.y, dt: dt, omega: model.dock == .menubar ? 15 : 13, damping: 0.85)
             place()
+        }
+
+        if model.dock == .menubar {
+            model.menubarIconOpacity = menubarOpen ? 1 : smoothstep(0.75, 0.97, model.menubar.x)
+            // Fully shrunk onto the icon: the floating record is gone, only the menu bar is left.
+            if !menubarOpen && !dragging && model.menubar.x > 0.985 && panel.isVisible
+                && hypot(cx.x - target.x, cy.x - target.y) < 2 {
+                panel.orderOut(nil)
+            }
+        } else {
+            model.menubarIconOpacity = 0
         }
 
         if scrollReleaseAt > 0 && now > scrollReleaseAt {
@@ -106,10 +135,10 @@ final class OverlayController: NSObject {
         // Clicks fall through everywhere except on the disc (or the tab when stashed).
         if !dragging {
             let hit: Bool
-            if model.dock == .free {
-                hit = dist < r * 1.18
-            } else {
-                hit = tabRect().contains(mouse)
+            switch model.dock {
+            case .free: hit = dist < r * 1.18
+            case .menubar: hit = menubarOpen && model.menubar.x < 0.3 && dist < r * 1.18
+            case .left, .right: hit = tabRect().contains(mouse)
             }
             if panel.ignoresMouseEvents == hit { panel.ignoresMouseEvents = !hit }
         }
@@ -117,7 +146,7 @@ final class OverlayController: NSObject {
         model.dark = panel.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         model.tick(dt: dt,
                    edgeLean: edgeLean(center),
-                   cursor: model.dock == .free ? rel : nil,
+                   cursor: model.dock.isTucked ? nil : rel,
                    pressPoint: pressPoint)
     }
 
@@ -164,7 +193,7 @@ final class OverlayController: NSObject {
         lastDragTime = event.timestamp
         dragging = true
 
-        if model.dock != .free {
+        if model.dock.isTucked {
             let item = tabItem(at: p)
             grab = .tab(start: p, startCenter: CGPoint(x: cx.x, y: cy.x), item: item)
             if let item { model.pressedButton = item.rawValue }
@@ -197,6 +226,10 @@ final class OverlayController: NSObject {
             cx.x = p.x + off.dx; cy.x = p.y + off.dy
             cx.v = velocity.dx; cy.v = velocity.dy
             place()
+            // Held up against the menu bar: the record starts to shrink, ready to drop in.
+            let armed = inMenubarZone(CGPoint(x: cx.x, y: cy.x))
+            model.menubarGoal = armed ? 0.45 : 0
+            menubarItem?.isHighlighted = armed
         case .platter(let last):
             let c = CGPoint(x: cx.x, y: cy.x)
             let rel = CGVector(dx: p.x - c.x, dy: p.y - c.y)
@@ -247,7 +280,7 @@ final class OverlayController: NSObject {
     }
 
     func scrolled(_ event: NSEvent) {
-        guard model.dock == .free else { return }
+        guard !model.dock.isTucked else { return }
         // Two-finger swipe nudges the record like a finger on the edge.
         let dx = event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.scrollingDeltaX * 8
         let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 8
@@ -265,6 +298,20 @@ final class OverlayController: NSObject {
         guard let vf = screen(for: c)?.visibleFrame else { return }
         // Project where a flick would carry it.
         let projected = CGPoint(x: c.x + v.dx * 0.12, y: c.y + v.dy * 0.12)
+
+        // Dropped on (or flung at) the menu bar: become a menu bar app.
+        if inMenubarZone(c) || inMenubarZone(projected) {
+            if model.dock == .menubar { closeToMenubar() } else { enterMenubar(animated: true) }
+            return
+        }
+        if model.dock == .menubar {
+            // A small nudge leaves it hanging under the menu bar; a real pull takes it out.
+            if menubarOpen && hypot(c.x - target.x, c.y - target.y) < 70 && hypot(v.dx, v.dy) < 600 {
+                model.menubarGoal = 0
+                return
+            }
+            leaveMenubar()
+        }
         if projected.x > vf.maxX - r * 0.35 { model.dock = .right; model.tabSide = .right }
         else if projected.x < vf.minX + r * 0.35 { model.dock = .left; model.tabSide = .left }
         else { model.dock = .free }
@@ -297,6 +344,104 @@ final class OverlayController: NSObject {
         target = CGPoint(x: side == .left ? vf.minX + r + 60 : vf.maxX - r - 60, y: cy.x)
     }
 
+    // MARK: menu bar
+
+    /// Bottom edge of the menu bar on the screen holding `p`.
+    private func menuBarBottom(at p: CGPoint) -> CGFloat? {
+        guard let s = screen(for: p) else { return nil }
+        // An auto-hiding menu bar leaves the visible frame full height; use the bar's thickness then.
+        return s.visibleFrame.maxY < s.frame.maxY - 1 ? s.visibleFrame.maxY : s.frame.maxY - NSStatusBar.system.thickness
+    }
+
+    private func inMenubarZone(_ p: CGPoint) -> Bool {
+        guard let bottom = menuBarBottom(at: p) else { return false }
+        return p.y > bottom - r * 0.35
+    }
+
+    private func enterMenubar(animated: Bool) {
+        if menubarItem == nil {
+            let item = MenubarItem(model: model)
+            item.onClick = { [weak self] in self?.menubarClicked() }
+            item.onRightClick = { [weak self] in self?.menu() ?? NSMenu() }
+            menubarItem = item
+        }
+        model.dock = .menubar
+        menubarOpen = false
+        model.menubarGoal = 1
+        menubarItem?.isHighlighted = false
+        panel.level = .popUpMenu
+        endClickAway()
+        UserDefaults.standard.set(true, forKey: Self.menubarKey)
+        if let a = menubarItem?.anchor { target = a }
+        if !animated {
+            model.menubar.x = 1
+            model.menubarIconOpacity = 1
+            panel.orderOut(nil)
+        }
+    }
+
+    private func leaveMenubar() {
+        endClickAway()
+        menubarItem = nil
+        menubarOpen = false
+        model.dock = .free
+        model.menubarGoal = 0
+        panel.level = .floating
+        UserDefaults.standard.set(false, forKey: Self.menubarKey)
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    private func menubarClicked() {
+        if menubarOpen { closeToMenubar() } else { openFromMenubar() }
+    }
+
+    /// Drops the record down out of the icon, hanging just under the menu bar.
+    private func openFromMenubar() {
+        guard model.dock == .menubar, let a = menubarItem?.anchor,
+              let vf = screen(for: a)?.visibleFrame, let bottom = menuBarBottom(at: a) else { return }
+        menubarOpen = true
+        model.menubarGoal = 0
+        menubarItem?.isHighlighted = true
+        target = CGPoint(x: min(max(a.x, vf.minX + r + 24), vf.maxX - r - 24), y: bottom - r - 36)
+        if !panel.isVisible {
+            cx.x = a.x; cy.x = a.y; cx.v = 0; cy.v = 0
+            place()
+            panel.orderFrontRegardless()
+        }
+        // A click anywhere else puts it back, like a menu.
+        endClickAway()
+        clickAway = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            self?.closeToMenubar()
+        }
+    }
+
+    private func closeToMenubar() {
+        guard model.dock == .menubar else { return }
+        menubarOpen = false
+        model.menubarGoal = 1
+        menubarItem?.isHighlighted = false
+        endClickAway()
+        if let a = menubarItem?.anchor { target = a }
+    }
+
+    private func endClickAway() {
+        if let m = clickAway { NSEvent.removeMonitor(m) }
+        clickAway = nil
+    }
+
+    @objc func toggleMenubar() {
+        if model.dock == .menubar {
+            leaveMenubar()
+            let c = CGPoint(x: cx.x, y: cy.x)
+            if let vf = screen(for: c)?.visibleFrame {
+                target = CGPoint(x: min(max(c.x, vf.minX + r + 24), vf.maxX - r - 24), y: vf.maxY - r - 90)
+            }
+        } else {
+            if model.dock.isTucked { model.dock = .free }
+            enterMenubar(animated: true)
+        }
+    }
+
     // MARK: menu
 
     func menu() -> NSMenu {
@@ -323,7 +468,10 @@ final class OverlayController: NSObject {
         info.isEnabled = false
         m.addItem(info)
         m.addItem(.separator())
-        m.addItem(NSMenuItem(title: model.dock == .free ? "Tuck into edge" : "Bring back", action: #selector(toggleStash), keyEquivalent: "h"))
+        if model.dock != .menubar {
+            m.addItem(NSMenuItem(title: model.dock == .free ? "Tuck into edge" : "Bring back", action: #selector(toggleStash), keyEquivalent: "h"))
+        }
+        m.addItem(NSMenuItem(title: model.dock == .menubar ? "Take out of menu bar" : "Keep in menu bar", action: #selector(toggleMenubar), keyEquivalent: "m"))
         m.addItem(NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q"))
         for item in m.items { item.target = self }
         return m
@@ -334,6 +482,7 @@ final class OverlayController: NSObject {
     @objc func quit() { NSApp.terminate(nil) }
 
     @objc func toggleStash() {
+        guard model.dock != .menubar else { return }
         if model.dock == .free {
             let c = CGPoint(x: cx.x, y: cy.x)
             let vf = screen(for: c)?.visibleFrame ?? .zero
@@ -352,12 +501,14 @@ final class OverlayController: NSObject {
     func key(_ event: NSEvent) -> Bool {
         switch event.keyCode {
         case 49: model.deck.togglePlay()               // space
+        case 53 where model.dock == .menubar: closeToMenubar()   // esc
         case 123: model.deck.seek(by: -5)              // ←
         case 124: model.deck.seek(by: 5)               // →
         default:
             switch event.charactersIgnoringModifiers {
             case "d": model.toggleDayCycle()
             case "h": toggleStash()
+            case "m": toggleMenubar()
             case "q": quit()
             default: return false
             }
