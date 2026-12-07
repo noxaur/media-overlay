@@ -32,6 +32,50 @@ struct MPRISUpdate: Equatable {
     }
 }
 
+/// Which of several MPRIS players the record follows: the one you hear. Stay on the current player while it plays;
+/// otherwise take whichever most recently started playing; with nothing playing, keep the current one so it can resume.
+struct PlayerSelection {
+    private(set) var players: [String: MPRISUpdate] = [:]
+    private(set) var current: String?
+    /// When each player last started playing, as a running count.
+    private var startedAt: [String: Int] = [:]
+    private var clock = 0
+
+    var chosen: MPRISUpdate? { current.flatMap { players[$0] } }
+
+    /// One player changed. A player with no title (a stopped browser tab) doesn't count.
+    mutating func update(_ u: MPRISUpdate) {
+        record(u)
+        choose()
+    }
+
+    /// Every player there is right now, from `playerctl --all-players`; the ones missing have gone away.
+    mutating func sync(_ all: [MPRISUpdate]) {
+        let present = Set(all.map(\.instance))
+        for name in players.keys where !present.contains(name) { players[name] = nil }
+        all.forEach { record($0) }
+        choose()
+    }
+
+    private mutating func record(_ u: MPRISUpdate) {
+        let wasPlaying = players[u.instance]?.playing ?? false
+        players[u.instance] = u.title.isEmpty ? nil : u
+        if u.playing && !wasPlaying && !u.title.isEmpty {
+            clock += 1
+            startedAt[u.instance] = clock
+        }
+    }
+
+    private mutating func choose() {
+        if let c = current, players[c]?.playing == true { return }
+        if let latest = players.values.filter(\.playing).max(by: { startedAt[$0.instance, default: 0] < startedAt[$1.instance, default: 0] }) {
+            current = latest.instance
+        } else if current == nil || players[current!] == nil {
+            current = players.keys.sorted().first
+        }
+    }
+}
+
 /// Whatever Linux is playing, over MPRIS. Uses `playerctl`, which ships with Omarchy and most desktops,
 /// rather than linking a D-Bus library.
 public final class MPRISMedia: MediaController {
@@ -51,6 +95,8 @@ public final class MPRISMedia: MediaController {
     private var artURL = ""
     private var follower: StreamingProcess?
     private var lines = LineBuffer()
+    private var selection = PlayerSelection()
+    private var syncing = false
 
     public init() {
         playerctl = which("playerctl")
@@ -88,18 +134,46 @@ public final class MPRISMedia: MediaController {
 
     // MARK: following the player
 
+    /// Follows every player, not just playerctl's pick, which sticks to the first player it sees
+    /// even while it is paused and another one plays.
     private func follow() {
         guard let playerctl else { return }
-        follower = StreamingProcess(playerctl, ["--follow", "metadata", "--format", MPRISUpdate.format], onData: { [weak self] d in
+        sync()
+        follower = StreamingProcess(playerctl, ["--all-players", "--follow", "metadata", "--format", MPRISUpdate.format], onData: { [weak self] d in
             DispatchQueue.main.async { self?.consume(d) }
         }, onExit: { [weak self] in
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.follow() }
         })
+        // Following only reports changes; a player that quits says nothing, so look at the whole list now and then.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.periodicSync() }
+    }
+
+    private func periodicSync() {
+        sync()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.periodicSync() }
+    }
+
+    /// Every player's state at once.
+    private func sync() {
+        guard let playerctl, !syncing else { return }
+        syncing = true
+        runCapturing(playerctl, ["--all-players", "metadata", "--format", MPRISUpdate.format]) { [weak self] out in
+            guard let self else { return }
+            self.syncing = false
+            var buffer = LineBuffer()
+            self.selection.sync(buffer.append(out + Data([0x0A])).compactMap(MPRISUpdate.parse))
+            self.apply(self.selection.chosen)
+        }
     }
 
     private func consume(_ d: Data) {
         for line in lines.append(d) {
-            if let u = MPRISUpdate.parse(line) { apply(u) } else if line.isEmpty { apply(nil) }
+            if let u = MPRISUpdate.parse(line) {
+                selection.update(u)
+                apply(selection.chosen)
+            } else if line.isEmpty {
+                sync()
+            }
         }
     }
 

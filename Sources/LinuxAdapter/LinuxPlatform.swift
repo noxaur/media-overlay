@@ -18,6 +18,7 @@ public final class LinuxPlatform: Platform {
     public let desktop: LinuxDesktop
     public let preferences: PreferenceStore
     public let hyprland: HyprlandIPC?
+    public var statusAreaName: String { "tray" }
     private var timer: DispatchSourceTimer?
 
     /// Draws the tray icon at the given pixel size. Set by the app, which owns the presentation layer.

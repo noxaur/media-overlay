@@ -3,6 +3,11 @@ import CGtk
 import Foundation
 import PlatformInterface
 
+let debugging = ProcessInfo.processInfo.environment["MO_DEBUG"] != nil
+func debugLog(_ s: @autoclosure () -> String) {
+    if debugging { FileHandle.standardError.write(("media-overlay: " + s() + "\n").data(using: .utf8)!) }
+}
+
 /// Draws one frame into a Cairo context of the given size (logical pixels).
 public typealias CairoDraw = (_ cr: OpaquePointer, _ width: Double, _ height: Double) -> Void
 
@@ -122,7 +127,11 @@ public final class LayerSurface: OverlaySurface {
     // MARK: click-through
 
     private func applyInputRegion() {
-        guard let native = gtk_widget_get_native(window), let surface = gtk_native_get_surface(native) else { return }
+        guard let native = gtk_widget_get_native(window), let surface = gtk_native_get_surface(native) else {
+            debugLog("input region: no surface yet")
+            return
+        }
+        debugLog("input region: \(passesClicksThrough ? "pass through" : "catch clicks")")
         let region: OpaquePointer?
         if !passesClicksThrough {
             var whole = cairo_rectangle_int_t(x: 0, y: 0, width: Int32(size.width), height: Int32(size.height))
@@ -176,15 +185,20 @@ public final class LayerSurface: OverlaySurface {
         let begin = ClosureBox<PointHandler>({ [weak self] c, x, y in
             guard let self else { return }
             start = CGPoint(x: x, y: y)
+            debugLog("pointer down at \(x), \(y)")
             self.input?.pointerDown(self.event(c, local: x, y))
         })
         let update = ClosureBox<PointHandler>({ [weak self] c, dx, dy in
             guard let self else { return }
-            self.input?.pointerDragged(self.event(c, local: start.x + dx, start.y + dy))
+            let e = self.event(c, local: start.x + dx, start.y + dy)
+            debugLog("pointer dragged to \(e.location)")
+            self.input?.pointerDragged(e)
         })
         let end = ClosureBox<PointHandler>({ [weak self] c, dx, dy in
             guard let self else { return }
-            self.input?.pointerUp(self.event(c, local: start.x + dx, start.y + dy))
+            let e = self.event(c, local: start.x + dx, start.y + dy)
+            debugLog("pointer up at \(e.location)")
+            self.input?.pointerUp(e)
         })
         let trampoline: Point2 = { c, x, y, data in
             let f: PointHandler = unbox(data)

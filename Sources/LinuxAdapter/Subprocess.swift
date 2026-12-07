@@ -51,6 +51,24 @@ func runDetached(_ executable: String, _ arguments: [String]) {
     try? p.run()
 }
 
+/// Runs a short command on a background queue and hands its whole output to `done` on the main queue.
+func runCapturing(_ executable: String, _ arguments: [String], _ done: @escaping (Data) -> Void) {
+    DispatchQueue.global(qos: .utility).async {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: executable)
+        p.arguments = arguments
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        var data = Data()
+        if (try? p.run()) != nil {
+            data = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+        }
+        DispatchQueue.main.async { done(data) }
+    }
+}
+
 /// Splits a growing byte stream into newline-terminated lines.
 struct LineBuffer {
     private var buffer = Data()

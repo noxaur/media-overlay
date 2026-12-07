@@ -446,7 +446,8 @@ public final class OverlayController: OverlayInputHandler {
             m.append(MenuEntry(model.dock == .free ? "Tuck into edge" : "Bring back", shortcut: "h") { [weak self] in self?.toggleStash() })
         }
         if policy.canLiveInMenubar {
-            m.append(MenuEntry(model.dock == .menubar ? "Take out of menu bar" : "Keep in menu bar", shortcut: "m") { [weak self] in
+            let home = platform.statusAreaName
+            m.append(MenuEntry(model.dock == .menubar ? "Take out of \(home)" : "Keep in \(home)", shortcut: "m") { [weak self] in
                 self?.toggleMenubar()
             })
         }

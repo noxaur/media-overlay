@@ -142,3 +142,44 @@ import Testing
         #expect(out == [0.25, -0.5, 1])
     }
 }
+
+@Suite struct PlayerSelectionTests {
+    func u(_ instance: String, _ playing: Bool, _ title: String = "Track") -> MPRISUpdate {
+        MPRISUpdate(playing: playing, instance: instance, player: instance, title: title, artist: "", duration: 100, position: 0, artURL: "")
+    }
+
+    @Test func followsThePlayerYouHear() {
+        // What this machine had: Spotify paused, an episode playing in mpv.
+        var s = PlayerSelection()
+        s.sync([u("spotify", false), u("tsukimi.mpv", true), u("chromium.instance1", false, "")])
+        #expect(s.current == "tsukimi.mpv")
+    }
+
+    @Test func staysWhilePlayingThenMovesToTheNewest() {
+        var s = PlayerSelection()
+        s.update(u("spotify", true))
+        s.update(u("mpv", false))
+        #expect(s.current == "spotify")
+        s.update(u("mpv", true))          // both playing: keep the one we were on
+        #expect(s.current == "spotify")
+        s.update(u("spotify", false))     // paused: the one still playing takes over
+        #expect(s.current == "mpv")
+    }
+
+    @Test func keepsAPausedPlayerWhenNothingPlays() {
+        var s = PlayerSelection()
+        s.update(u("spotify", true))
+        s.update(u("mpv", false))
+        s.update(u("spotify", false))
+        #expect(s.current == "spotify")   // so play resumes the same thing
+    }
+
+    @Test func dropsPlayersThatQuit() {
+        var s = PlayerSelection()
+        s.sync([u("spotify", false), u("mpv", true)])
+        s.sync([u("spotify", false)])
+        #expect(s.current == "spotify")
+        s.sync([])
+        #expect(s.current == nil && s.chosen == nil)
+    }
+}
