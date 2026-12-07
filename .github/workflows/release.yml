@@ -1,0 +1,39 @@
+# Builds Media Overlay for each push to main and publishes it as a GitHub release.
+# install.sh downloads releases/latest/download/MediaOverlay.zip.
+# Pull requests only build, to check the code compiles.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The build number is the commit count on main.
+          fetch-depth: 0
+
+      - name: Build
+        run: |
+          build=$(git rev-list --count HEAD)
+          echo "VERSION=0.1.$build" >> "$GITHUB_ENV"
+          VERSION="0.1.$build" BUILD_NUMBER="$build" ./scripts/bundle.sh --universal --zip
+
+      - name: Publish release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" build/MediaOverlay.zip \
+            --target "$GITHUB_SHA" --title "Media Overlay $VERSION" --generate-notes --latest
