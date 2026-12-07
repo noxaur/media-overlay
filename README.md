@@ -27,6 +27,7 @@ It shows Spotify, Apple Music, YouTube or anything else in Now Playing. Allow Sy
 - Click the record to play or pause.
 - Drag the label to wind the song forward or back.
 - Drag the hub to move it. Throw it at a screen edge to tuck it away.
+- Drop it on the menu bar to keep it there. Click the little record to drop it down, and drag it out to set it free again.
 
 <p align="center">
   <img src="docs/tab.png" width="380" alt="The tucked-away tab on the screen edge with play controls">

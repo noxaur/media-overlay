@@ -12,7 +12,13 @@ struct Spring {
     }
 }
 
-enum Dock: Equatable { case free, left, right }
+enum Dock: Equatable {
+    case free, left, right
+    /// Lives in the menu bar as a small spinning record, and hangs below it when opened.
+    case menubar
+    /// Tucked into a screen edge as a tab.
+    var isTucked: Bool { self == .left || self == .right }
+}
 
 /// Everything the renderer needs for one frame. Updated by `OverlayController` at display rate.
 final class Model: ObservableObject {
@@ -54,6 +60,12 @@ final class Model: ObservableObject {
     var dock: Dock = .free
     var stash = Spring(x: 0)         // 0 = disc visible, 1 = tucked away as a tab
     var tabSide: Dock = .right
+    /// 0 = full-size record, 1 = shrunk into the menu bar icon. Between: on its way, or hovering the bar.
+    var menubar = Spring(x: 0)
+    var menubarGoal: Double = 0
+    var menubarIconOpacity: Double = 0
+    /// How big the record draws: from full size down to the menu bar icon.
+    var discScale: Double { 1 - menubar.x * (1 - MenubarIcon.disc / Double(Model.discDiameter)) }
     var dark = false
 
     // Stash tab controls (TabLayout.Item raw values).
@@ -129,7 +141,8 @@ final class Model: ObservableObject {
         bob = CGSize(width: 2.2 * sin(t * 0.47 + 0.8),
                      height: 3.5 * sin(t * 0.83) + 1.2 * sin(t * 1.9) - 2 * lvl)
 
-        stash.step(to: dock == .free ? 0 : 1, dt: dt, omega: 11)
+        stash.step(to: dock.isTucked ? 1 : 0, dt: dt, omega: 11)
+        menubar.step(to: menubarGoal, dt: dt, omega: 10, damping: 0.8)
         objectWillChange.send()
     }
 
