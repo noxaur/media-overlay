@@ -81,13 +81,16 @@ public final class FeatureFlags {
         return overrides[f.id] ?? store.value(Self.key(f)) ?? f.defaultValue
     }
 
-    /// Whether someone changed it from its default.
+    /// Set from the environment for this run; it can't be changed until the app restarts without it.
+    public func isLocked(_ f: FeatureFlag) -> Bool { overrides[f.id] != nil }
+
+    /// Whether someone changed it from its default in settings.
     public func isChanged(_ f: FeatureFlag) -> Bool {
-        f.runs(on: platform) && store.value(Self.key(f)).map { $0 != f.defaultValue } ?? false
+        f.runs(on: platform) && !isLocked(f) && store.value(Self.key(f)).map { $0 != f.defaultValue } ?? false
     }
 
     public func set(_ f: FeatureFlag, _ on: Bool) {
-        guard f.runs(on: platform), on != isOn(f) else { return }
+        guard f.runs(on: platform), !isLocked(f), on != isOn(f) else { return }
         store.set(on == f.defaultValue ? nil : on, for: Self.key(f))
         notify()
     }

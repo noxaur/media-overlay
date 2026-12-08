@@ -539,7 +539,11 @@ public final class OverlayController: OverlayInputHandler {
             let flags = model.flags
             m.append(.label("Feature flags"))
             for f in flags.available {
-                m.append(MenuEntry(f.title, checked: flags.isOn(f)) { flags.toggle(f) })
+                if flags.isLocked(f) {
+                    m.append(.label("\(f.title): \(flags.isOn(f) ? "on" : "off") (MO_FLAG_\(f.id))"))
+                } else {
+                    m.append(MenuEntry(f.title, checked: flags.isOn(f)) { flags.toggle(f) })
+                }
             }
             if flags.anyChanged { m.append(MenuEntry("Reset flags") { flags.resetAll() }) }
             m.append(.separator)

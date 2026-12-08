@@ -221,6 +221,11 @@ import Accelerate
         let run = FeatureFlags(store: store, platform: .linux, flags: [both], environment: ["MO_FLAG_both": "1"])
         #expect(run.isOn(both))
         #expect(store.value("flag.both") == nil)
+        #expect(run.isLocked(both))
+        run.toggle(both)
+        run.resetAll()
+        #expect(run.isOn(both) && !run.isChanged(both))
+        #expect(store.value("flag.both") == nil)
         #expect(!FeatureFlags(store: store, platform: .linux, flags: [both], environment: [:]).isOn(both))
     }
 }

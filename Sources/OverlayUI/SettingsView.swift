@@ -76,7 +76,8 @@ public struct SettingsView: View {
                 ForEach(Array(list.enumerated()), id: \.element.id) { i, f in
                     let flags = store.flags
                     FlagRow(flag: f, flags: flags, seed: seed &+ UInt64(i) &* 13, enabled: enabled,
-                            on: enabled ? flags.isOn(f) : f.defaultValue, changed: enabled && flags.isChanged(f))
+                            on: enabled ? flags.isOn(f) : f.defaultValue, changed: enabled && flags.isChanged(f),
+                            locked: flags.isLocked(f))
                 }
             }
             .padding(.horizontal, 14)
@@ -95,6 +96,7 @@ private struct FlagRow: View {
     // Passed in as values so SwiftUI sees the row change; `flags` itself isn't observable.
     let on: Bool
     let changed: Bool
+    let locked: Bool
     @Environment(\.palette) private var ink
 
     var body: some View {
@@ -106,7 +108,7 @@ private struct FlagRow: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                .onTapGesture { if enabled { flags.toggle(flag) } }
+                .onTapGesture { if enabled && !locked { flags.toggle(flag) } }
                 .accessibilityHidden(true)
 
             if changed {
@@ -124,7 +126,8 @@ private struct FlagRow: View {
             }
 
             SketchToggle(isOn: on, seed: seed) { flags.toggle(flag) }
-                .disabled(!enabled)
+                .disabled(!enabled || locked)
+                .help(locked ? "Set by MO_FLAG_\(flag.id) for this run" : "")
                 .accessibilityLabel(flag.title)
         }
         .frame(height: 46)
