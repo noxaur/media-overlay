@@ -61,7 +61,7 @@ public enum VinylSnapshot {
         let N = SIMD3(sin(ry), sin(rx), cos(rx) * cos(ry))
         let S = VinylAssembly.size
         let view = ZStack {
-            Color(red: 0.86, green: 0.87, blue: 0.89)
+            (ProcessInfo.processInfo.environment["MO_DARK"] != nil ? Color(white: 0.07) : Color(red: 0.86, green: 0.87, blue: 0.89))
             VinylAssembly(m: model, N: N, pump: 1)
                 .rotation3DEffect(.radians(hypot(rx, ry)), axis: (x: rx, y: ry, z: 0), perspective: 0.45)
         }

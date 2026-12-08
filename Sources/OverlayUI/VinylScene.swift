@@ -45,19 +45,31 @@ struct VinylRecord: View {
         let labelD = Turntable.labelRadius * 2
         let tint = mix(SIMD3(1, 1, 1), light.color, 0.11) * min(1.0, max(0.8, light.ambient + 0.45 + light.intensity * 0.4))
 
+        let H = simd_normalize(L + SIMD3(0, 0, 1))
+        let spec = pow(max(0, simd_dot(N, H)), 6) * light.intensity
+        let off = CGSize(width: (H.x - N.x) * r * 2.2, height: -(H.y - N.y) * r * 2.2)
+
         ZStack {
-            // The platter, a brushed aluminium lip just showing around the record.
-            Circle()
-                .fill(AngularGradient(colors: [Color(white: 0.62), Color(white: 0.86), Color(white: 0.58), Color(white: 0.80), Color(white: 0.62)],
-                                      center: .center, angle: .radians(lightAngle)))
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.25), lineWidth: 0.6))
-                .frame(width: D * 1.05, height: D * 1.05)
-                .offset(x: -N.x * 3, y: N.y * 3)
+            // The platter: polished aluminium, a lip showing round the record, catching the light in two arcs.
+            ZStack {
+                Circle().fill(AngularGradient(stops: metalStops(center: lightAngle, strength: 0.4 + 0.6 * light.intensity), center: .center))
+                Circle().strokeBorder(LinearGradient(colors: [.white.opacity(0.7), .black.opacity(0.5)],
+                                                     startPoint: UnitPoint(x: 0.5 + cos(lightAngle) * 0.5, y: 0.5 + sin(lightAngle) * 0.5),
+                                                     endPoint: UnitPoint(x: 0.5 - cos(lightAngle) * 0.5, y: 0.5 - sin(lightAngle) * 0.5)),
+                                      lineWidth: 0.8)
+                Circle().strokeBorder(Color.black.opacity(0.55), lineWidth: 0.5).padding(-0.4)
+            }
+            .colorMultiply(rgb(tint))
+            .frame(width: Turntable.platterRadius * 2, height: Turntable.platterRadius * 2)
+            .offset(x: -N.x * 3, y: N.y * 3)
+            // The record's own shadow on the platter.
+            Circle().stroke(Color.black.opacity(0.6), lineWidth: 1.6).blur(radius: 0.9).padding(-0.4)
+
             // Edge of the record, seen as you tilt it.
-            Circle().fill(Color(white: 0.16)).offset(x: -N.x * 2.5, y: N.y * 2.5)
+            Circle().fill(Color(white: 0.13)).offset(x: -N.x * 2.5, y: N.y * 2.5)
 
             // Black vinyl and its grooves; the grooves don't change as it turns, so they stay still.
-            Circle().fill(RadialGradient(colors: [Color(white: 0.075), Color(white: 0.045)], center: .center, startRadius: 0, endRadius: r))
+            Circle().fill(RadialGradient(colors: [Color(white: 0.085), Color(white: 0.05)], center: .center, startRadius: 0, endRadius: r))
             Grooves(strong: false)
 
             // The streak of light across the grooves, facing the light and (fainter) opposite it.
@@ -73,38 +85,72 @@ struct VinylRecord: View {
                 .mask(Circle())
                 .blendMode(.screen)
 
+            // The smooth run-out by the label: no grooves, so it mirrors the light in a tight glint.
+            Circle()
+                .fill(AngularGradient(stops: sheenStops(center: lightAngle + tiltPhase * 2, color: light.color, strength: 0.5 * light.intensity),
+                                      center: .center))
+                .mask(Ring(inner: Turntable.labelRadius / Turntable.runOut).fill(style: FillStyle(eoFill: true)))
+                .frame(width: Turntable.runOut * 2, height: Turntable.runOut * 2)
+                .blendMode(.screen)
+
+            // Wet-looking gloss: a soft highlight that slides as the record tilts, like on the CD.
+            Circle()
+                .fill(RadialGradient(colors: [rgb(light.color).opacity(0.20 * spec), rgb(light.color).opacity(0.05 * spec), .clear],
+                                     center: UnitPoint(x: 0.5 + off.width / Double(D), y: 0.5 + off.height / Double(D)),
+                                     startRadius: 0, endRadius: r * 0.8))
+                .blendMode(.screen)
+
             // The label, spinning with the record, and a few specks of dust that ride along.
             ZStack {
                 CoverArt(info: m.info)
                     .frame(width: labelD, height: labelD)
                     .clipShape(Circle())
-                    .saturation(1.15)
+                    .saturation(1.1)
                     .colorMultiply(rgb(tint))
                 Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 0.6).frame(width: labelD * 0.80, height: labelD * 0.80)
                 Dust()
             }
             .frame(width: D, height: D)
             .rotationEffect(.radians(m.discAngle))
-            Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 1).frame(width: labelD, height: labelD)
-            // Gloss on the paper label.
+            // Paper sits a touch below the vinyl: a soft inner shadow round its edge, and a matte sheen.
             Circle()
-                .fill(RadialGradient(colors: [.white.opacity(0.16 * light.intensity), .clear],
+                .strokeBorder(Color.black.opacity(0.5), lineWidth: 2.5)
+                .blur(radius: 1.2)
+                .frame(width: labelD, height: labelD)
+                .clipShape(Circle())
+            Circle()
+                .fill(RadialGradient(colors: [.white.opacity(0.14 * light.intensity), .clear],
                                      center: UnitPoint(x: 0.5 + cos(lightAngle) * 0.3, y: 0.5 + sin(lightAngle) * 0.3),
                                      startRadius: 0, endRadius: labelD * 0.6))
                 .frame(width: labelD, height: labelD)
                 .blendMode(.screen)
 
-            // The spindle.
-            Circle().fill(Color.black.opacity(0.45)).frame(width: 7.5, height: 7.5).blur(radius: 0.6).offset(x: 0.8, y: 1)
+            // The spindle, polished steel.
+            Circle().fill(Color.black.opacity(0.55)).frame(width: 7.5, height: 7.5).blur(radius: 0.8)
+                .offset(x: -cos(lightAngle) * 1.2, y: -sin(lightAngle) * 1.2 + 0.6)
             Circle()
-                .fill(RadialGradient(colors: [Color(white: 0.97), Color(white: 0.62), Color(white: 0.4)],
+                .fill(RadialGradient(colors: [Color(white: 1), Color(white: 0.7), Color(white: 0.32)],
                                      center: UnitPoint(x: 0.5 + cos(lightAngle) * 0.25, y: 0.5 + sin(lightAngle) * 0.25),
                                      startRadius: 0, endRadius: 3.6))
                 .frame(width: 6.5, height: 6.5)
+                .overlay(Circle().strokeBorder(Color.black.opacity(0.4), lineWidth: 0.4))
 
-            // Rim: a fine lit edge toward the light.
+            // Rim: the raised bead at the record's edge, lit toward the light, with a dark crease inside it.
+            Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 0.6).padding(1.6)
             Circle()
-                .strokeBorder(AngularGradient(stops: rimStops(center: lightAngle, strength: light.intensity), center: .center), lineWidth: 1.1)
+                .strokeBorder(AngularGradient(stops: rimStops(center: lightAngle, strength: light.intensity), center: .center), lineWidth: 1.6)
+        }
+    }
+
+    /// Polished aluminium: bright arcs facing the light and opposite it, darker between.
+    private func metalStops(center: Double, strength: Double) -> [Gradient.Stop] {
+        let count = 72
+        return (0...count).map { i in
+            let a = Double(i) / Double(count) * 2 * .pi
+            let near = remainder(a - center, 2 * .pi), far = remainder(a - center - .pi, 2 * .pi)
+            let w = exp(-near * near / 0.12) + 0.65 * exp(-far * far / 0.12)
+            let v = 0.42 + 0.55 * w * strength + 0.04 * sin(a * 9)
+            return .init(color: Color(white: min(1, v)), location: Double(i) / Double(count))
         }
     }
 
@@ -125,7 +171,7 @@ struct VinylRecord: View {
             let a = Double(i) / Double(count) * 2 * .pi
             let d = remainder(a - center, 2 * .pi)
             let w = exp(-(d * d) / 0.6)
-            return .init(color: w > 0.1 ? Color.white.opacity(0.45 * w * strength) : .black.opacity(0.5), location: Double(i) / Double(count))
+            return .init(color: w > 0.1 ? Color.white.opacity(min(1, 0.85 * w * strength + 0.1)) : Color(white: 0.22).opacity(0.9), location: Double(i) / Double(count))
         }
     }
 }
@@ -141,7 +187,7 @@ struct Grooves: View {
             var rng = SplitMix(seed: 7)
             let inner = Double(Turntable.labelRadius) / Double(Metrics.discDiameter / 2) * r
             let gaps = [0.615, 0.705, 0.835].map { $0 * r }
-            var rad = inner + 3
+            var rad = Double(Turntable.runOut) / Double(Metrics.discDiameter / 2) * r
             while rad < r * 0.975 {
                 let inGap = gaps.contains { abs($0 - rad) < 0.7 }
                 let v = rng.next()
@@ -263,7 +309,7 @@ struct DeckLayer: View {
 
             var face = ctx
             face.translateBy(x: lift.dx, y: lift.dy)
-            drawTop(&face, toLight: toLight, la: la, I: I)
+            drawTop(&face, toLight: toLight, la: la, I: I, glint: -lift.dx * 5)
 
             drawArm(&ctx, toLight: toLight, la: la, up: up)
         }
@@ -273,7 +319,7 @@ struct DeckLayer: View {
     /// The belt: from the motor's pulley round the platter's rim.
     private func drawBelt(_ ctx: inout GraphicsContext) {
         let T = Turntable.self
-        let c1 = CGPoint.zero, r1 = T.platterRadius + 0.4
+        let c1 = CGPoint.zero, r1 = T.platterRadius + 0.6
         let c2 = CGPoint(x: T.knobAlong, y: -T.knobOut), r2 = T.knobRadius * 0.55
         let d = hypot(c2.x - c1.x, c2.y - c1.y)
         let v = CGVector(dx: (c2.x - c1.x) / d, dy: (c2.y - c1.y) / d)
@@ -285,7 +331,7 @@ struct DeckLayer: View {
             belt.move(to: CGPoint(x: c1.x + n.dx * r1, y: c1.y + n.dy * r1))
             belt.addLine(to: CGPoint(x: c2.x + n.dx * r2, y: c2.y + n.dy * r2))
         }
-        ctx.stroke(belt, with: .color(Color(white: 0.06).opacity(0.9)), lineWidth: 1)
+        ctx.stroke(belt, with: .color(Color(white: 0.05).opacity(0.85)), lineWidth: 0.7)
     }
 
     /// The wire carry handle sticking out of the platter on the left.
@@ -302,12 +348,17 @@ struct DeckLayer: View {
         loop.addLine(to: CGPoint(x: b.x + u.dx * reach, y: b.y + u.dy * reach))
         loop.addLine(to: b)
         ctx.drawLayer { l in
-            l.addFilter(.blur(radius: 1.2))
-            l.translateBy(x: -toLight.dx * 3, y: -toLight.dy * 3 + 2)
-            l.stroke(loop, with: .color(.black.opacity(0.35)), style: StrokeStyle(lineWidth: 1.8, lineJoin: .round))
+            l.addFilter(.blur(radius: 1.4))
+            l.translateBy(x: -toLight.dx * 4, y: -toLight.dy * 4 + 2.5)
+            l.stroke(loop, with: .color(.black.opacity(0.45)), style: StrokeStyle(lineWidth: 2.2, lineJoin: .round))
         }
-        ctx.stroke(loop, with: .color(Color(white: 0.45)), style: StrokeStyle(lineWidth: 2.2, lineJoin: .round))
-        ctx.stroke(loop, with: .color(Color(white: 0.93)), style: StrokeStyle(lineWidth: 1.1, lineJoin: .round))
+        chrome(&ctx, loop, width: 2.6, toLight: toLight)
+        // Black rubber grommets where the wire goes into the platter.
+        for p in [a, b] {
+            let g = Path(roundedRect: CGRect(x: p.x - 2.2, y: p.y - 2.2, width: 4.4, height: 4.4), cornerRadius: 1)
+            ctx.fill(g, with: .color(Color(white: 0.08)))
+            ctx.stroke(g, with: .color(.white.opacity(0.18)), lineWidth: 0.4)
+        }
     }
 
     /// The motor puck and the aluminium rod that holds it off the wall. Its mark spins with the motor.
@@ -332,12 +383,12 @@ struct DeckLayer: View {
             l.stroke(strut, with: .color(.black.opacity(0.3)), lineWidth: 4)
             l.fill(Path(ellipseIn: CGRect(x: K.x - kr, y: K.y - kr, width: kr * 2, height: kr * 2)), with: .color(.black.opacity(0.45)))
         }
-        for p in [rod, strut] {
-            ctx.stroke(p, with: .color(Color(white: 0.55)), style: StrokeStyle(lineWidth: 4, lineCap: .butt))
-            ctx.stroke(p, with: .color(Color(white: 0.88)), style: StrokeStyle(lineWidth: 1.6, lineCap: .butt))
-        }
-        let capC = up(CGPoint(x: T.r * 1.5 + 2, y: rodY), hRod)
-        ctx.fill(Path(ellipseIn: CGRect(x: capC.x - 3, y: capC.y - 3, width: 6, height: 6)), with: .color(Color(white: 0.1)))
+        chrome(&ctx, rod, width: 4.2, toLight: toLight, cap: .butt)
+        chrome(&ctx, strut, width: 3.6, toLight: toLight, cap: .butt)
+        let capC = up(CGPoint(x: T.r * 1.5 + 2.5, y: rodY), hRod)
+        let capP = Path(ellipseIn: CGRect(x: capC.x - 3.2, y: capC.y - 3.2, width: 6.4, height: 6.4))
+        ctx.fill(capP, with: .radialGradient(Gradient(colors: [Color(white: 0.35), Color(white: 0.06)]),
+                                             center: CGPoint(x: capC.x + toLight.dx * 1.5, y: capC.y + toLight.dy * 1.5), startRadius: 0, endRadius: 4))
 
         // The puck: a solid black cylinder (stacked slices), a bright band round its middle, a dark top.
         let steps = 10
@@ -352,8 +403,23 @@ struct DeckLayer: View {
         ctx.fill(topDisc, with: .radialGradient(Gradient(colors: [Color(white: 0.2), Color(white: 0.1)]),
                                                 center: CGPoint(x: topC.x + toLight.dx * kr * 0.4, y: topC.y + toLight.dy * kr * 0.4),
                                                 startRadius: 0, endRadius: kr * 1.2))
-        ctx.stroke(topDisc, with: .color(.white.opacity(0.22)), lineWidth: 0.5)
+        // Spun finish: faint concentric rings with a bright streak toward the light.
+        ctx.fill(topDisc, with: .conicGradient(Gradient(colors: [.white.opacity(0.0), .white.opacity(0.16), .white.opacity(0.0), .white.opacity(0.08), .white.opacity(0.0)]),
+                                               center: topC, angle: .radians(la - .pi / 4)))
+        for rr in stride(from: kr * 0.3, to: kr * 0.9, by: 1.4) {
+            ctx.stroke(Path(ellipseIn: CGRect(x: topC.x - rr, y: topC.y - rr, width: rr * 2, height: rr * 2)), with: .color(.white.opacity(0.035)), lineWidth: 0.4)
+        }
+        // Knurled edge, turning with the motor.
         let spin = m.discAngle * 3
+        for i in 0..<40 {
+            let t = spin + Double(i) / 40 * 2 * .pi
+            var k = Path()
+            k.move(to: CGPoint(x: topC.x + cos(t) * (kr - 1.8), y: topC.y + sin(t) * (kr - 1.8)))
+            k.addLine(to: CGPoint(x: topC.x + cos(t) * kr, y: topC.y + sin(t) * kr))
+            let lit = cos(t - la)
+            ctx.stroke(k, with: .color(.white.opacity(0.08 + 0.25 * max(0, lit))), lineWidth: 0.5)
+        }
+        ctx.stroke(topDisc, with: .color(.white.opacity(0.25)), lineWidth: 0.5)
         var mark = Path()
         mark.move(to: CGPoint(x: topC.x + cos(spin) * kr * 0.45, y: topC.y + sin(spin) * kr * 0.45))
         mark.addLine(to: CGPoint(x: topC.x + cos(spin) * kr * 0.85, y: topC.y + sin(spin) * kr * 0.85))
@@ -361,7 +427,7 @@ struct DeckLayer: View {
     }
 
     /// The top face in its own (unshifted) frame: teak, chamfer, the step down to the dial's ledge, the dial.
-    private func drawTop(_ ctx: inout GraphicsContext, toLight: CGVector, la: Double, I: Double) {
+    private func drawTop(_ ctx: inout GraphicsContext, toLight: CGVector, la: Double, I: Double, glint: CGFloat = 0) {
         let T = Turntable.self
         let body = CGRect(x: T.bodyStart, y: -T.bodyOuter, width: T.bodyEnd - T.bodyStart, height: T.bodyThickness)
         let bodyPath = Path(roundedRect: body, cornerRadius: T.bodyCorner)
@@ -384,6 +450,7 @@ struct DeckLayer: View {
             for g in WoodGrain.lines {
                 l.stroke(g.path, with: .color(g.light ? hex(0xD69A5E).opacity(g.alpha) : hex(0x4E2810).opacity(g.alpha)), lineWidth: g.width * 0.8)
             }
+            l.fill(WoodGrain.pores, with: .color(hex(0x3E1E0A).opacity(0.22)))
             var ledge = l
             ledge.clip(to: raised, options: .inverse)
             ledge.fill(bodyPath, with: .color(.black.opacity(0.14)))
@@ -416,6 +483,14 @@ struct DeckLayer: View {
                 .init(color: .black.opacity(0.06), location: 1),
             ]), startPoint: CGPoint(x: mid.x + toLight.dx * 40, y: mid.y + toLight.dy * 14),
                endPoint: CGPoint(x: mid.x - toLight.dx * 40, y: mid.y - toLight.dy * 14)))
+        }
+        // Satin lacquer glint: slides along the top as the record tilts.
+        ctx.drawLayer { l in
+            l.clip(to: raised)
+            l.addFilter(.blur(radius: 5))
+            let gx = body.midX + 18 + glint + toLight.dx * 20
+            l.fill(Path(ellipseIn: CGRect(x: gx - 32, y: body.minY + 4, width: 64, height: 9)),
+                   with: .color(.white.opacity(0.10 + 0.14 * I)))
         }
         ctx.stroke(bodyPath, with: .color(hex(0x3A1E0C).opacity(0.55)), lineWidth: 0.6)
 
@@ -470,12 +545,14 @@ struct DeckLayer: View {
                    with: .color(.black.opacity(0.5 - 0.15 * lift)))
         }
 
-        // Dark anodised arm with a line of light along it; the carriage end disappears into the slot.
-        ctx.stroke(arm, with: .color(hex(0x1E1F22)), style: StrokeStyle(lineWidth: 3, lineCap: .butt))
+        // The carriage, a dark block riding in the slot.
+        let cb = Path(roundedRect: CGRect(x: carriage.x - 5, y: carriage.y - 2.2, width: 10, height: 4.4), cornerRadius: 0.8)
+        ctx.fill(cb, with: .linearGradient(Gradient(colors: [Color(white: 0.32), Color(white: 0.1)]),
+                                           startPoint: CGPoint(x: carriage.x, y: carriage.y - 2.2), endPoint: CGPoint(x: carriage.x, y: carriage.y + 2.2)))
+        // Dark anodised arm tube.
         let side = CGVector(dx: -u.dy, dy: u.dx)
-        let toward: CGFloat = side.dx * toLight.dx + side.dy * toLight.dy >= 0 ? 1 : -1
-        ctx.stroke(arm.offsetBy(dx: side.dx * toward * 0.7, dy: side.dy * toward * 0.7),
-                   with: .color(.white.opacity(0.16 + 0.22 * m.light.intensity)), style: StrokeStyle(lineWidth: 0.6, lineCap: .butt))
+        tube(&ctx, arm, width: 3.2, toLight: toLight, dark: Color(white: 0.04), mid: Color(white: 0.17),
+             hi: .white.opacity(0.35 + 0.3 * m.light.intensity), cap: .butt)
 
         // Headshell: a brushed plate with a little finger lift.
         var finger = Path()
@@ -483,10 +560,30 @@ struct DeckLayer: View {
         finger.move(to: fb)
         finger.addLine(to: CGPoint(x: fb.x + side.dx * 7, y: fb.y + side.dy * 7))
         ctx.stroke(finger, with: .color(Color(white: 0.7)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+        // Cartridge peeking out from under the headshell's nose.
+        let cart = Path(roundedRect: CGRect(x: -3, y: -3, width: 6.5, height: 6), cornerRadius: 0.6)
+            .applying(CGAffineTransform(translationX: stylus.x, y: stylus.y).rotated(by: angle).translatedBy(x: 1.5, y: 0))
+        ctx.fill(cart, with: .color(Color(white: 0.08)))
         drawMetal(&ctx, shell, la: la)
-        let cart = Path(roundedRect: CGRect(x: -2.5, y: -2.5, width: 5, height: 5), cornerRadius: 0.5)
-            .applying(CGAffineTransform(translationX: stylus.x, y: stylus.y).rotated(by: angle).translatedBy(x: -1, y: 0))
-        ctx.fill(cart, with: .color(hex(0x1E1F22)))
+        // Two tiny screws holding the cartridge.
+        for dy in [-2.0, 2.0] {
+            let sp = CGPoint(x: stylus.x + u.dx * 0.5 + side.dx * dy, y: stylus.y + u.dy * 0.5 + side.dy * dy)
+            ctx.fill(Path(ellipseIn: CGRect(x: sp.x - 0.8, y: sp.y - 0.8, width: 1.6, height: 1.6)), with: .color(Color(white: 0.25)))
+        }
+    }
+
+    /// A round rod: dark edges, its body, and a line of light along the side facing the light.
+    private func tube(_ ctx: inout GraphicsContext, _ p: Path, width w: CGFloat, toLight: CGVector,
+                      dark: Color, mid: Color, hi: Color, cap: CGLineCap = .round) {
+        ctx.stroke(p, with: .color(dark), style: StrokeStyle(lineWidth: w, lineCap: cap, lineJoin: .round))
+        ctx.stroke(p.offsetBy(dx: toLight.dx * w * 0.1, dy: toLight.dy * w * 0.1), with: .color(mid),
+                   style: StrokeStyle(lineWidth: w * 0.6, lineCap: cap, lineJoin: .round))
+        ctx.stroke(p.offsetBy(dx: toLight.dx * w * 0.22, dy: toLight.dy * w * 0.22), with: .color(hi),
+                   style: StrokeStyle(lineWidth: max(0.45, w * 0.2), lineCap: cap, lineJoin: .round))
+    }
+
+    private func chrome(_ ctx: inout GraphicsContext, _ p: Path, width w: CGFloat, toLight: CGVector, cap: CGLineCap = .round) {
+        tube(&ctx, p, width: w, toLight: toLight, dark: Color(white: 0.24), mid: Color(white: 0.66), hi: Color(white: 1), cap: cap)
     }
 
     /// Brushed aluminium, lit from `la`.
@@ -507,6 +604,20 @@ struct DeckLayer: View {
 /// Fixed teak grain along the body: long gently wandering lines, a few lighter streaks.
 enum WoodGrain {
     struct Line { let path: Path; let width: Double; let alpha: Double; let light: Bool }
+
+    /// Open pores: short dark flecks running with the grain.
+    static let pores: Path = {
+        let T = Turntable.self
+        var rng = SplitMix(seed: 99)
+        var p = Path()
+        for _ in 0..<170 {
+            let x = Double(T.bodyStart) + rng.next() * Double(T.bodyEnd - T.bodyStart)
+            let y = -Double(T.bodyOuter) + rng.next() * Double(T.bodyThickness)
+            let len = 1.2 + rng.next() * 2.4
+            p.addRoundedRect(in: CGRect(x: x, y: y, width: len, height: 0.5), cornerSize: CGSize(width: 0.25, height: 0.25))
+        }
+        return p
+    }()
 
     static let lines: [Line] = {
         let T = Turntable.self

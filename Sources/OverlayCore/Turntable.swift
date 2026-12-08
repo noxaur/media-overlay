@@ -40,6 +40,8 @@ public enum Turntable {
     public static var grooveInner: CGFloat { r * 0.49 }
     public static var rest: CGFloat { r * 1.12 }
     public static var labelRadius: CGFloat { r * 0.41 }
+    /// The smooth run-out between the last groove and the label.
+    public static var runOut: CGFloat { r * 0.47 }
 
     /// The start dial, on the ledge at the body's left end.
     public static var dialAlong: CGFloat { bodyStart + 13 }
@@ -50,7 +52,7 @@ public enum Turntable {
     public static var knobAlong: CGFloat { r * 1.2 }
     public static var knobOut: CGFloat { r * 0.47 }
     public static let knobRadius: CGFloat = 10.5
-    public static var platterRadius: CGFloat { r * 1.05 }
+    public static var platterRadius: CGFloat { r * 1.07 }
 
     /// Stylus position for a point in the song (0...1).
     public static func stylus(progress: Double) -> CGFloat {
