@@ -206,17 +206,23 @@ public final class Model {
         if deck.isPlaying { armParked = false }
         let progress = deck.duration > 0 ? deck.position / deck.duration : 0
         let groove = Double(Turntable.stylus(progress: progress))
-        let travel: Double, lift: Double
+        // Where the arm is headed, and how high it sits once it's there.
+        let travel: Double, settled: Double
         if let held = armHeld {
-            travel = held; lift = 0.55
+            travel = held; settled = 0.55
         } else if !media.hasTrack || (armParked && !deck.isPlaying) {
-            travel = Double(Turntable.rest); lift = 0.3     // parked on its rest
+            travel = Double(Turntable.rest); settled = 0.3     // parked on its rest
         } else {
-            travel = groove
-            // Cued up when paused; on the way over, it stays up until it's there, then drops into the groove.
-            lift = !deck.isPlaying || abs(armTravel.x - groove) > 2 ? 1 : 0
+            travel = groove; settled = deck.isPlaying ? 0 : 1   // cued up while paused
         }
-        armTravel.step(to: travel, dt: dt, omega: armHeld == nil ? 7 : 30, damping: 1)
+        // A cue lever's order: lift, then glide while raised, then set down within half a point of the groove.
+        let away = armHeld == nil && abs(armTravel.x - travel) > 0.5
+        let lift = away ? 1 : settled
+        if away && armLift.x < 0.85 {
+            armTravel.v = 0                                   // the carriage waits for the arm to come up
+        } else {
+            armTravel.step(to: travel, dt: dt, omega: armHeld == nil ? 7 : 30, damping: 1)
+        }
         dialTurn.step(to: deck.isPlaying ? 1 : 0, dt: dt, omega: 14, damping: 1)
         // Like a damped cue lever: the arm snaps up, then sinks slowly into the groove.
         armLift.step(to: lift, dt: dt, omega: lift > armLift.x ? 16 : 5.5, damping: 1)

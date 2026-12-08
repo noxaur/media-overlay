@@ -483,7 +483,7 @@ struct DeckLayer: View {
                 ]), startPoint: CGPoint(x: c0 + lift.dx, y: 0), endPoint: CGPoint(x: c1 + lift.dx, y: 0)))
             }
             rollBand(0.05, 0.5, .white.opacity(0.03 + 0.06 * I))
-            rollBand(0.62, 1.0, .black.opacity(0.14))
+            rollBand(0.7, 1.0, .black.opacity(0.06))
             // The end caps' inner faces, where you can see them.
             for (x, nx) in [(c0, CGFloat(1)), (c1, CGFloat(-1))] where nx * lift.dx < -0.05 {
                 var cap = Path()
@@ -842,9 +842,17 @@ struct DeckLayer: View {
         if part == .shelf {
             // The shelf sits a touch lower and in the rail's shade, so it reads a shade darker.
             ctx.fill(Path(shelfRect), with: .color(.black.opacity(0.07)))
-            // The foot of the rail shades the back of the shelf.
-            ctx.fill(Path(shelfRect), with: .linearGradient(Gradient(colors: [.black.opacity(0.18), .clear]),
-                                                            startPoint: CGPoint(x: 0, y: railFront), endPoint: CGPoint(x: 0, y: railFront + 4)))
+            // The foot of the rail shades the back of the shelf: a soft 3pt falloff that thins out toward the caps.
+            ctx.drawLayer { l in
+                l.fill(Path(shelfRect), with: .linearGradient(Gradient(colors: [.black.opacity(0.12), .clear]),
+                                                              startPoint: CGPoint(x: 0, y: railFront), endPoint: CGPoint(x: 0, y: railFront + 3)))
+                l.blendMode = .destinationOut
+                let span = c1 - c0
+                l.fill(Path(shelfRect), with: .linearGradient(Gradient(stops: [
+                    .init(color: .black, location: 0), .init(color: .clear, location: 4 / span),
+                    .init(color: .clear, location: 1 - 4 / span), .init(color: .black, location: 1),
+                ]), startPoint: CGPoint(x: c0, y: 0), endPoint: CGPoint(x: c1, y: 0)))
+            }
         }
         if part != .pocket {
             ctx.drawLayer { l in
@@ -865,7 +873,7 @@ struct DeckLayer: View {
         let T = Turntable.self
         let s = CGFloat(m.armTravel.x)
         let lift = CGFloat(max(0, m.armLift.x))
-        let shellH = 0.06 + 0.42 * lift
+        let shellH = 0.06 + 0.6 * lift
         let carriage = up(CGPoint(x: s + T.armLean, y: -T.slotOut), 0.47)
         let stylus = up(CGPoint(x: s, y: 0), shellH)
         let dir = CGVector(dx: stylus.x - carriage.x, dy: stylus.y - carriage.y)
@@ -898,11 +906,12 @@ struct DeckLayer: View {
              hi: .white.opacity(0.12 + 0.12 * m.light.intensity), cap: .butt)
 
         // Where the stylus sits in the groove: a pin-prick of contact shadow.
-        if lift < 0.15 {
-            let k = 1 - lift / 0.15
+        // Touchdown: a tight contact shadow gathers under the stylus on the groove sheen as it sinks in.
+        if lift < 0.35 {
+            let k = Double(1 - lift / 0.35)
             ctx.drawLayer { l in
-                l.addFilter(.blur(radius: 0.8))
-                l.fill(Path(ellipseIn: CGRect(x: s - 2, y: -1.6, width: 4, height: 3.2)), with: .color(.black.opacity(0.7 * k)))
+                l.addFilter(.blur(radius: 0.5 + 1.2 * lift))
+                l.fill(Path(ellipseIn: CGRect(x: s - 3.2, y: -2, width: 6.4, height: 4)), with: .color(.black.opacity(0.85 * k)))
             }
         }
 
@@ -938,7 +947,7 @@ struct DeckLayer: View {
             let sp = CGPoint(x: 0.6, y: dy).applying(xf)
             ctx.fill(Path(ellipseIn: CGRect(x: sp.x - 0.65, y: sp.y - 0.65, width: 1.3, height: 1.3)), with: .color(Color(white: 0.22)))
         }
-        chrome(&ctx, fingerP, width: 1.1, toLight: toLight)
+        tube(&ctx, fingerP, width: 0.8, toLight: toLight, dark: Color(white: 0.2), mid: Color(white: 0.48), hi: Color(white: 0.75))
         // In play, the cantilever reaches from the cartridge's nose down into the groove.
         if lift < 0.2 {
             var cant = Path()
