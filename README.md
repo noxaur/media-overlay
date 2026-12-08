@@ -33,6 +33,19 @@ It shows Spotify, Apple Music, YouTube or anything else in Now Playing. Allow Sy
   <img src="docs/tab.png" width="380" alt="The tucked-away tab on the screen edge with play controls">
 </p>
 
+## Feature flags
+
+Open Settings from the record's menu (or press `,`) to switch parts of the app on and off. On Linux the flags sit in the tray menu instead.
+
+Add a flag in `Sources/OverlayCore/FeatureFlags.swift`. Leave `platforms` empty for one that works everywhere, or name the platforms it runs on:
+
+```swift
+static let scribble = FeatureFlag("scribble", title: "Scribble halo", default: true)
+static let liquidGlass = FeatureFlag("liquidGlass", title: "Liquid Glass", platforms: [.macOS], default: true)
+```
+
+Then read it with `model.flags.isOn(.scribble)`. A flag is always off on platforms it doesn't run on. `MO_FLAG_<id>=0` or `=1` sets one from the environment.
+
 ## Build
 
 ```sh

@@ -51,7 +51,7 @@ final class MacStatusPanel: StatusPanel {
         set { panel.handler = newValue }
     }
 
-    init(size: CGSize, content: NSView) {
+    init(size: CGSize, content: NSView, glass: Bool = true) {
         self.size = size
         panel = DropdownPanel(size: size)
 
@@ -59,7 +59,7 @@ final class MacStatusPanel: StatusPanel {
         let frame = NSRect(origin: .zero, size: size)
         content.frame = frame
         content.autoresizingMask = [.width, .height]
-        if #available(macOS 26, *) {
+        if #available(macOS 26, *), glass {
             // Liquid Glass, like the system's own menu bar popovers.
             let glass = NSGlassEffectView(frame: frame)
             glass.cornerRadius = radius

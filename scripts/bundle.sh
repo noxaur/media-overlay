@@ -39,6 +39,9 @@ cp "$BIN" "$APP/Contents/MacOS/MediaOverlay"
 clang -dynamiclib -fobjc-arc -O2 $ARCHS -mmacosx-version-min=15.0 -framework Foundation -framework AppKit \
   -o "$APP/Contents/Resources/MediaRemoteBridge.dylib" Bridge/MediaRemoteBridge.m
 
+# The settings' hand-drawn font.
+cp Sources/OverlayUI/Resources/Excalifont-Regular.woff2 "$APP/Contents/Resources/"
+
 # App icon, drawn by the app itself from the real disc views.
 ICONSET=build/AppIcon.iconset
 rm -rf "$ICONSET"; mkdir -p "$ICONSET"
