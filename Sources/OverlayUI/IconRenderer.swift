@@ -41,7 +41,7 @@ public enum IconRenderer {
 #endif
 
 #if canImport(SwiftUI)
-/// PROTOTYPE: `MediaOverlay --render-vinyl out.png [angleDegrees] [progress] [lift]` snapshots the vinyl deck.
+/// PROTOTYPE: `MediaOverlay --render-vinyl out.png [angleDegrees] [progress] [lift] [tiltX] [tiltY]` snapshots the vinyl deck.
 public enum VinylSnapshot {
     @MainActor
     public static func render(to path: String, args: [String]) {
@@ -55,8 +55,8 @@ public enum VinylSnapshot {
         model.armTravel = Spring(x: Double(Turntable.stylus(progress: progress)))
         model.armLift = Spring(x: Double(args.dropFirst(2).first ?? "") ?? 0)
         model.dialTurn = Spring(x: 1)
-        model.tiltX = Spring(x: 4)
-        model.tiltY = Spring(x: -3)
+        model.tiltX = Spring(x: Double(args.dropFirst(3).first ?? "") ?? 4)
+        model.tiltY = Spring(x: Double(args.dropFirst(4).first ?? "") ?? -3)
         let rx = model.tiltX.x * .pi / 180, ry = model.tiltY.x * .pi / 180
         let N = SIMD3(sin(ry), sin(rx), cos(rx) * cos(ry))
         let S = VinylAssembly.size

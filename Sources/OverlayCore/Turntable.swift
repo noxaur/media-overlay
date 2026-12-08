@@ -15,21 +15,23 @@ public enum Turntable {
     static var r: CGFloat { Metrics.discDiameter / 2 }
 
     /// The wooden body. Its inner edge clears the record, so the body can hang off screen on its own.
-    public static var bodyInner: CGFloat { r + 6 }
-    public static let bodyThickness: CGFloat = 40
-    public static let bodyStart: CGFloat = -76
-    public static let bodyEnd: CGFloat = 140
-    public static let bodyCorner: CGFloat = 3
+    public static var bodyInner: CGFloat { r + 5 }
+    public static let bodyThickness: CGFloat = 24
+    /// How tall the body stands off the desk; drawn as a block with parallax.
+    public static let bodyHeight: CGFloat = 13
+    public static let bodyStart: CGFloat = 4
+    public static let bodyEnd: CGFloat = 124
+    public static let bodyCorner: CGFloat = 2
     public static var bodyOuter: CGFloat { bodyInner + bodyThickness }
     public static var bodyMid: CGFloat { bodyInner + bodyThickness / 2 }
 
     /// The slot the arm's carriage runs in, near the record side of the body.
-    public static var slotOut: CGFloat { bodyInner + 9 }
-    public static let slotStart: CGFloat = 40
-    public static let slotEnd: CGFloat = 134
+    public static var slotOut: CGFloat { bodyInner + 7 }
+    public static let slotStart: CGFloat = 48
+    public static let slotEnd: CGFloat = 118
 
     /// The carriage sits this far along from the stylus: the arm leans across the record.
-    public static let armLean: CGFloat = 22
+    public static let armLean: CGFloat = 14
 
     /// Stylus travel along the radius under the body: outer groove to run-out, and the rest past the rim.
     public static var grooveOuter: CGFloat { r * 0.955 }
@@ -38,9 +40,9 @@ public enum Turntable {
     public static var labelRadius: CGFloat { r * 0.41 }
 
     /// The start/stop dial on the body's top face.
-    public static let dialAlong: CGFloat = -22
-    public static var dialOut: CGFloat { bodyMid + 1 }
-    public static let dialRadius: CGFloat = 10
+    public static let dialAlong: CGFloat = 17
+    public static var dialOut: CGFloat { bodyMid }
+    public static let dialRadius: CGFloat = 6.5
 
     /// Stylus position for a point in the song (0...1).
     public static func stylus(progress: Double) -> CGFloat {
