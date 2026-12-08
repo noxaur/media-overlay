@@ -20,6 +20,16 @@ public enum Metrics {
     /// Diameter of the record when it lives in the menu bar.
     public static let menubarDisc: Double = 16
     public static let menubarItemWidth: CGFloat = 28
+
+    /// The dropdown under the menu bar icon. One margin runs around everything in it, the record included.
+    public static let panelMargin: CGFloat = 16
+    public static let panelWidth: CGFloat = discDiameter + 2 * 60
+    /// Record, title, seek bar, transport.
+    public static let panelHeight: CGFloat = panelDiscInset + discDiameter + panelMargin + 36 + 12 + 32 + 4 + 44 + panelMargin - 6
+    /// Gap between the panel's top edge and the record hanging in it.
+    public static let panelDiscInset: CGFloat = panelMargin
+    /// Gap between the menu bar and the panel.
+    public static let panelGap: CGFloat = 5
 }
 
 /// Vertical layout of the stash tab, relative to its centre (y down). Shared by drawing and hit testing.

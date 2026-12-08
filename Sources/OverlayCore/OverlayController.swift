@@ -32,8 +32,12 @@ public final class OverlayController: OverlayInputHandler {
 
     // Menu bar mode.
     private var statusItem: StatusAreaItem?
+    /// The dropdown the record opens into, made with the status item.
+    private var statusPanel: StatusPanel?
     private var menubarOpen = false
     private var clickAway: AnyObject?
+    /// When a click elsewhere last closed the dropdown, so the same click landing on the icon doesn't reopen it.
+    private var closedByClickAwayAt: Double = -1
     private static let menubarKey = "livesInMenubar"
 
     private var r: CGFloat { Metrics.discDiameter / 2 }
@@ -51,7 +55,12 @@ public final class OverlayController: OverlayInputHandler {
         cx.x = start.x; cy.x = start.y
         target = start
         place()
-        if policy.canLiveInMenubar && platform.preferences.bool(Self.menubarKey) {
+        let env = ProcessInfo.processInfo.environment
+        if policy.canLiveInMenubar && env["MO_START_MENUBAR_OPEN"] != nil {
+            // For screenshots: start in the menu bar with the dropdown open.
+            enterMenubar(animated: false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.openFromMenubar() }
+        } else if policy.canLiveInMenubar && platform.preferences.bool(Self.menubarKey) {
             enterMenubar(animated: false)
         } else {
             surface.show()
@@ -109,7 +118,7 @@ public final class OverlayController: OverlayInputHandler {
             let hit: Bool
             switch model.dock {
             case .free: hit = dist < r * 1.18
-            case .menubar: hit = menubarOpen && model.menubar.x < 0.3 && dist < r * 1.18
+            case .menubar: hit = menubarOpen && model.menubar.x < 0.3 && dist < r * 1.18 && !overMenuBar(mouse)
             case .left, .right: hit = tabRect().contains(mouse)
             }
             if surface.passesClicksThrough == hit { surface.passesClicksThrough = !hit }
@@ -141,6 +150,18 @@ public final class OverlayController: OverlayInputHandler {
         let h = TabLayout.height
         let tabX = model.tabSide == .right ? cx.x - (r + 48) : cx.x + (r + 48)
         return CGRect(x: tabX - 22, y: cy.x - h / 2, width: 44, height: h)
+    }
+
+    /// In the menu bar strip itself, where the icon has to keep getting its clicks.
+    private func overMenuBar(_ p: CGPoint) -> Bool {
+        guard let bottom = platform.display(at: p)?.menuBarBottom else { return false }
+        return p.y >= bottom
+    }
+
+    /// On the status icon, give or take a few points.
+    private func overStatusIcon(_ p: CGPoint) -> Bool {
+        guard let a = statusItem?.anchor else { return false }
+        return overMenuBar(p) && abs(p.x - a.x) <= Metrics.menubarItemWidth / 2 + 6
     }
 
     private func inMenubarZone(_ p: CGPoint) -> Bool {
@@ -193,6 +214,10 @@ public final class OverlayController: OverlayInputHandler {
         switch grab {
         case .window(let off):
             cx.x = p.x + off.dx; cy.x = p.y + off.dy
+            // Pulled clear of its dropdown: the card folds away and the record is yours to place.
+            if menubarOpen, let panel = statusPanel, panel.isVisible, hypot(cx.x - target.x, cy.x - target.y) > 90 {
+                panel.hide()
+            }
             cx.v = velocity.dx; cy.v = velocity.dy
             place()
             // Held up against the menu bar: the record starts to shrink, ready to drop in.
@@ -290,8 +315,8 @@ public final class OverlayController: OverlayInputHandler {
         }
         if model.dock == .menubar {
             // A small nudge leaves it hanging under the menu bar; a real pull takes it out.
-            if menubarOpen && hypot(c.x - target.x, c.y - target.y) < 70 && hypot(v.dx, v.dy) < 600 {
-                model.menubarGoal = 0
+            if menubarOpen && hypot(c.x - target.x, c.y - target.y) < 90 && hypot(v.dx, v.dy) < 600 {
+                openFromMenubar()   // back into its dropdown, which comes back if it had folded away
                 return
             }
             leaveMenubar()
@@ -341,6 +366,8 @@ public final class OverlayController: OverlayInputHandler {
             item.onClick = { [weak self] in self?.menubarClicked() }
             item.onContextMenu = { [weak self] in self?.contextMenu() ?? [] }
             statusItem = item
+            statusPanel = platform.makeStatusPanel()
+            statusPanel?.input = self
         }
         model.dock = .menubar
         menubarOpen = false
@@ -359,6 +386,8 @@ public final class OverlayController: OverlayInputHandler {
 
     private func leaveMenubar() {
         endClickAway()
+        statusPanel?.hide()
+        statusPanel = nil
         statusItem = nil
         menubarOpen = false
         model.dock = .free
@@ -368,8 +397,13 @@ public final class OverlayController: OverlayInputHandler {
         if !surface.isVisible { surface.show() }
     }
 
+    /// The icon is a toggle: open drops the record into its dropdown, a second click puts it back.
     private func menubarClicked() {
-        if menubarOpen { closeToMenubar() } else { openFromMenubar() }
+        if menubarOpen {
+            closeToMenubar()
+        } else if ProcessInfo.processInfo.systemUptime - closedByClickAwayAt > 0.35 {
+            openFromMenubar()
+        }
     }
 
     /// Drops the record down out of the icon, hanging just under the menu bar.
@@ -381,7 +415,16 @@ public final class OverlayController: OverlayInputHandler {
         menubarOpen = true
         model.menubarGoal = 0
         statusItem?.isHighlighted = true
-        target = CGPoint(x: min(max(a.x, vf.minX + r + 24), vf.maxX - r - 24), y: bottom - r - 36)
+        if let panel = statusPanel {
+            // Drop into the top of the dropdown card, which hangs from the menu bar under the icon.
+            let half = Metrics.panelWidth / 2
+            let x = min(max(a.x, vf.minX + half + 8), vf.maxX - half - 8)
+            let top = bottom - Metrics.panelGap
+            panel.show(topCenter: CGPoint(x: x, y: top))
+            target = CGPoint(x: x, y: top - Metrics.panelDiscInset - r)
+        } else {
+            target = CGPoint(x: min(max(a.x, vf.minX + r + 24), vf.maxX - r - 24), y: bottom - r - 36)
+        }
         if !surface.isVisible {
             cx.x = a.x; cy.x = a.y; cx.v = 0; cy.v = 0
             place()
@@ -389,7 +432,11 @@ public final class OverlayController: OverlayInputHandler {
         }
         // A click anywhere else puts it back, like a menu.
         endClickAway()
-        clickAway = platform.monitorClicksElsewhere { [weak self] in self?.closeToMenubar() }
+        clickAway = platform.monitorClicksElsewhere { [weak self] in
+            guard let self, !self.overStatusIcon(self.platform.mouseLocation) else { return }   // the icon toggles itself
+            self.closedByClickAwayAt = ProcessInfo.processInfo.systemUptime
+            self.closeToMenubar()
+        }
     }
 
     private func closeToMenubar() {
@@ -397,6 +444,7 @@ public final class OverlayController: OverlayInputHandler {
         menubarOpen = false
         model.menubarGoal = 1
         statusItem?.isHighlighted = false
+        statusPanel?.hide()
         endClickAway()
         if let a = statusItem?.anchor { target = a }
     }
