@@ -1,5 +1,6 @@
 //! Media Overlay on Linux: the layer-shell overlay, the tray icon, MPRIS and monitor audio.
-//! Drawing is overlay-raster's; GTK only gets the finished pixels.
+//! The overlay is drawn by overlay-gpu (Vulkan), and the panels and tray icon by overlay-raster; GTK only
+//! gets finished pictures.
 //!
 //! The parsers, desktop detection, preferences, Hyprland IPC and input-region sampling are plain Rust and
 //! build everywhere (so they are tested on every OS). Everything that touches GTK, Cairo or D-Bus is gated
@@ -17,6 +18,8 @@ pub mod process;
 pub mod region;
 pub mod terminal;
 
+#[cfg(target_os = "linux")]
+pub mod gpu;
 #[cfg(target_os = "linux")]
 pub mod layer_shell;
 #[cfg(target_os = "linux")]

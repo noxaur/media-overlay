@@ -1,0 +1,228 @@
+//! Buffers and images. Every allocation is its own: the renderer keeps a few dozen images at most, so a
+//! sub-allocator would only add a way to get things wrong.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use ash::vk;
+
+use crate::device::{Gpu, SamplerKind, SAMPLER_KINDS};
+
+/// A buffer the CPU writes and the GPU reads, mapped for its whole life.
+pub struct Buffer {
+    gpu: Rc<Gpu>,
+    pub(crate) buf: vk::Buffer,
+    mem: vk::DeviceMemory,
+    pub(crate) size: u64,
+    ptr: *mut u8,
+}
+
+impl Buffer {
+    pub fn new(gpu: &Rc<Gpu>, size: u64, usage: vk::BufferUsageFlags) -> Result<Buffer, String> {
+        let size = size.max(16);
+        unsafe {
+            let d = &gpu.device;
+            let buf = d
+                .create_buffer(&vk::BufferCreateInfo::default().size(size).usage(usage).sharing_mode(vk::SharingMode::EXCLUSIVE), None)
+                .map_err(|e| format!("buffer: {e}"))?;
+            let req = d.get_buffer_memory_requirements(buf);
+            let flags = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            // Read back by the CPU: cached memory where there is some.
+            let cached = usage.contains(vk::BufferUsageFlags::TRANSFER_DST)
+                .then(|| gpu.memory_type(req.memory_type_bits, flags | vk::MemoryPropertyFlags::HOST_CACHED))
+                .flatten();
+            let Some(ty) = cached.or_else(|| gpu.memory_type(req.memory_type_bits, flags)) else {
+                d.destroy_buffer(buf, None);
+                return Err("no host-visible memory".into());
+            };
+            let mem = match d.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ty), None) {
+                Ok(m) => m,
+                Err(e) => {
+                    d.destroy_buffer(buf, None);
+                    return Err(format!("buffer memory: {e}"));
+                }
+            };
+            d.bind_buffer_memory(buf, mem, 0).map_err(|e| e.to_string())?;
+            let ptr = d.map_memory(mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(|e| e.to_string())? as *mut u8;
+            Ok(Buffer { gpu: gpu.clone(), buf, mem, size, ptr })
+        }
+    }
+
+    pub fn write(&self, offset: u64, bytes: &[u8]) {
+        assert!(offset + bytes.len() as u64 <= self.size);
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(offset as usize), bytes.len()) }
+    }
+
+    pub fn read(&self, offset: u64, out: &mut [u8]) {
+        assert!(offset + out.len() as u64 <= self.size);
+        unsafe { std::ptr::copy_nonoverlapping(self.ptr.add(offset as usize), out.as_mut_ptr(), out.len()) }
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        unsafe {
+            self.gpu.device.unmap_memory(self.mem);
+            self.gpu.device.destroy_buffer(self.buf, None);
+            self.gpu.device.free_memory(self.mem, None);
+        }
+    }
+}
+
+/// How an image is made.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// Drawn into and read from: canvas targets, scene layers, blur scratch. RGBA16F.
+    Target,
+    /// Pixels from the CPU (cover art, emoji): RGBA8, premultiplied.
+    Picture,
+    /// The finished frame: RGBA8, premultiplied, read by the CPU or the system.
+    Output,
+}
+
+/// A GPU image with a view, its layout tracked so passes can move it between uses.
+pub struct Texture {
+    pub(crate) gpu: Rc<Gpu>,
+    pub(crate) image: vk::Image,
+    pub(crate) view: vk::ImageView,
+    /// Level 0 alone, to draw into (an attachment has one level); None when there is only one level.
+    level0: Option<vk::ImageView>,
+    mem: vk::DeviceMemory,
+    pub width: u32,
+    pub height: u32,
+    pub mips: u32,
+    pub(crate) format: vk::Format,
+    pub(crate) layout: Cell<vk::ImageLayout>,
+    sets: RefCell<[Option<vk::DescriptorSet>; SAMPLER_KINDS]>,
+    /// For an exported image: the memory's file descriptor and its plane layout (see `dmabuf`).
+    #[cfg(target_os = "linux")]
+    pub(crate) export: Option<crate::dmabuf::Export>,
+}
+
+thread_local! {
+    /// Images made, for the frame stats.
+    pub(crate) static CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+pub(crate) fn mip_levels(w: u32, h: u32) -> u32 {
+    32 - w.max(h).max(1).leading_zeros()
+}
+
+impl Texture {
+    pub fn new(gpu: &Rc<Gpu>, width: u32, height: u32, kind: Kind, mips: bool) -> Result<Rc<Texture>, String> {
+        CREATED.with(|c| c.set(c.get() + 1));
+        let (width, height) = (width.clamp(1, 8192), height.clamp(1, 8192));
+        let format = match kind {
+            Kind::Target => vk::Format::R16G16B16A16_SFLOAT,
+            Kind::Picture | Kind::Output => vk::Format::R8G8B8A8_UNORM,
+        };
+        let mips = if mips { mip_levels(width, height) } else { 1 };
+        let usage = vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | if kind == Kind::Picture { vk::ImageUsageFlags::empty() } else { vk::ImageUsageFlags::COLOR_ATTACHMENT };
+        let info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(format)
+            .extent(vk::Extent3D { width, height, depth: 1 })
+            .mip_levels(mips)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(usage)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        unsafe {
+            let image = gpu.device.create_image(&info, None).map_err(|e| format!("image {width}×{height}: {e}"))?;
+            let req = gpu.device.get_image_memory_requirements(image);
+            let Some(ty) = gpu.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL) else {
+                gpu.device.destroy_image(image, None);
+                return Err("no device memory for an image".into());
+            };
+            let mem = match gpu.device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ty), None) {
+                Ok(m) => m,
+                Err(e) => {
+                    gpu.device.destroy_image(image, None);
+                    return Err(format!("image memory: {e}"));
+                }
+            };
+            gpu.device.bind_image_memory(image, mem, 0).map_err(|e| e.to_string())?;
+            Texture::wrap(gpu, image, mem, width, height, mips, format)
+        }
+    }
+
+    /// Takes ownership of `image` and `mem`.
+    pub(crate) unsafe fn wrap(
+        gpu: &Rc<Gpu>,
+        image: vk::Image,
+        mem: vk::DeviceMemory,
+        width: u32,
+        height: u32,
+        mips: u32,
+        format: vk::Format,
+    ) -> Result<Rc<Texture>, String> {
+        let make = |levels: u32| {
+            gpu.device
+                .create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(format)
+                        .subresource_range(range(0, levels)),
+                    None,
+                )
+                .map_err(|e| format!("image view: {e}"))
+        };
+        let view = make(mips)?;
+        let level0 = if mips > 1 { Some(make(1)?) } else { None };
+        Ok(Rc::new(Texture {
+            gpu: gpu.clone(),
+            image,
+            view,
+            level0,
+            mem,
+            width,
+            height,
+            mips,
+            format,
+            layout: Cell::new(vk::ImageLayout::UNDEFINED),
+            sets: RefCell::new([None; SAMPLER_KINDS]),
+            #[cfg(target_os = "linux")]
+            export: None,
+        }))
+    }
+
+    pub(crate) fn attach_view(&self) -> vk::ImageView {
+        self.level0.unwrap_or(self.view)
+    }
+
+    /// The descriptor set that samples this texture with `sampler`.
+    pub(crate) fn set(&self, sampler: SamplerKind) -> vk::DescriptorSet {
+        let mut sets = self.sets.borrow_mut();
+        if let Some(s) = sets[sampler.index()] {
+            return s;
+        }
+        let s = self.gpu.texture_set(self.view, sampler).expect("descriptor set");
+        sets[sampler.index()] = Some(s);
+        s
+    }
+}
+
+impl Drop for Texture {
+    fn drop(&mut self) {
+        unsafe {
+            let sets: Vec<_> = self.sets.borrow().iter().flatten().copied().collect();
+            self.gpu.retired_sets.borrow_mut().extend(sets);
+            self.gpu.device.destroy_image_view(self.view, None);
+            if let Some(v) = self.level0 {
+                self.gpu.device.destroy_image_view(v, None);
+            }
+            self.gpu.device.destroy_image(self.image, None);
+            self.gpu.device.free_memory(self.mem, None);
+        }
+    }
+}
+
+pub(crate) fn range(base: u32, count: u32) -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(base).level_count(count).layer_count(1)
+}

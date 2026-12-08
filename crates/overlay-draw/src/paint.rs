@@ -110,7 +110,50 @@ pub trait SpanShader {
     fn key(&self) -> Option<u64> {
         None
     }
+
+    /// The same surface as a program a GPU renderer runs itself, when there is one. A renderer that can
+    /// run it never calls `shade`; one that can't (the CPU renderer) ignores it.
+    fn material(&self) -> Option<Material> {
+        None
+    }
 }
+
+/// Surfaces a GPU renderer knows how to draw per pixel itself, with what each needs. They describe the
+/// same picture as their `SpanShader::shade`, worked out on the GPU instead of the CPU.
+#[derive(Clone, Debug)]
+pub enum Material {
+    Vinyl(VinylMaterial),
+}
+
+/// The record's vinyl (`scene::vinyl::surface`): grooves from a table over the radius, lit by the sky.
+/// Positions are in points around the record's centre, y down; directions are unit vectors in that space.
+#[derive(Clone, Debug)]
+pub struct VinylMaterial {
+    /// Names `sums`: equal ids, equal tables.
+    pub table_id: u64,
+    /// Running sums over the radius, `VINYL_CHANNELS` per sample, `per_pt` samples per point.
+    pub sums: std::sync::Arc<Vec<f32>>,
+    pub per_pt: f32,
+    /// The disc's radius and the platter's (the record's greedy circles fill the platter).
+    pub radius: f32,
+    pub platter_radius: f32,
+    pub light_color: [f32; 3],
+    pub ambient: f32,
+    pub intensity: f32,
+    /// Clear vinyl over a printed picture, instead of black.
+    pub picture: bool,
+    /// The half-way vector as the record sees it (screen x, y), and its direction.
+    pub half: [f32; 2],
+    pub half_dir: [f32; 2],
+    /// Toward the light across the record (screen x, y), unit length.
+    pub light_dir: [f32; 2],
+    /// Where the soft reflection sits, and how strong it is.
+    pub gloss_at: [f32; 2],
+    pub gloss: f32,
+}
+
+/// Channels per sample of `VinylMaterial::sums`: grooved, rings, sheen, gap, bead, lead-in.
+pub const VINYL_CHANNELS: usize = 6;
 
 /// A `SpanShader` as a paint.
 #[derive(Clone)]

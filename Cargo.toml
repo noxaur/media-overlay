@@ -2,7 +2,8 @@
 #   media-overlay        composition root: picks the adapter for the platform and wires it to the core
 #   overlay-draw         presentation: every scene drawn once against a small Canvas trait
 #   overlay-core         shared application core + platform abstraction: playback, state, docking, audio analysis
-#   overlay-raster, overlay-text  the Canvas in plain Rust: shapes, images, blurs, text
+#   overlay-gpu          the Canvas and Compositor on Vulkan: what Linux draws with
+#   overlay-raster, overlay-text  the Canvas in plain Rust: the reference and fallback, and text for both
 #   overlay-mac / overlay-linux   system integration, one per platform (mediaremote-bridge belongs to the Mac one)
 [workspace]
 resolver = "2"

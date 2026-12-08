@@ -20,7 +20,7 @@ use overlay_core::{
 use overlay_draw::menubar::{draw_icon, MenubarPanel, ICON_SIZE};
 use overlay_draw::settings::SettingsView;
 use overlay_draw::scene::draw_overlay;
-use overlay_draw::{Canvas, FlatCompositor, Response, ViewEvent};
+use overlay_draw::{Canvas, Response, ViewEvent};
 use overlay_linux::surface::SceneFn;
 use overlay_linux::{mainloop, render, runtime, terminal, LayerSurface, LinuxPlatform, TrayContent, ViewContent, ViewOf};
 
@@ -82,10 +82,7 @@ fn fresh_model() -> Model {
 fn render_scene(path: &str) {
     let model = fresh_model();
     let size = window_size();
-    let result = render::write_png(path, (size.width, size.height), 2.0, |c| {
-        let mut comp = FlatCompositor::new(c);
-        draw_overlay(&model, &mut comp, size);
-    });
+    let result = render::write_scene_png(path, size, 2.0, |comp| draw_overlay(&model, comp, size));
     if let Err(e) = result {
         eprintln!("media-overlay: could not write {path}: {e}");
         std::process::exit(1);

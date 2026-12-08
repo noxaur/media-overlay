@@ -9,8 +9,6 @@ use std::time::Duration;
 use overlay_core::geom::{pt, Point};
 use overlay_core::platform::{Action, MenuEntry, MenuKind, Platform, StatusAreaItem};
 
-use overlay_draw::Canvas;
-use overlay_raster::RasterCanvas;
 use crate::mainloop;
 use crate::platform::LinuxPlatform;
 use crate::tray::{Callbacks, MenuRow, Tray};
@@ -169,12 +167,17 @@ impl TrayItem {
         // The icon keeps its own proportions, centred in the square; the host scales the square.
         let size = content.size();
         let s = f64::from(ICON_PIXELS) / size.width.max(size.height).max(1.0);
-        let mut canvas = RasterCanvas::with_pixels(ICON_PIXELS as u32, ICON_PIXELS as u32, s);
-        canvas.translate((size.width.max(size.height) - size.width) / 2.0, (size.width.max(size.height) - size.height) / 2.0);
-        content.draw(&mut canvas, platform.prefers_dark());
+        let side = f64::from(ICON_PIXELS) / s;
+        let dark = platform.prefers_dark();
+        let img = crate::render::image(side, side, s, |c| {
+            c.translate((size.width.max(size.height) - size.width) / 2.0, (size.width.max(size.height) - size.height) / 2.0);
+            content.draw(c, dark);
+        });
+        if img.width != ICON_PIXELS as u32 || img.height != ICON_PIXELS as u32 {
+            return;
+        }
         // Cairo's ARGB32 layout, which is what the tray takes.
-        let data = if cfg!(target_endian = "little") { canvas.pixels_bgra() } else { canvas.pixels_argb() };
-        self.tray.set_icon(ICON_PIXELS, ICON_PIXELS, ICON_PIXELS * 4, &data);
+        self.tray.set_icon(ICON_PIXELS, ICON_PIXELS, ICON_PIXELS * 4, &crate::render::argb32(&img));
     }
 }
 

@@ -1,9 +1,10 @@
 //! Scenes are stacks of layers, back to front. A layer is drawn flat on a `Canvas`, then placed with a
 //! 3D transform (SwiftUI's `rotation3DEffect` with perspective, plus offsets and scales).
 //!
-//! macOS gives each layer a CALayer, so the tilt is a real perspective transform on the GPU;
-//! `FlatCompositor` draws every layer straight onto one canvas, approximating each transform with the
-//! affine map that matches it at the layer's centre (Linux, PNG snapshots, the app icon).
+//! overlay-gpu keeps each layer as a texture and macOS gives each a CALayer, so the tilt is a real
+//! perspective transform on the GPU; `FlatCompositor` draws every layer straight onto one canvas,
+//! approximating each transform with the affine map that matches it at the layer's centre (the CPU
+//! fallback for PNGs and tests, the app icon).
 
 use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::platform::MenuEntry;
