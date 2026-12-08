@@ -29,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         platform.statusItemWidth = Metrics.menubarItemWidth
         platform.makeStatusIcon = { NSHostingView(rootView: MenubarIcon(m: model)) }
+        platform.statusPanelSize = CGSize(width: Metrics.panelWidth, height: Metrics.panelHeight)
+        platform.makeStatusPanelContent = { [weak self] in
+            NSHostingView(rootView: MenubarPanel(m: model, menu: { self?.controller?.contextMenu() ?? [] }))
+        }
         let surface = MacSurface(size: CGSize(width: Metrics.windowWidth, height: Metrics.windowHeight),
                                  content: NSHostingView(rootView: DiscScene(m: model)))
         controller = OverlayController(model: model, platform: platform, surface: surface)

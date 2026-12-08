@@ -8,6 +8,9 @@ public final class MacPlatform: Platform {
     /// Builds the view that draws the record inside the menu bar item. Set by the app, which owns the presentation layer.
     public var makeStatusIcon: (() -> NSView)?
     public var statusItemWidth: CGFloat = 28
+    /// Builds what fills the menu bar dropdown, and its size. Nil leaves the record hanging under the bar on its own.
+    public var makeStatusPanelContent: (() -> NSView)?
+    public var statusPanelSize = CGSize(width: 292, height: 396)
 
     public let preferences: PreferenceStore = UserDefaultsPreferences()
     private var frameClock: FrameClock?
@@ -38,6 +41,11 @@ public final class MacPlatform: Platform {
     public func makeStatusItem() -> StatusAreaItem? {
         guard let icon = makeStatusIcon?() else { return nil }
         return MacStatusItem(width: statusItemWidth, icon: icon)
+    }
+
+    public func makeStatusPanel() -> StatusPanel? {
+        guard let content = makeStatusPanelContent?() else { return nil }
+        return MacStatusPanel(size: statusPanelSize, content: content)
     }
 
     public func monitorClicksElsewhere(_ handler: @escaping () -> Void) -> AnyObject? {

@@ -73,4 +73,5 @@ public final class Deck {
     public func next() { media.next() }
     public func previous() { media.previous() }
     public func seek(by seconds: Double) { media.seek(to: media.elapsed + seconds) }
+    public func seek(to seconds: Double) { media.seek(to: seconds) }
 }

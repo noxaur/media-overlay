@@ -129,3 +129,14 @@ public protocol StatusAreaItem: AnyObject {
     var onClick: (() -> Void)? { get set }
     var onContextMenu: (() -> [MenuEntry])? { get set }
 }
+
+/// The dropdown under the menu bar icon: a frosted card the record drops into, with the track and its controls.
+/// Sits just below the record's own window, so the record floats on top of it.
+public protocol StatusPanel: AnyObject {
+    /// Gets the keys typed while the panel is key.
+    var input: OverlayInputHandler? { get set }
+    var isVisible: Bool { get }
+    /// Shows the panel with the middle of its top edge at `topCenter`.
+    func show(topCenter: CGPoint)
+    func hide()
+}
