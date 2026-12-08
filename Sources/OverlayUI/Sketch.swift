@@ -3,7 +3,8 @@ import CoreText
 import OverlayCore
 import SwiftUI
 
-/// The pen the settings are drawn with: the same ink as the scribble halo, on paper.
+/// The pen the settings are drawn with: the scribble halo's graphite ink on sketchbook paper,
+/// with the record's own highlighter yellow as the marker.
 /// Outlines wobble a little, start and end don't quite meet, and each shape keeps its own seed
 /// so it looks the same every time it's drawn, until something about it changes and it's drawn again.
 enum Sketch {
@@ -15,8 +16,8 @@ enum Sketch {
 
         static func of(_ scheme: ColorScheme) -> Palette {
             scheme == .dark
-                ? Palette(paper: hex(0x1F1D1A), ink: hex(0xEDE6D8), faint: hex(0xEDE6D8).opacity(0.5), marker: hex(0xE6A93E))
-                : Palette(paper: hex(0xF7F2E8), ink: hex(0x1D1B17), faint: hex(0x1D1B17).opacity(0.5), marker: hex(0xEEB94E))
+                ? Palette(paper: hex(0x232427), ink: hex(0xE9EAE6), faint: hex(0xE9EAE6).opacity(0.5), marker: hex(0xF2D21C))
+                : Palette(paper: hex(0xF3F4F1), ink: hex(0x222326), faint: hex(0x222326).opacity(0.5), marker: hex(0xF7D80A))
         }
     }
 
@@ -131,9 +132,11 @@ struct SketchBox: Shape {
     var radius: CGFloat
     var seed: UInt64
     var wobble: CGFloat = 1.1
+    var passes = 2
 
     func path(in rect: CGRect) -> Path {
         var p = Sketch.path(Sketch.outline(rect, radius: radius, seed: seed, wobble: wobble))
+        guard passes > 1 else { return p }
         p.addPath(Sketch.path(Sketch.outline(rect.insetBy(dx: 0.6, dy: 0.6), radius: radius, seed: seed &+ 101, wobble: wobble * 0.8)))
         return p
     }

@@ -47,7 +47,7 @@ public struct SettingsView: View {
             if !native.isEmpty { section(flags.platform.name, native, seed: 23, enabled: true) }
             if !elsewhere.isEmpty {
                 let names = Set(elsewhere.flatMap(\.platforms)).subtracting([flags.platform])
-                let label = PlatformKind.allCases.filter(names.contains).map(\.name).joined(separator: ", ")
+                let label = PlatformKind.allCases.filter(names.contains).map(\.name).joined(separator: " and ")
                 section("Only on \(label)", elsewhere, seed: 37, enabled: false)
             }
 
@@ -81,7 +81,7 @@ public struct SettingsView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 4)
-            .background(SketchBox(radius: 14, seed: seed).stroke(ink.ink.opacity(enabled ? 0.85 : 0.35), style: .init(lineWidth: 1.3, lineCap: .round, lineJoin: .round)))
+            .background(SketchBox(radius: 14, seed: seed, wobble: 1.3, passes: 1).stroke(ink.ink.opacity(enabled ? 0.45 : 0.2), style: .init(lineWidth: 1.2, lineCap: .round, lineJoin: .round)))
         }
         .padding(.bottom, 18)
     }

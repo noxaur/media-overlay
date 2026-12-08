@@ -19,10 +19,10 @@ public struct FeatureFlag: Identifiable, Hashable {
     public var isPlatformAgnostic: Bool { platforms.isEmpty }
     public func runs(on kind: PlatformKind) -> Bool { platforms.isEmpty || platforms.contains(kind) }
 
-    /// "Everywhere", "macOS", "Linux", or the list.
+    /// "Everywhere", "macOS", "Linux", or "macOS and Linux".
     public var platformLabel: String {
         if platforms.isEmpty { return "Everywhere" }
-        return PlatformKind.allCases.filter(platforms.contains).map(\.name).joined(separator: " · ")
+        return PlatformKind.allCases.filter(platforms.contains).map(\.name).joined(separator: " and ")
     }
 }
 
