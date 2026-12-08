@@ -16,9 +16,10 @@ import Testing
     }
 
     @Test func bodyOnTopSitsAboveTheRecord() {
-        // Screen y is up: on top means positive y, past the record's rim.
+        // Screen y is up: on top means positive y. The body hangs over the record's back edge, against the wall.
         let v = Turntable.screen(along: 0, out: Turntable.bodyMid, angle: .pi / 2)
-        #expect(abs(v.dx) < 1e-9 && v.dy > Metrics.discDiameter / 2)
+        #expect(abs(v.dx) < 1e-9 && v.dy > 0)
+        #expect(Turntable.bodyInner < Metrics.discDiameter / 2 && Turntable.bodyOuter > Metrics.discDiameter / 2)
         #expect(Turntable.hitsBody(v, angle: .pi / 2))
         #expect(!Turntable.hitsBody(v, angle: 0))
     }
@@ -27,6 +28,12 @@ import Testing
         let s = Turntable.stylus(progress: 0.4)
         #expect(Turntable.hitsArm(Turntable.screen(along: s, out: 0, angle: 0), angle: 0, stylus: s))
         #expect(!Turntable.hitsArm(.zero, angle: 0, stylus: s))
+    }
+
+    @Test func motorSitsClearOfThePlatter() {
+        let d = hypot(Turntable.knobAlong, Turntable.knobOut)
+        #expect(d - Turntable.knobRadius > Turntable.platterRadius)
+        #expect(Turntable.hitsKnob(Turntable.screen(along: Turntable.knobAlong, out: Turntable.knobOut, angle: 0), angle: 0))
     }
 
     @Test func progressMapsAcrossTheGrooves() {

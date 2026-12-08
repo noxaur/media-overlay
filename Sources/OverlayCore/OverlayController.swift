@@ -145,7 +145,7 @@ public final class OverlayController: OverlayInputHandler {
     private func overDeck(_ rel: CGVector) -> Bool {
         guard model.vinyl, model.deckPresence.x > 0.5 else { return false }
         let a = model.deckAngle.x
-        return Turntable.hitsBody(rel, angle: a) || Turntable.hitsArm(rel, angle: a, stylus: CGFloat(model.armTravel.x))
+        return Turntable.hitsBody(rel, angle: a) || Turntable.hitsKnob(rel, angle: a) || Turntable.hitsArm(rel, angle: a, stylus: CGFloat(model.armTravel.x))
     }
 
     private func tabItem(at p: CGPoint) -> TabLayout.Item? { TabLayout.item(atY: -(p.y - cy.x)) }
@@ -203,7 +203,7 @@ public final class OverlayController: OverlayInputHandler {
         }
         if model.vinyl && model.dock == .free && model.deckPresence.x > 0.5 && !e.altHeld {
             let a = model.deckAngle.x
-            if Turntable.hitsDial(rel, angle: a) {
+            if Turntable.hitsDial(rel, angle: a) || Turntable.hitsKnob(rel, angle: a) {
                 grab = .dial
                 return
             }

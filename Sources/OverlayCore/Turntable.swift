@@ -3,46 +3,54 @@ import Foundation
 import CoreGraphics
 #endif
 
-/// PROTOTYPE (feat/vinyl-cd-player): the vinyl skin, a compact wooden linear-tracking deck attached
-/// to one side of the record. Shared geometry for drawing and hit testing.
+/// PROTOTYPE (feat/vinyl-cd-player): the vinyl skin, laid out like a wall-mounted linear-tracking deck.
+/// The body hangs on the wall behind the record, over its back edge; the arm comes out of a slot in the
+/// body's front face and leans down to the grooves; a belt runs from a motor puck beside the body round
+/// the platter; a wire handle sticks out of the platter. Shared geometry for drawing and hit testing.
 ///
 /// Positions are in the deck's own frame, centred on the record:
-///   `out`   distance from the record's centre toward the deck body,
+///   `out`   distance from the record's centre toward the wall the body hangs on,
 ///   `along` distance along the body (to the right when the body sits on top).
 /// `angle` is where the body sits around the record, counter-clockwise in screen space (y up):
 /// π/2 puts it on top, 0 on the right.
 public enum Turntable {
-    static var r: CGFloat { Metrics.discDiameter / 2 }
+    public static var r: CGFloat { Metrics.discDiameter / 2 }
 
-    /// The wooden body. Its inner edge clears the record, so the body can hang off screen on its own.
-    public static var bodyInner: CGFloat { r + 5 }
-    public static let bodyThickness: CGFloat = 24
-    /// How tall the body stands off the desk; drawn as a block with parallax.
-    public static let bodyHeight: CGFloat = 13
-    public static let bodyStart: CGFloat = 4
-    public static let bodyEnd: CGFloat = 124
+    /// The teak body. Its back is against the wall just past the record's rim; its front overhangs the record.
+    public static var bodyOuter: CGFloat { r + 3 }
+    public static let bodyThickness: CGFloat = 22
+    public static var bodyInner: CGFloat { bodyOuter - bodyThickness }
+    /// How far the body stands up off the record; drawn as a block with parallax.
+    public static let bodyHeight: CGFloat = 15
+    public static var bodyStart: CGFloat { -r * 0.46 }
+    public static var bodyEnd: CGFloat { r * 1.1 }
     public static let bodyCorner: CGFloat = 2
-    public static var bodyOuter: CGFloat { bodyInner + bodyThickness }
     public static var bodyMid: CGFloat { bodyInner + bodyThickness / 2 }
 
-    /// The slot the arm's carriage runs in, near the record side of the body.
-    public static var slotOut: CGFloat { bodyInner + 7 }
-    public static let slotStart: CGFloat = 48
-    public static let slotEnd: CGFloat = 118
+    /// The slot in the body's front face that the carriage runs in.
+    public static var slotOut: CGFloat { bodyInner }
+    public static let slotStart: CGFloat = -2
+    public static var slotEnd: CGFloat { rest + armLean + 6 }
 
-    /// The carriage sits this far along from the stylus: the arm leans across the record.
-    public static let armLean: CGFloat = 14
+    /// The carriage sits this far along from the stylus: the arm leans out of the slot toward the right.
+    public static var armLean: CGFloat { -r * 0.42 }
 
-    /// Stylus travel along the radius under the body: outer groove to run-out, and the rest past the rim.
+    /// Stylus travel along the radius: outer groove to run-out, and the rest just past the platter.
     public static var grooveOuter: CGFloat { r * 0.955 }
     public static var grooveInner: CGFloat { r * 0.49 }
-    public static var rest: CGFloat { r + 13 }
+    public static var rest: CGFloat { r * 1.12 }
     public static var labelRadius: CGFloat { r * 0.41 }
 
-    /// The start/stop dial on the body's top face.
-    public static let dialAlong: CGFloat = 17
+    /// The start dial, on the ledge at the body's left end.
+    public static var dialAlong: CGFloat { bodyStart + 13 }
     public static var dialOut: CGFloat { bodyMid }
-    public static let dialRadius: CGFloat = 6.5
+    public static let dialRadius: CGFloat = 6
+
+    /// The motor puck beside the body's right end; the belt runs from it round the platter.
+    public static var knobAlong: CGFloat { r * 1.2 }
+    public static var knobOut: CGFloat { r * 0.47 }
+    public static let knobRadius: CGFloat = 10.5
+    public static var platterRadius: CGFloat { r * 1.05 }
 
     /// Stylus position for a point in the song (0...1).
     public static func stylus(progress: Double) -> CGFloat {
@@ -70,6 +78,11 @@ public enum Turntable {
     public static func hitsBody(_ rel: CGVector, angle: Double) -> Bool {
         let p = local(rel, angle: angle)
         return p.along >= bodyStart - 2 && p.along <= bodyEnd + 2 && p.out >= bodyInner - 2 && p.out <= bodyOuter + 2
+    }
+
+    public static func hitsKnob(_ rel: CGVector, angle: Double) -> Bool {
+        let p = local(rel, angle: angle)
+        return hypot(p.along - knobAlong, p.out - knobOut) <= knobRadius + 3
     }
 
     public static func hitsDial(_ rel: CGVector, angle: Double) -> Bool {
