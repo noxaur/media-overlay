@@ -204,46 +204,79 @@ struct DeckLayer: View {
             let tint = rgb(mix(SIMD3(1, 1, 1), light.color, 0.12) * min(1.0, max(0.78, light.ambient + 0.5 + I * 0.35)))
 
             let body = CGRect(x: T.bodyStart, y: -T.bodyOuter, width: T.bodyEnd - T.bodyStart, height: T.bodyThickness)
-            let bodyPath = Path(roundedRect: body, cornerRadius: T.bodyCorner, style: .continuous)
+            let bodyPath = Path(roundedRect: body, cornerRadius: T.bodyCorner)
 
             // Shadow thrown by the body, onto the desk and the record's edge.
             ctx.drawLayer { l in
-                l.addFilter(.blur(radius: 8))
+                l.addFilter(.blur(radius: 7))
                 l.translateBy(x: -toLight.dx * 9, y: -toLight.dy * 9 + 3)
                 l.fill(bodyPath, with: .color(Color(red: 0.03, green: 0.02, blue: 0.02).opacity(0.30 + 0.25 * I)))
             }
 
+            // Where the top face steps down to the ledge the dial sits on: a concave sweep across the body.
+            let stepX = T.dialAlong + T.dialRadius + 8
+            var raised = Path()
+            raised.move(to: CGPoint(x: stepX - 7, y: body.minY))
+            raised.addLine(to: CGPoint(x: body.maxX, y: body.minY))
+            raised.addLine(to: CGPoint(x: body.maxX, y: body.maxY))
+            raised.addLine(to: CGPoint(x: stepX + 12, y: body.maxY))
+            raised.addQuadCurve(to: CGPoint(x: stepX - 7, y: body.minY), control: CGPoint(x: stepX - 6, y: body.maxY - 6))
+            var stepEdge = Path()
+            stepEdge.move(to: CGPoint(x: stepX + 12, y: body.maxY))
+            stepEdge.addQuadCurve(to: CGPoint(x: stepX - 7, y: body.minY), control: CGPoint(x: stepX - 6, y: body.maxY - 6))
+
             // Teak.
             ctx.drawLayer { l in
                 l.clip(to: bodyPath)
-                l.fill(bodyPath, with: .linearGradient(Gradient(colors: [hex(0xB8763F), hex(0xA9673A), hex(0x93552C)]),
+                l.fill(bodyPath, with: .linearGradient(Gradient(colors: [hex(0xB8763F), hex(0xA9673A), hex(0x9A5A2F)]),
                                                        startPoint: CGPoint(x: 0, y: -T.bodyOuter), endPoint: CGPoint(x: 0, y: -T.bodyInner)))
                 for g in WoodGrain.lines {
                     l.stroke(g.path, with: .color(g.light ? hex(0xD69A5E).opacity(g.alpha) : hex(0x4E2810).opacity(g.alpha)), lineWidth: g.width)
                 }
-                // Rounded edges fall away from the light; the lacquer catches it on the near side.
-                var inner = l
-                inner.addFilter(.blur(radius: 3.5))
-                inner.stroke(bodyPath, with: .color(.black.opacity(0.42)), lineWidth: 7)
-                l.drawLayer { h in
-                    h.addFilter(.blur(radius: 1.2))
-                    h.translateBy(x: toLight.dx * 1.6, y: toLight.dy * 1.6)
-                    h.stroke(bodyPath, with: .color(.white.opacity(0.10 + 0.25 * I)), lineWidth: 1.6)
+                // The lower ledge sits in the raised part's shade.
+                var ledge = l
+                ledge.clip(to: raised, options: .inverse)
+                ledge.fill(bodyPath, with: .color(.black.opacity(0.13)))
+                // The wall of the step, lit or shaded by which way it faces.
+                let wallLit = -toLight.dx
+                l.stroke(stepEdge.offsetBy(dx: -1.4, dy: 0),
+                         with: .color(wallLit > 0 ? .white.opacity(0.08 + 0.3 * wallLit * I) : .black.opacity(0.18 - 0.3 * wallLit)),
+                         lineWidth: 2.8)
+                l.stroke(stepEdge, with: .color(.white.opacity(0.10 + 0.2 * I)), lineWidth: 0.6)
+
+                // A crisp chamfer around the top face: each side catches the light or falls into shade.
+                let c: CGFloat = 2.6
+                let o = body, i = body.insetBy(dx: c, dy: c)
+                let faces: [([CGPoint], CGVector)] = [
+                    ([CGPoint(x: o.minX, y: o.minY), CGPoint(x: o.maxX, y: o.minY), CGPoint(x: i.maxX, y: i.minY), CGPoint(x: i.minX, y: i.minY)], CGVector(dx: 0, dy: -1)),
+                    ([CGPoint(x: o.minX, y: o.maxY), CGPoint(x: o.maxX, y: o.maxY), CGPoint(x: i.maxX, y: i.maxY), CGPoint(x: i.minX, y: i.maxY)], CGVector(dx: 0, dy: 1)),
+                    ([CGPoint(x: o.minX, y: o.minY), CGPoint(x: o.minX, y: o.maxY), CGPoint(x: i.minX, y: i.maxY), CGPoint(x: i.minX, y: i.minY)], CGVector(dx: -1, dy: 0)),
+                    ([CGPoint(x: o.maxX, y: o.minY), CGPoint(x: o.maxX, y: o.maxY), CGPoint(x: i.maxX, y: i.maxY), CGPoint(x: i.maxX, y: i.minY)], CGVector(dx: 1, dy: 0)),
+                ]
+                for (pts, n) in faces {
+                    var f = Path()
+                    f.addLines(pts)
+                    f.closeSubpath()
+                    let k = n.dx * toLight.dx + n.dy * toLight.dy
+                    l.fill(f, with: .color(k > 0 ? .white.opacity(0.06 + 0.34 * k * I) : .black.opacity(0.10 - 0.32 * k)))
                 }
+                l.stroke(Path(i), with: .color(.white.opacity(0.06 + 0.08 * I)), lineWidth: 0.5)
+
+                // Satin lacquer: a broad, faint sheen toward the light.
                 let mid = CGPoint(x: (T.bodyStart + T.bodyEnd) / 2, y: -T.bodyMid)
                 l.fill(bodyPath, with: .linearGradient(Gradient(stops: [
-                    .init(color: .white.opacity(0.13 * I), location: 0),
-                    .init(color: .white.opacity(0.03), location: 0.45),
-                    .init(color: .black.opacity(0.10), location: 1),
+                    .init(color: .white.opacity(0.10 * I), location: 0),
+                    .init(color: .white.opacity(0.02), location: 0.45),
+                    .init(color: .black.opacity(0.08), location: 1),
                 ]), startPoint: CGPoint(x: mid.x + toLight.dx * 60, y: mid.y + toLight.dy * 22),
                    endPoint: CGPoint(x: mid.x - toLight.dx * 60, y: mid.y - toLight.dy * 22)))
             }
-            ctx.stroke(bodyPath, with: .color(hex(0x3A1E0C).opacity(0.55)), lineWidth: 0.7)
+            ctx.stroke(bodyPath, with: .color(hex(0x3A1E0C).opacity(0.6)), lineWidth: 0.7)
 
             // Two aluminium wall plates on the far edge, like the brackets that hold it to the wall.
             for x in [T.bodyStart + 22, T.bodyEnd - 30] {
                 let plate = CGRect(x: x - 11, y: -T.bodyOuter + 4, width: 22, height: 8)
-                drawMetal(&ctx, Path(roundedRect: plate, cornerRadius: 2.5), la: la)
+                drawMetal(&ctx, Path(roundedRect: plate, cornerRadius: 1), la: la)
                 for sx in [-5.0, 5.0] {
                     ctx.fill(Path(ellipseIn: CGRect(x: x + sx - 1.4, y: plate.midY - 1.4, width: 2.8, height: 2.8)), with: .color(Color(white: 0.18)))
                 }
@@ -251,7 +284,7 @@ struct DeckLayer: View {
 
             // The slot the carriage runs in.
             let slot = CGRect(x: T.slotStart, y: -T.slotOut - 3, width: T.slotEnd - T.slotStart, height: 6)
-            let slotPath = Path(roundedRect: slot, cornerRadius: 3)
+            let slotPath = Path(roundedRect: slot, cornerRadius: 1)
             ctx.fill(slotPath, with: .color(hex(0x170C05)))
             ctx.drawLayer { l in
                 l.clip(to: slotPath)
@@ -299,7 +332,7 @@ struct DeckLayer: View {
         var arm = Path()
         arm.move(to: carriage)
         arm.addLine(to: shellBase)
-        let shell = Path(roundedRect: CGRect(x: -6, y: -5.5, width: 17, height: 11), cornerRadius: 2.2)
+        let shell = Path(roundedRect: CGRect(x: -6, y: -5.5, width: 17, height: 11), cornerRadius: 1)
             .applying(CGAffineTransform(translationX: stylus.x, y: stylus.y).rotated(by: angle).translatedBy(x: -7, y: 0))
 
         // The arm's shadow drops further away as it lifts.
@@ -312,7 +345,7 @@ struct DeckLayer: View {
         }
 
         // Carriage in the slot.
-        let carr = Path(roundedRect: CGRect(x: carriage.x - 8, y: carriage.y - 5, width: 16, height: 10), cornerRadius: 3)
+        let carr = Path(roundedRect: CGRect(x: carriage.x - 8, y: carriage.y - 5, width: 16, height: 10), cornerRadius: 1.2)
         ctx.fill(carr, with: .linearGradient(Gradient(colors: [Color(white: 0.30), Color(white: 0.14)]),
                                              startPoint: CGPoint(x: carriage.x + toLight.dx * 6, y: carriage.y + toLight.dy * 6),
                                              endPoint: CGPoint(x: carriage.x - toLight.dx * 6, y: carriage.y - toLight.dy * 6)))
@@ -339,7 +372,7 @@ struct DeckLayer: View {
         lift1.addLine(to: CGPoint(x: liftBase.x + side.dx * 10, y: liftBase.y + side.dy * 10))
         near.stroke(lift1, with: .color(Color(white: 0.7)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
         near.fill(shell, with: .color(hex(0x26272A)))
-        let plate = Path(roundedRect: CGRect(x: -4, y: -4, width: 9, height: 8), cornerRadius: 1.2)
+        let plate = Path(roundedRect: CGRect(x: -4, y: -4, width: 9, height: 8), cornerRadius: 0.6)
             .applying(CGAffineTransform(translationX: stylus.x, y: stylus.y).rotated(by: angle).translatedBy(x: -9, y: 0))
         drawMetal(&near, plate, la: la)
         near.stroke(shell, with: .color(.white.opacity(0.18)), lineWidth: 0.5)

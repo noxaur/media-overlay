@@ -19,7 +19,7 @@ public enum Turntable {
     public static let bodyThickness: CGFloat = 40
     public static let bodyStart: CGFloat = -76
     public static let bodyEnd: CGFloat = 140
-    public static let bodyCorner: CGFloat = 13
+    public static let bodyCorner: CGFloat = 3
     public static var bodyOuter: CGFloat { bodyInner + bodyThickness }
     public static var bodyMid: CGFloat { bodyInner + bodyThickness / 2 }
 
