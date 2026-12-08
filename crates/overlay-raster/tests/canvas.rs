@@ -417,11 +417,11 @@ fn text_honours_alpha_and_blend() {
 
 #[test]
 fn the_hand_font_is_the_bundled_one() {
-        // Excalifont is wider than the system sans for the same text.
+    // Excalifont ships with the app, so "Settings" measures the same on every platform, whatever system
+    // fonts are installed (a system font standing in would measure differently).
     let mut c = null_canvas();
     let hand = c.measure_text("Settings", &Font::hand(20.0)).width;
-    let sans = c.measure_text("Settings", &Font::system(20.0, 400)).width;
-    assert!((hand - sans).abs() > 1.0, "{hand} vs {sans}");
+    assert!((hand - 82.66).abs() < 0.01, "{hand}");
 }
 
 fn null_canvas() -> RasterCanvas {
