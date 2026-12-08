@@ -1,0 +1,10 @@
+[package]
+name = "overlay-core"
+description = "The shared core of Media Overlay: playback, frame state, gestures, docking, audio analysis, and the platform abstraction."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true

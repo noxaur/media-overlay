@@ -1,0 +1,21 @@
+[package]
+name = "overlay-text"
+description = "Media Overlay's text engine in pure Rust: reads OpenType fonts, lays out a line, and hands back glyph outlines and emoji bitmaps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+overlay-core.workspace = true
+overlay-draw.workspace = true
+libc.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString"] }
+objc2-app-kit = { version = "0.3", features = ["NSFont", "NSFontDescriptor"] }
+objc2-core-foundation = { version = "0.3", features = ["CFString", "CFAttributedString", "CFDictionary", "CFArray", "CFNumber", "CFCGTypes", "CFURL"] }
+objc2-core-graphics = { version = "0.3", features = ["CGPath", "CGGeometry", "CGAffineTransform", "CGFont"] }
+objc2-core-text = { version = "0.3", features = ["CTFont", "CTLine", "CTFontDescriptor", "CTStringAttributes", "CTRun", "CTFontManager", "objc2-core-graphics"] }

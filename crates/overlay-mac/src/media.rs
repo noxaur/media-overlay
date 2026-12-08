@@ -1,0 +1,270 @@
+//! Whatever the Mac is playing (Spotify, Music, a YouTube tab...), read from the system Now Playing service.
+//!
+//! MediaRemote only talks to Apple-signed processes on macOS 15.4+, so a tiny bridge library
+//! (the `mediaremote-bridge` crate, shipped in the app's Resources) is loaded into /usr/bin/perl.
+//! It streams JSON lines on stdout and takes commands (toggle, next, previous, seek <s>) on stdin.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use base64::Engine;
+use dispatch2::DispatchQueue;
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+use overlay_core::{MediaController, PlaybackClock, TrackInfo};
+use serde_json::Value;
+
+use crate::util::on_main_after;
+
+const SCRIPT: &str = r#"use DynaLoader;
+my $h = DynaLoader::dl_load_file($ARGV[0], 0) or die DynaLoader::dl_error();
+my $s = DynaLoader::dl_find_symbol($h, "mediaremote_bridge_run") or die "missing symbol";
+DynaLoader::dl_install_xsub("main::run", $s);
+main::run();
+"#;
+
+thread_local! {
+    /// Instances by id, so the reader threads only carry an id back to the main queue, never an `Rc`.
+    static LIVE: RefCell<HashMap<u64, Weak<Inner>>> = RefCell::new(HashMap::new());
+}
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+struct Inner {
+    id: u64,
+    info: RefCell<TrackInfo>,
+    app_name: RefCell<Option<String>>,
+    pid: Cell<i32>,
+    clock: RefCell<PlaybackClock>,
+    child: RefCell<Option<Child>>,
+    stdin: RefCell<Option<ChildStdin>>,
+    /// Bumped on every launch so a late exit notice from an old process is ignored.
+    generation: Cell<u64>,
+    alive: Cell<bool>,
+}
+
+pub struct MediaRemoteMedia {
+    inner: Rc<Inner>,
+}
+
+impl MediaRemoteMedia {
+    pub fn new() -> MediaRemoteMedia {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let inner = Rc::new(Inner {
+            id,
+            info: RefCell::new(TrackInfo::nothing()),
+            app_name: RefCell::new(None),
+            pid: Cell::new(0),
+            clock: RefCell::new(PlaybackClock::new()),
+            child: RefCell::new(None),
+            stdin: RefCell::new(None),
+            generation: Cell::new(0),
+            alive: Cell::new(true),
+        });
+        LIVE.with(|l| l.borrow_mut().insert(id, Rc::downgrade(&inner)));
+        inner.launch();
+        MediaRemoteMedia { inner }
+    }
+}
+
+impl Default for MediaRemoteMedia {
+    fn default() -> Self {
+        MediaRemoteMedia::new()
+    }
+}
+
+impl Drop for MediaRemoteMedia {
+    fn drop(&mut self) {
+        self.inner.alive.set(false);
+        LIVE.with(|l| l.borrow_mut().remove(&self.inner.id));
+        if let Some(mut c) = self.inner.child.borrow_mut().take() {
+            let _ = c.kill();
+        }
+    }
+}
+
+/// Where the bridge library lives: the app's Resources, or next to the executable during development.
+fn bridge_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MO_BRIDGE_DYLIB") {
+        return Some(PathBuf::from(p));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [dir.join("../Resources/MediaRemoteBridge.dylib"), dir.join("libmediaremote_bridge.dylib")]
+        .into_iter()
+        .find(|p| p.exists())
+}
+
+impl Inner {
+    fn launch(self: &Rc<Self>) {
+        if !self.alive.get() {
+            return;
+        }
+        let Some(lib) = bridge_path() else {
+            eprintln!("MediaRemoteBridge.dylib missing from the app bundle; run scripts/bundle.sh");
+            return;
+        };
+        let spawned = Command::new("/usr/bin/perl")
+            .arg("-e")
+            .arg(SCRIPT)
+            .arg(&lib)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut child = match spawned {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("could not start the Now Playing bridge: {e}");
+                return;
+            }
+        };
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        *self.stdin.borrow_mut() = child.stdin.take();
+        let stdout = child.stdout.take().expect("piped");
+        *self.child.borrow_mut() = Some(child);
+
+        // The reader thread only forwards text and the id; parsing and state live on the main thread.
+        let id = self.id;
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                DispatchQueue::main().exec_async(move || deliver(id, line));
+            }
+            DispatchQueue::main().exec_async(move || exited(id, generation));
+        });
+    }
+
+    fn send(&self, line: &str) {
+        if let Some(w) = self.stdin.borrow_mut().as_mut() {
+            let _ = w.write_all(format!("{line}\n").as_bytes()).and_then(|_| w.flush());
+        }
+    }
+
+    fn apply(&self, o: &Value) {
+        let title = o.get("title").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let artist = o.get("artist").and_then(Value::as_str).unwrap_or("");
+        let artwork = o.get("artwork").and_then(Value::as_str);
+
+        let prev = self.info.borrow().clone();
+        let mut next = prev.clone();
+        match title {
+            Some(t) => {
+                next.title = t.to_string();
+                next.artist = artist.to_string();
+            }
+            None => next = TrackInfo::nothing(),
+        }
+        // The cover stays the very same `Rc` until the bridge sends a new one: the model compares by pointer.
+        if let Some(art) = artwork {
+            next.artwork = if art.is_empty() {
+                None
+            } else {
+                base64::engine::general_purpose::STANDARD.decode(art).ok().map(overlay_core::Artwork::new)
+            };
+        } else if title.is_none() {
+            next.artwork = None;
+        }
+
+        {
+            let mut clock = self.clock.borrow_mut();
+            clock.playing = o.get("playing").is_some_and(|v| v.as_bool().unwrap_or_else(|| v.as_i64() == Some(1)));
+            clock.duration = o.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+            clock.set_rate(o.get("rate").and_then(Value::as_f64).unwrap_or(0.0));
+            if let Some(e) = o.get("elapsed").and_then(Value::as_f64) {
+                clock.report(e, o.get("timestamp").and_then(Value::as_f64));
+            }
+        }
+        self.pid.set(o.get("pid").and_then(Value::as_i64).unwrap_or(0) as i32);
+        *self.app_name.borrow_mut() = o.get("app").and_then(Value::as_str).map(str::to_string);
+        *self.info.borrow_mut() = next;
+    }
+}
+
+fn deliver(id: u64, line: String) {
+    let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) else { return };
+    let Ok(obj) = serde_json::from_str::<Value>(&line) else { return };
+    if obj.get("type").and_then(Value::as_str) == Some("info") {
+        inner.apply(&obj);
+    }
+}
+
+/// The bridge process ended: try again shortly, like the Swift version.
+fn exited(id: u64, generation: u64) {
+    let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) else { return };
+    if inner.generation.get() != generation {
+        return;
+    }
+    if let Some(mut c) = inner.child.borrow_mut().take() {
+        let _ = c.wait();
+    }
+    *inner.stdin.borrow_mut() = None;
+    on_main_after(2.0, move || {
+        if let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) {
+            inner.launch();
+        }
+    });
+}
+
+impl MediaController for MediaRemoteMedia {
+    fn info(&self) -> TrackInfo {
+        self.inner.info.borrow().clone()
+    }
+
+    fn app_name(&self) -> Option<String> {
+        self.inner.app_name.borrow().clone()
+    }
+
+    fn is_playing(&self) -> bool {
+        self.inner.clock.borrow().playing
+    }
+
+    fn duration(&self) -> f64 {
+        self.inner.clock.borrow().duration
+    }
+
+    fn elapsed(&self) -> f64 {
+        self.inner.clock.borrow().elapsed()
+    }
+
+    fn toggle(&self) {
+        {
+            let mut c = self.inner.clock.borrow_mut();
+            c.rebase();
+            c.playing = !c.playing;
+        }
+        self.inner.send("toggle");
+    }
+
+    fn next(&self) {
+        self.inner.send("next");
+    }
+
+    fn previous(&self) {
+        self.inner.send("previous");
+    }
+
+    fn seek(&self, seconds: f64) {
+        let s = {
+            let mut c = self.inner.clock.borrow_mut();
+            let s = c.clamp_seek(seconds);
+            c.report(s, None);
+            s
+        };
+        self.inner.send(&format!("seek {s:.3}"));
+    }
+
+    fn show_app(&self) {
+        let pid = self.inner.pid.get();
+        if pid <= 0 {
+            return;
+        }
+        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+            app.activateWithOptions(NSApplicationActivationOptions::empty());
+        }
+    }
+}

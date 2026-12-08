@@ -29,7 +29,7 @@ It shows Spotify, Apple Music, YouTube or anything else in Now Playing. Allow Sy
 - Drag the hub to move it. Throw it at a screen edge to tuck it away.
 - Drop it on the menu bar to keep it there. Click the little record to drop it down, and drag it out to set it free again.
 
-On macOS the record is vinyl on a small wall-mounted teak turntable (the **Vinyl turntable** flag; `v` switches back to the CD):
+The record is vinyl on a small wall-mounted teak turntable (the **Vinyl turntable** flag; `v` switches back to the CD):
 
 - The arm follows the song across the grooves. Drag it to cue, set it down on the record to play, or park it past the edge to stop.
 - The knob is the volume: turn it or scroll over it. A click starts and stops.
@@ -45,46 +45,62 @@ On macOS the record is vinyl on a small wall-mounted teak turntable (the **Vinyl
 
 Open Settings from the record's menu (or press `,`) to switch parts of the app on and off. On Linux the flags sit in the tray menu instead.
 
-Add a flag in `Sources/OverlayCore/FeatureFlags.swift`. Leave `platforms` empty for one that works everywhere, or name the platforms it runs on:
+Add a flag in `crates/overlay-core/src/flags.rs` and list it in `ALL`. Leave `platforms` empty for one that works everywhere, or name the platforms it runs on:
 
-```swift
-static let scribble = FeatureFlag("scribble", title: "Scribble halo", default: true)
-static let liquidGlass = FeatureFlag("liquidGlass", title: "Liquid Glass", platforms: [.macOS], default: true)
+```rust
+pub const SCRIBBLE: FeatureFlag = FeatureFlag::new("scribble", "Scribble halo", &[], true);
+pub const LIQUID_GLASS: FeatureFlag = FeatureFlag::new("liquidGlass", "Liquid Glass", &[PlatformKind::MacOS], true);
 ```
 
-Then read it with `model.flags.isOn(.scribble)`. A flag is always off on platforms it doesn't run on. `MO_FLAG_<id>=0` or `=1` sets one for a single run without saving it.
+Then read it with `model.flags.is_on(FeatureFlag::SCRIBBLE)`. A flag is always off on platforms it doesn't run on. `MO_FLAG_<id>=0` or `=1` sets one for a single run without saving it.
 
 ## Build
 
+Media Overlay is written in Rust. With [rustup](https://rustup.rs) installed:
+
 ```sh
-./scripts/bundle.sh --run
+./scripts/bundle.sh --run   # macOS: builds build/MediaOverlay.app and opens it
+cargo test                  # the shared core and the drawing layer, on any platform
 ```
 
 ## Architecture
 
-The app is split into layers, so a new platform only means a new adapter:
+The app is a Cargo workspace split into layers, so a new platform only means a new adapter:
 
-| Layer | Module | What it holds |
+| Layer | Crate | What it holds |
 | --- | --- | --- |
-| Presentation | `OverlayUI` | The floating record, the edge tab and the menu bar icon (SwiftUI, macOS). |
-| Presentation | `OverlayCairo` | The same record, tab and tray icon drawn with Cairo and Pango (Linux). |
-| Shared application core | `OverlayCore` | Playback and winding (`Deck`), frame state (`Model`), gestures and docking (`OverlayController`, `DockingPolicy`), audio analysis, sky lighting. |
-| Platform abstraction | `PlatformInterface` | Protocols for media, audio, windows, the status area and capabilities. |
-| macOS adapter | `MacAdapter` | MediaRemote bridge, Core Audio process tap, `NSPanel`, `NSStatusItem`. |
-| Linux adapter | `LinuxAdapter` | MPRIS through `playerctl`, the PipeWire/PulseAudio monitor, a GTK 4 wlr-layer-shell surface, a StatusNotifierItem tray icon, Hyprland IPC, desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). |
+| Presentation | `overlay-draw` | Every scene, drawn once for all platforms: the record (CD or vinyl turntable), the scribble halo, the edge tab, the menu bar icon and card, the hand-drawn settings page. It draws through a small `Canvas` trait and hands its layers to a `Compositor`. |
+| Renderer | `overlay-raster`, `overlay-text` | The `Canvas` in plain Rust, the same on every platform: paths, strokes, exact-area antialiasing, gradients, images, blend modes, blurs, shadows and layers into a pixel buffer, with coverage cached for shapes that repeat from frame to frame. Text from its own OpenType reader (TrueType and CFF outlines, variable fonts, kerning, tabular digits, fallback fonts, colour emoji). No Core Graphics, Core Text, Cairo or Pango: the platform only gets finished pixels (or, for plain shapes like the halo, outlines it can fill itself). |
+| Shared application core | `overlay-core` | Playback and winding (`Deck`), frame state (`Model`), gestures and docking (`OverlayController`, `DockingPolicy`), audio analysis, sky lighting, turntable geometry. |
+| Platform abstraction | `overlay-core::platform` | Traits for media, audio, windows, the status area and capabilities. |
+| macOS adapter | `overlay-mac`, `mediaremote-bridge` | AppKit through [objc2](https://github.com/madsmtm/objc2): `NSPanel`, `NSStatusItem`, Liquid Glass, one `CALayer` per scene layer, so the tilt keeps its perspective and the record's spin is the GPU's job. The MediaRemote bridge, a Core Audio process tap, the output volume. |
+| Linux adapter | `overlay-linux` | MPRIS through `playerctl`, the PipeWire/PulseAudio monitor, a GTK 4 wlr-layer-shell surface, a StatusNotifierItem tray icon, Hyprland IPC, desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). |
 
-`Sources/MediaOverlay` is the composition root: it picks the adapter for the platform it was built on and wires it to the core and the UI.
+`crates/media-overlay` is the composition root: it picks the adapter for the platform it was built on and wires it to the core and the scenes.
 
 The core never asks which OS it is on. It reads `PlatformCapabilities` instead: edge tucking needs windows that can sit anywhere and hang off screen, and the menu bar home needs a status area. On plain GNOME Wayland the record can only float; on Omarchy it can float and live in the Waybar tray.
 
-### Linux
+### Rendering
 
-On Linux the record floats in a wlr-layer-shell overlay (GTK 4 and gtk4-layer-shell), drawn with Cairo, and lives in the tray through a StatusNotifierItem. It is built and tested on Omarchy 4.6 (Hyprland 0.57, the Omarchy shell's tray):
+Each scene hands its parts to a `Compositor` as layers. On macOS every layer is a `CALayer`. A layer is drawn again only when what it shows has changed, so the record is split into parts that change for different reasons: the platter, the vinyl and its light, the printed cover and the label, which turn with the record and are spun by Core Animation, and the deck, whose body is kept while only the motor's cap is redrawn. Anything the eye can't tell apart (a twentieth of a point of tilt, a 256th of the light's colour) is rounded off, so consecutive frames draw the same thing and the renderer keeps the pixels.
+
+To see where the time goes:
 
 ```sh
-swift run MediaOverlay                  # the floating record
-swift run MediaOverlay --capabilities   # what this desktop allows, and what works
-swift run MediaOverlay --terminal       # now playing + spectrum in the terminal; p, n, b, f, r, q then Enter
+MO_FRAME_STATS=1 build/MediaOverlay.app/Contents/MacOS/MediaOverlay   # frames per second, draw time per frame and per layer
+cargo run --release -p overlay-raster --example vinyl -- --bench      # the whole turntable, drawn on one canvas
+cargo run --release -p overlay-raster --example surface               # the vinyl's light, as it is redrawn while the record drifts
+cargo run --release -p overlay-raster --example halo                  # the scribble halo
+```
+
+### Linux
+
+On Linux the record floats in a wlr-layer-shell overlay (GTK 4 and gtk4-layer-shell), drawn by `overlay-raster`, and lives in the tray through a StatusNotifierItem. It is built and tested on Omarchy 4.6 (Hyprland 0.57, the Omarchy shell's tray):
+
+```sh
+cargo run --release                  # the floating record
+cargo run --release -- --capabilities   # what this desktop allows, and what works
+cargo run --release -- --terminal       # now playing + spectrum in the terminal; p, n, b, f, r, q then Enter
 ```
 
 Needs `playerctl`, `gtk4`, `gtk4-layer-shell`, and `parec` or `pw-record` for the scribble. On Arch: `pacman -S playerctl gtk4 gtk4-layer-shell libpulse`.

@@ -16,18 +16,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The shared core, the platform interface and the Linux adapter must keep building on Linux.
+  # The shared core, the scenes and the Linux adapter must keep building on Linux.
   linux:
     runs-on: ubuntu-latest
-    # Noble for GTK 4.14 and gtk4-layer-shell, which the overlay and tray need.
-    container: swift:6.1-noble
+    # Noble for GTK 4.14; gtk4-layer-shell isn't packaged there, so build a pinned release.
+    container: ubuntu:24.04
     steps:
       - uses: actions/checkout@v5
-      - name: Install GTK 4 and gtk4-layer-shell
-        # Noble ships GTK 4.14 but no gtk4-layer-shell package, so build a pinned release.
+      - name: Install GTK 4, gtk4-layer-shell and Rust
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends libgtk-4-dev libwayland-dev wayland-protocols meson ninja-build pkg-config git ca-certificates
+          apt-get install -y --no-install-recommends libgtk-4-dev libwayland-dev wayland-protocols libfontconfig-dev \
+            meson ninja-build pkg-config git ca-certificates curl build-essential dbus playerctl pulseaudio-utils fontconfig
           git clone --depth 1 --branch v1.0.4 https://github.com/wmww/gtk4-layer-shell /tmp/gtk4-layer-shell
           cd /tmp/gtk4-layer-shell
           # Ubuntu's multiarch libdir, which the loader and pkg-config already search.
@@ -35,12 +35,16 @@ jobs:
             -Dexamples=false -Ddocs=false -Dtests=false -Dintrospection=false -Dvapi=false
           ninja -C build install
           ldconfig
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Build
-        run: swift build
+        run: cargo build --workspace
       - name: Test
-        run: swift test
+        run: cargo test --workspace
       - name: Report capabilities
-        run: swift run MediaOverlay --capabilities
+        run: cargo run -p media-overlay -- --capabilities
+      - name: Render a frame headless
+        run: cargo run -p media-overlay -- --render-scene scene.png
 
   build:
     runs-on: macos-latest
@@ -50,8 +54,11 @@ jobs:
           # The build number is the commit count on main.
           fetch-depth: 0
 
+      - name: Install the Intel target
+        run: rustup target add x86_64-apple-darwin
+
       - name: Test
-        run: swift test
+        run: cargo test --workspace
 
       - name: Build
         run: |

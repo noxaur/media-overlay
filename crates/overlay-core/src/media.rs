@@ -1,0 +1,176 @@
+use std::any::Any;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Seconds since 1970, like `Date().timeIntervalSince1970`.
+pub fn epoch_now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// Cover art as encoded image bytes. The presentation layer decodes it once and keeps the result in `decoded`.
+pub struct Artwork {
+    pub data: Vec<u8>,
+    /// Whatever the presentation layer made from `data` (decoded pixels, a native image).
+    pub decoded: RefCell<Option<Rc<dyn Any>>>,
+}
+
+impl Artwork {
+    pub fn new(data: Vec<u8>) -> Rc<Artwork> {
+        Rc::new(Artwork { data, decoded: RefCell::new(None) })
+    }
+}
+
+impl std::fmt::Debug for Artwork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Artwork({} bytes)", self.data.len())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TrackInfo {
+    pub title: String,
+    pub artist: String,
+    pub artwork: Option<Rc<Artwork>>,
+}
+
+pub const NOTHING_PLAYING: &str = "Nothing playing";
+
+impl TrackInfo {
+    pub fn new(title: impl Into<String>, artist: impl Into<String>, artwork: Option<Rc<Artwork>>) -> TrackInfo {
+        TrackInfo { title: title.into(), artist: artist.into(), artwork }
+    }
+
+    pub fn nothing() -> TrackInfo {
+        TrackInfo::new(NOTHING_PLAYING, "", None)
+    }
+
+    /// Same title, artist and cover (the same cover object, not just equal bytes).
+    pub fn same_as(&self, o: &TrackInfo) -> bool {
+        self.title == o.title
+            && self.artist == o.artist
+            && match (&self.artwork, &o.artwork) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+}
+
+/// Whatever the computer is playing, and a remote control for it.
+/// macOS: the system Now Playing service. Linux: MPRIS.
+pub trait MediaController {
+    fn info(&self) -> TrackInfo;
+    /// The player's name, when known ("Spotify", "Firefox").
+    fn app_name(&self) -> Option<String>;
+    fn is_playing(&self) -> bool;
+    fn duration(&self) -> f64;
+    /// Current position in seconds, extrapolated between updates.
+    fn elapsed(&self) -> f64;
+
+    fn toggle(&self);
+    fn next(&self);
+    fn previous(&self);
+    fn seek(&self, seconds: f64);
+    /// Bring the player to the front.
+    fn show_app(&self);
+
+    fn has_track(&self) -> bool {
+        self.info().title != NOTHING_PLAYING
+    }
+}
+
+/// Playback position between updates from the player: the last reported position plus time since, at the playback rate.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaybackClock {
+    pub playing: bool,
+    pub duration: f64,
+    base: f64,
+    stamp: f64,
+    rate: f64,
+}
+
+impl Default for PlaybackClock {
+    fn default() -> Self {
+        PlaybackClock { playing: false, duration: 0.0, base: 0.0, stamp: epoch_now(), rate: 1.0 }
+    }
+}
+
+impl PlaybackClock {
+    pub fn new() -> PlaybackClock {
+        PlaybackClock::default()
+    }
+
+    /// Playback speed; anything not positive counts as normal speed.
+    pub fn set_rate(&mut self, rate: f64) {
+        self.rate = if rate > 0.0 { rate } else { 1.0 };
+    }
+
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    pub fn elapsed(&self) -> f64 {
+        self.elapsed_at(epoch_now())
+    }
+
+    pub fn elapsed_at(&self, now: f64) -> f64 {
+        let mut e = self.base;
+        if self.playing {
+            e += (now - self.stamp) * self.rate;
+        }
+        if self.duration > 0.0 {
+            e.max(0.0).min(self.duration)
+        } else {
+            e.max(0.0)
+        }
+    }
+
+    /// The player reported `position` as of `time` (now when None).
+    pub fn report(&mut self, position: f64, time: Option<f64>) {
+        self.base = position;
+        self.stamp = time.unwrap_or_else(epoch_now);
+    }
+
+    /// Freeze the extrapolated position as the new base, e.g. before toggling play.
+    pub fn rebase(&mut self) {
+        let e = self.elapsed();
+        self.report(e, None);
+    }
+
+    /// Clamp a seek target to the track.
+    pub fn clamp_seek(&self, seconds: f64) -> f64 {
+        if self.duration > 0.0 {
+            seconds.max(0.0).min(self.duration - 0.5)
+        } else {
+            seconds.max(0.0)
+        }
+    }
+}
+
+/// No player: used when the platform has no media service, and for rendering the app icon.
+#[derive(Default)]
+pub struct NullMedia;
+
+impl MediaController for NullMedia {
+    fn info(&self) -> TrackInfo {
+        TrackInfo::nothing()
+    }
+    fn app_name(&self) -> Option<String> {
+        None
+    }
+    fn is_playing(&self) -> bool {
+        false
+    }
+    fn duration(&self) -> f64 {
+        0.0
+    }
+    fn elapsed(&self) -> f64 {
+        0.0
+    }
+    fn toggle(&self) {}
+    fn next(&self) {}
+    fn previous(&self) {}
+    fn seek(&self, _seconds: f64) {}
+    fn show_app(&self) {}
+}
