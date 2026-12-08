@@ -41,7 +41,7 @@ public enum Turntable {
     public static var rest: CGFloat { r * 1.12 }
     public static var labelRadius: CGFloat { r * 0.41 }
     /// The smooth run-out between the last groove and the label.
-    public static var runOut: CGFloat { r * 0.47 }
+    public static var runOut: CGFloat { r * 0.445 }
 
     /// The start dial, on the ledge at the body's left end.
     public static var dialAlong: CGFloat { bodyStart + 13 }
