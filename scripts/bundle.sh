@@ -40,7 +40,7 @@ clang -dynamiclib -fobjc-arc -O2 $ARCHS -mmacosx-version-min=15.0 -framework Fou
   -o "$APP/Contents/Resources/MediaRemoteBridge.dylib" Bridge/MediaRemoteBridge.m
 
 # The settings' hand-drawn font.
-cp Sources/OverlayUI/Resources/Excalifont-Regular.woff2 "$APP/Contents/Resources/"
+cp Sources/OverlayUI/Resources/Excalifont-Regular.woff2 Sources/OverlayUI/Resources/Excalifont-OFL.txt "$APP/Contents/Resources/"
 
 # App icon, drawn by the app itself from the real disc views.
 ICONSET=build/AppIcon.iconset

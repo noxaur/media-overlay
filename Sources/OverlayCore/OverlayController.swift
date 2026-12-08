@@ -40,6 +40,8 @@ public final class OverlayController: OverlayInputHandler {
     private var closedByClickAwayAt: Double = -1
     private static let menubarKey = "livesInMenubar"
     private var flagWatch: AnyObject?
+    /// The flags the dropdown was built from.
+    private var panelFlags: [Bool] = []
 
     private var r: CGFloat { Metrics.discDiameter / 2 }
 
@@ -454,7 +456,10 @@ public final class OverlayController: OverlayInputHandler {
 
     private func endClickAway() { clickAway = nil }
 
+    private var currentPanelFlags: [Bool] { [model.flags.isOn(.menubarCard), model.flags.isOn(.liquidGlass)] }
+
     private func makeStatusPanel() {
+        panelFlags = currentPanelFlags
         statusPanel = model.flags.isOn(.menubarCard) ? platform.makeStatusPanel() : nil
         statusPanel?.input = self
     }
@@ -463,7 +468,7 @@ public final class OverlayController: OverlayInputHandler {
 
     private func flagsChanged() {
         // The dropdown is built from flags (whether there is one, what it's made of): rebuild it closed.
-        if statusItem != nil {
+        if statusItem != nil, currentPanelFlags != panelFlags {
             if menubarOpen { closeToMenubar() }
             statusPanel?.hide()
             makeStatusPanel()

@@ -44,7 +44,7 @@ static let scribble = FeatureFlag("scribble", title: "Scribble halo", default: t
 static let liquidGlass = FeatureFlag("liquidGlass", title: "Liquid Glass", platforms: [.macOS], default: true)
 ```
 
-Then read it with `model.flags.isOn(.scribble)`. A flag is always off on platforms it doesn't run on. `MO_FLAG_<id>=0` or `=1` sets one from the environment.
+Then read it with `model.flags.isOn(.scribble)`. A flag is always off on platforms it doesn't run on. `MO_FLAG_<id>=0` or `=1` sets one for a single run without saving it.
 
 ## Build
 

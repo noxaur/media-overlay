@@ -48,17 +48,21 @@ public final class FeatureFlags {
     public let flags: [FeatureFlag]
     private let store: PreferenceStore
     private var observers: [UUID: () -> Void] = [:]
+    /// Set from the environment for one run, never saved: `MO_FLAG_scribble=0`.
+    private let overrides: [String: Bool]
 
-    public init(store: PreferenceStore, platform: PlatformKind = .current, flags: [FeatureFlag] = FeatureFlag.all) {
+    public init(store: PreferenceStore, platform: PlatformKind = .current, flags: [FeatureFlag] = FeatureFlag.all,
+                environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.store = store
         self.platform = platform
         self.flags = flags
-        // Environment overrides for testing a build: MO_FLAG_scribble=0
+        var overrides: [String: Bool] = [:]
         for f in flags {
-            if let raw = ProcessInfo.processInfo.environment["MO_FLAG_\(f.id)"] {
-                store.set(["1", "true", "on", "yes"].contains(raw.lowercased()), for: Self.key(f))
+            if let raw = environment["MO_FLAG_\(f.id)"] {
+                overrides[f.id] = ["1", "true", "on", "yes"].contains(raw.lowercased())
             }
         }
+        self.overrides = overrides
     }
 
     static func key(_ f: FeatureFlag) -> String { "flag.\(f.id)" }
@@ -74,7 +78,7 @@ public final class FeatureFlags {
 
     public func isOn(_ f: FeatureFlag) -> Bool {
         guard f.runs(on: platform) else { return false }
-        return store.value(Self.key(f)) ?? f.defaultValue
+        return overrides[f.id] ?? store.value(Self.key(f)) ?? f.defaultValue
     }
 
     /// Whether someone changed it from its default.

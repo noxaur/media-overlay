@@ -46,7 +46,7 @@ enum LinuxApp {
             return (info.title, (info.artist.isEmpty ? "" : info.artist) + player)
         }
         model.onTick = { [unowned surface] in surface.redraw() }
-        // Turning the flag off takes effect on the next launch: a runtime rule can't be taken back.
+        // Turning the flag off only stops the rule being added: one already added stays until Hyprland reloads.
         var rulesApplied = false
         func applyRules() {
             guard !rulesApplied, model.flags.isOn(.hyprlandRules) else { return }

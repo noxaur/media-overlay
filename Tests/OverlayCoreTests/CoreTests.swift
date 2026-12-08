@@ -215,4 +215,12 @@ import Accelerate
         #expect(calls == 2)
         withExtendedLifetime(token) {}
     }
+
+    @Test func environmentOverridesLastOneRunAndAreNotSaved() {
+        let store = MemoryPreferences()
+        let run = FeatureFlags(store: store, platform: .linux, flags: [both], environment: ["MO_FLAG_both": "1"])
+        #expect(run.isOn(both))
+        #expect(store.value("flag.both") == nil)
+        #expect(!FeatureFlags(store: store, platform: .linux, flags: [both], environment: [:]).isOn(both))
+    }
 }
