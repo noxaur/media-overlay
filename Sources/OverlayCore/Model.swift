@@ -102,6 +102,8 @@ public final class Model {
 
     // PROTOTYPE vinyl skin (see Turntable).
     public var vinyl = true
+    /// The cover printed across the whole record, not just the label.
+    public var pictureDisc = false
     /// Where the deck body sits around the record (radians, counter-clockwise, screen y up). π/2 = on top.
     public var deckAngle = Spring(x: .pi / 2)
     public var deckAngleGoal: Double = .pi / 2

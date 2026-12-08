@@ -72,7 +72,17 @@ struct VinylRecord: View {
 
             // Black vinyl and its grooves; the grooves don't change as it turns, so they stay still.
             Circle().fill(RadialGradient(colors: [Color(white: 0.085), Color(white: 0.05)], center: .center, startRadius: 0, endRadius: r))
-            Grooves(strong: false, seed: albumSeed)
+            if m.pictureDisc {
+                // Picture disc: the cover printed across the whole side, under clear vinyl that carries the grooves.
+                CoverArt(info: m.info, grain: false)
+                    .frame(width: D, height: D)
+                    .clipShape(Circle())
+                    .rotationEffect(.radians(m.discAngle))
+                    .saturation(1.05)
+                    .colorMultiply(rgb(tint))
+                Circle().fill(RadialGradient(colors: [.black.opacity(0.18), .black.opacity(0.34)], center: .center, startRadius: 0, endRadius: r))
+            }
+            Grooves(strong: false, seed: albumSeed, onPicture: m.pictureDisc)
 
             // The streak of light across the grooves, facing the light and (fainter) opposite it.
             Circle()
@@ -184,6 +194,8 @@ struct VinylRecord: View {
 struct Grooves: View {
     let strong: Bool
     var seed: UInt64 = 7
+    /// Over a printed picture the song gaps read as fine lines, not dark rings.
+    var onPicture = false
 
     struct Band { let start: Double; let end: Double; let loud: Double; let swell: Double }
 
@@ -227,7 +239,7 @@ struct Grooves: View {
                 // The gap before the next song: smooth, so it reads darker and glassier.
                 let g = band.start * r - 0.9
                 let gap = Path(ellipseIn: CGRect(x: c.x - g, y: c.y - g, width: g * 2, height: g * 2))
-                ctx.stroke(gap, with: .color(strong ? .white.opacity(0.06) : .black.opacity(0.3)), lineWidth: 0.5)
+                ctx.stroke(gap, with: .color(strong ? .white.opacity(0.06) : .black.opacity(onPicture ? 0.14 : 0.3)), lineWidth: 0.5)
             }
             // The smooth lead-in at the rim.
             let lead = Path(ellipseIn: CGRect(x: c.x - r * 0.985, y: c.y - r * 0.985, width: r * 1.97, height: r * 1.97))
@@ -348,7 +360,6 @@ struct DeckLayer: View {
                                 dy: min(-0.45, -ts.dx * sin(rot) + ts.dy * cos(rot) - 0.6) * T.bodyHeight)
             func up(_ p: CGPoint, _ h: CGFloat) -> CGPoint { CGPoint(x: p.x + lift.dx * h, y: p.y + lift.dy * h) }
 
-            drawHandle(&ctx, toLight: toLight, la: la)
             drawMotor(&ctx, toLight: toLight, la: la, up: up)
 
             let base = CGRect(x: T.bodyStart, y: -T.bodyOuter, width: T.bodyEnd - T.bodyStart, height: T.bodyThickness)
@@ -523,33 +534,6 @@ struct DeckLayer: View {
         ctx.stroke(belt.offsetBy(dx: toLight.dx * 0.35, dy: toLight.dy * 0.35), with: .color(.white.opacity(0.12)), lineWidth: 0.3)
     }
 
-    /// The wire carry handle sticking out of the platter on the left.
-    private func drawHandle(_ ctx: inout GraphicsContext, toLight: CGVector, la: Double) {
-        let R = Turntable.platterRadius
-        let th = Double.pi * 1.1
-        let u = CGVector(dx: cos(th), dy: sin(th)), side = CGVector(dx: -u.dy, dy: u.dx)
-        let w: CGFloat = 7, reach: CGFloat = 15
-        var loop = Path()
-        let a = CGPoint(x: u.dx * (R - 2) + side.dx * w, y: u.dy * (R - 2) + side.dy * w)
-        let b = CGPoint(x: u.dx * (R - 2) - side.dx * w, y: u.dy * (R - 2) - side.dy * w)
-        loop.move(to: a)
-        loop.addLine(to: CGPoint(x: a.x + u.dx * reach, y: a.y + u.dy * reach))
-        loop.addLine(to: CGPoint(x: b.x + u.dx * reach, y: b.y + u.dy * reach))
-        loop.addLine(to: b)
-        ctx.drawLayer { l in
-            l.addFilter(.blur(radius: 1.4))
-            l.translateBy(x: -toLight.dx * 4, y: -toLight.dy * 4 + 2.5)
-            l.stroke(loop, with: .color(.black.opacity(0.45)), style: StrokeStyle(lineWidth: 2.2, lineJoin: .round))
-        }
-        chrome(&ctx, loop, width: 2.6, toLight: toLight)
-        // Black rubber grommets where the wire goes into the platter.
-        for p in [a, b] {
-            let g = Path(ellipseIn: CGRect(x: p.x - 2.1, y: p.y - 2.1, width: 4.2, height: 4.2))
-            ctx.fill(g, with: .radialGradient(Gradient(colors: [Color(white: 0.22), Color(white: 0.05)]),
-                                              center: CGPoint(x: p.x + toLight.dx, y: p.y + toLight.dy), startRadius: 0, endRadius: 2.6))
-        }
-    }
-
     /// The motor puck and the aluminium rod that holds it off the wall. Its mark spins with the motor.
     private func drawMotor(_ ctx: inout GraphicsContext, toLight: CGVector, la: Double, up: (CGPoint, CGFloat) -> CGPoint) {
         let T = Turntable.self
@@ -715,31 +699,41 @@ struct DeckLayer: View {
         chrome(&ctx, stop, width: 1.5, toLight: toLight, cap: .butt)
     }
 
-    /// Previous and next: two warm-charcoal keys set just below the shelf in a shallow recess at its front lip.
+    /// Previous and next: two warm-charcoal keys set just below the shelf in a shallow recess at its front lip,
+    /// big enough to press.
     private func drawKeys(_ ctx: inout GraphicsContext, toLight: CGVector, I: Double) {
         let T = Turntable.self
-        let r0 = T.buttonAlong(0) - 4.6, r1 = T.buttonAlong(1) + 4.6
-        let recess = Path(roundedRect: CGRect(x: r0, y: -T.bodyInner - 5.4, width: r1 - r0, height: 4.4), cornerRadius: 0.8)
-        ctx.fill(recess, with: .color(.black.opacity(0.22)))
+        let kw = T.keyWidth, kh = T.keyHeight
+        let r0 = T.buttonAlong(0) - kw / 2 - 1.2, r1 = T.buttonAlong(1) + kw / 2 + 1.2
+        let top = -T.bodyInner - kh - 1.8
+        let recess = Path(roundedRect: CGRect(x: r0, y: top - 0.6, width: r1 - r0, height: kh + 1.8), cornerRadius: 1)
+        ctx.fill(recess, with: .color(.black.opacity(0.24)))
         ctx.stroke(recess, with: .color(.black.opacity(0.45)), lineWidth: 0.45)
         for i in 0..<2 {
             let bx = T.buttonAlong(i)
             let pressed = m.pressedDeckButton == i
-            let key = Path(roundedRect: CGRect(x: bx - 3.5, y: -T.bodyInner - 4.7 + (pressed ? 0.3 : 0), width: 7, height: 3), cornerRadius: 0.6)
-            ctx.fill(key, with: .linearGradient(Gradient(colors: [hex(pressed ? 0x231E1B : 0x3A332E), hex(0x231E1B)]),
-                                                startPoint: CGPoint(x: bx, y: -T.bodyInner - 4.7), endPoint: CGPoint(x: bx, y: -T.bodyInner - 1.7)))
-            ctx.stroke(key, with: .color(.white.opacity(pressed ? 0.04 : 0.09)), lineWidth: 0.3)
-            let mid = CGPoint(x: bx, y: -T.bodyInner - 3.2)
+            let y0 = top + (pressed ? 0.4 : 0)
+            let key = Path(roundedRect: CGRect(x: bx - kw / 2, y: y0, width: kw, height: kh), cornerRadius: 0.9)
+            ctx.fill(key, with: .linearGradient(Gradient(colors: [hex(pressed ? 0x231E1B : 0x3D3631), hex(0x221D1A)]),
+                                                startPoint: CGPoint(x: bx, y: y0), endPoint: CGPoint(x: bx, y: y0 + kh)))
+            // A lit top edge, gone when pressed in.
+            if !pressed {
+                var lip = Path()
+                lip.move(to: CGPoint(x: bx - kw / 2 + 0.8, y: y0 + 0.4)); lip.addLine(to: CGPoint(x: bx + kw / 2 - 0.8, y: y0 + 0.4))
+                ctx.stroke(lip, with: .color(.white.opacity(0.10 + 0.1 * I)), lineWidth: 0.4)
+            }
+            ctx.stroke(key, with: .color(.black.opacity(0.5)), lineWidth: 0.3)
+            let mid = CGPoint(x: bx, y: y0 + kh / 2)
             let dir: CGFloat = i == 0 ? -1 : 1
             var glyph = Path()
-            for k in [-1.0, 0.6] {
-                let cx = mid.x + CGFloat(k) * 0.8
-                glyph.move(to: CGPoint(x: cx + dir * 0.8, y: mid.y))
-                glyph.addLine(to: CGPoint(x: cx - dir * 0.55, y: mid.y - 0.65))
-                glyph.addLine(to: CGPoint(x: cx - dir * 0.55, y: mid.y + 0.65))
+            for k in [-1.0, 0.7] {
+                let cx = mid.x + CGFloat(k) * 1.1
+                glyph.move(to: CGPoint(x: cx + dir * 1.1, y: mid.y))
+                glyph.addLine(to: CGPoint(x: cx - dir * 0.8, y: mid.y - 0.95))
+                glyph.addLine(to: CGPoint(x: cx - dir * 0.8, y: mid.y + 0.95))
                 glyph.closeSubpath()
             }
-            ctx.fill(glyph, with: .color(Color(red: 0.85, green: 0.8, blue: 0.74).opacity(0.45)))
+            ctx.fill(glyph, with: .color(Color(red: 0.85, green: 0.8, blue: 0.74).opacity(0.5)))
         }
     }
 
@@ -888,7 +882,12 @@ struct DeckLayer: View {
 
         // Shadow on the record, cast from the arm's real height: it meets the arm at the stylus.
         let reach = 0.6 + 7 * lift
+        // The body stands above the arm, so the arm's shadow can't fall on it: keep it off the body's silhouette.
+        let bodyLift = up(.zero, 1)
+        let silhouette = CGRect(x: min(T.bodyStart, T.bodyStart + bodyLift.x), y: -T.bodyOuter + min(0, bodyLift.y),
+                                width: T.bodyEnd - T.bodyStart + abs(bodyLift.x), height: T.bodyThickness + abs(bodyLift.y))
         ctx.drawLayer { l in
+            l.clip(to: Path(silhouette), options: .inverse)
             l.addFilter(.blur(radius: 1 + 2 * lift))
             var sh = Path()
             sh.move(to: CGPoint(x: s + T.armLean - toLight.dx * 9, y: -T.slotOut - toLight.dy * 9))

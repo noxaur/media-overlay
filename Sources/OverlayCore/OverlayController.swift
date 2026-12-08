@@ -44,6 +44,7 @@ public final class OverlayController: OverlayInputHandler {
     private var closedByClickAwayAt: Double = -1
     private static let menubarKey = "livesInMenubar"
     private static let cdKey = "prefersCD"
+    private static let pictureDiscKey = "pictureDisc"
 
     private var r: CGFloat { Metrics.discDiameter / 2 }
 
@@ -54,6 +55,7 @@ public final class OverlayController: OverlayInputHandler {
         policy = DockingPolicy(capabilities: platform.capabilities)
         surface.input = self
         model.vinyl = !platform.preferences.bool(Self.cdKey) && ProcessInfo.processInfo.environment["MO_CD"] == nil
+        model.pictureDisc = platform.preferences.bool(Self.pictureDiscKey)
 
         // Start near the right edge, a little above centre.
         let vf = platform.mainDisplay?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -373,6 +375,7 @@ public final class OverlayController: OverlayInputHandler {
         case .character("h"): toggleStash()
         case .character("m"): toggleMenubar()
         case .character("v"): toggleVinyl()
+        case .character("p"): togglePictureDisc()
         case .character("q"): platform.quit()
         case .character: return false
         }
@@ -582,6 +585,11 @@ public final class OverlayController: OverlayInputHandler {
         platform.preferences.set(!model.vinyl, for: Self.cdKey)
     }
 
+    public func togglePictureDisc() {
+        model.pictureDisc.toggle()
+        platform.preferences.set(model.pictureDisc, for: Self.pictureDiscKey)
+    }
+
     // MARK: menu
 
     public func contextMenu() -> [MenuEntry] {
@@ -603,6 +611,9 @@ public final class OverlayController: OverlayInputHandler {
         })
         m.append(.label("\(model.light.label) · \(model.place.name)"))
         m.append(MenuEntry("Vinyl", shortcut: "v", checked: model.vinyl) { [weak self] in self?.toggleVinyl() })
+        if model.vinyl {
+            m.append(MenuEntry("Picture disc", shortcut: "p", checked: model.pictureDisc) { [weak self] in self?.togglePictureDisc() })
+        }
         m.append(.separator)
         if model.dock != .menubar && policy.canTuck {
             m.append(MenuEntry(model.dock == .free ? "Tuck into edge" : "Bring back", shortcut: "h") { [weak self] in self?.toggleStash() })

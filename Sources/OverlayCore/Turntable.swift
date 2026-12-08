@@ -60,13 +60,15 @@ public enum Turntable {
     public static let pocketDepth: CGFloat = 13.5
 
     /// Previous and next: two small keys set into the shelf's front lip at the right end.
-    public static func buttonAlong(_ i: Int) -> CGFloat { bodyEnd - endCap - 13.5 + 8.5 * CGFloat(i) }
+    public static func buttonAlong(_ i: Int) -> CGFloat { bodyEnd - endCap - 2.6 - keyWidth / 2 - (keyWidth + 2.4) * CGFloat(1 - i) }
+    public static let keyWidth: CGFloat = 10
+    public static let keyHeight: CGFloat = 5
 
     /// Which of the two front buttons is under the pointer (0 previous, 1 next).
     public static func button(at rel: CGVector, angle: Double) -> Int? {
         let p = local(rel, angle: angle)
-        guard p.out >= bodyInner - 2.5, p.out <= bodyInner + 7 else { return nil }
-        return (0..<2).first { abs(p.along - buttonAlong($0)) <= 4 }
+        guard p.out >= bodyInner - 3, p.out <= bodyInner + keyHeight + 6 else { return nil }
+        return (0..<2).first { abs(p.along - buttonAlong($0)) <= keyWidth / 2 + 1 }
     }
     public static let dialRadius: CGFloat = 5.75
 
