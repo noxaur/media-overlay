@@ -1,0 +1,36 @@
+import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+@testable import OverlayCore
+import PlatformInterface
+import Testing
+
+/// PROTOTYPE vinyl skin: hit testing has to land where the deck is drawn, on every side.
+@Suite struct TurntableTests {
+    @Test func localAndScreenRoundTrip() {
+        for angle in [0, Double.pi / 2, .pi, -.pi / 2, 0.7] {
+            let p = Turntable.local(Turntable.screen(along: 31, out: 112, angle: angle), angle: angle)
+            #expect(abs(p.along - 31) < 1e-9 && abs(p.out - 112) < 1e-9)
+        }
+    }
+
+    @Test func bodyOnTopSitsAboveTheRecord() {
+        // Screen y is up: on top means positive y, past the record's rim.
+        let v = Turntable.screen(along: 0, out: Turntable.bodyMid, angle: .pi / 2)
+        #expect(abs(v.dx) < 1e-9 && v.dy > Metrics.discDiameter / 2)
+        #expect(Turntable.hitsBody(v, angle: .pi / 2))
+        #expect(!Turntable.hitsBody(v, angle: 0))
+    }
+
+    @Test func armIsGrabbableAtItsHeadshell() {
+        let s = Turntable.stylus(progress: 0.4)
+        #expect(Turntable.hitsArm(Turntable.screen(along: s, out: 0, angle: 0), angle: 0, stylus: s))
+        #expect(!Turntable.hitsArm(.zero, angle: 0, stylus: s))
+    }
+
+    @Test func progressMapsAcrossTheGrooves() {
+        #expect(abs(Turntable.progress(stylus: Turntable.stylus(progress: 0.25)) - 0.25) < 1e-9)
+        #expect(Turntable.stylus(progress: 0) > Turntable.stylus(progress: 1))
+    }
+}

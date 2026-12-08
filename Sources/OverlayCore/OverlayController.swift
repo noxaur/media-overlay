@@ -20,7 +20,11 @@ public final class OverlayController: OverlayInputHandler {
     private var target = CGPoint.zero
     private var dragging = false
 
-    private enum Grab { case none, window(offset: CGVector), platter(lastAngle: Double), tab(start: CGPoint, startCenter: CGPoint, item: TabLayout.Item?) }
+    private enum Grab {
+        case none, window(offset: CGVector), platter(lastAngle: Double), tab(start: CGPoint, startCenter: CGPoint, item: TabLayout.Item?)
+        // PROTOTYPE vinyl skin.
+        case arm, deckBody(offset: Double), dial
+    }
     private var grab: Grab = .none
     private var mouseDownAt: CGPoint = .zero
     private var moved = false
@@ -39,6 +43,7 @@ public final class OverlayController: OverlayInputHandler {
     /// When a click elsewhere last closed the dropdown, so the same click landing on the icon doesn't reopen it.
     private var closedByClickAwayAt: Double = -1
     private static let menubarKey = "livesInMenubar"
+    private static let cdKey = "prefersCD"
 
     private var r: CGFloat { Metrics.discDiameter / 2 }
 
@@ -48,6 +53,7 @@ public final class OverlayController: OverlayInputHandler {
         self.surface = surface
         policy = DockingPolicy(capabilities: platform.capabilities)
         surface.input = self
+        model.vinyl = !platform.preferences.bool(Self.cdKey) && ProcessInfo.processInfo.environment["MO_CD"] == nil
 
         // Start near the right edge, a little above centre.
         let vf = platform.mainDisplay?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -117,7 +123,7 @@ public final class OverlayController: OverlayInputHandler {
         if !dragging {
             let hit: Bool
             switch model.dock {
-            case .free: hit = dist < r * 1.18
+            case .free: hit = dist < r * 1.18 || overDeck(rel)
             case .menubar: hit = menubarOpen && model.menubar.x < 0.3 && dist < r * 1.18 && !overMenuBar(mouse)
             case .left, .right: hit = tabRect().contains(mouse)
             }
@@ -133,6 +139,13 @@ public final class OverlayController: OverlayInputHandler {
 
     private func place() {
         surface.setOrigin(CGPoint(x: (cx.x - Metrics.windowWidth / 2).rounded(), y: (cy.x - Metrics.windowHeight / 2).rounded()))
+    }
+
+    /// On the wooden deck or its arm (vinyl skin only).
+    private func overDeck(_ rel: CGVector) -> Bool {
+        guard model.vinyl, model.deckPresence.x > 0.5 else { return false }
+        let a = model.deckAngle.x
+        return Turntable.hitsBody(rel, angle: a) || Turntable.hitsArm(rel, angle: a, stylus: CGFloat(model.armTravel.x))
     }
 
     private func tabItem(at p: CGPoint) -> TabLayout.Item? { TabLayout.item(atY: -(p.y - cy.x)) }
@@ -188,6 +201,26 @@ public final class OverlayController: OverlayInputHandler {
             if let item { model.pressedButton = item.rawValue }
             return
         }
+        if model.vinyl && model.dock == .free && model.deckPresence.x > 0.5 && !e.altHeld {
+            let a = model.deckAngle.x
+            if Turntable.hitsDial(rel, angle: a) {
+                grab = .dial
+                return
+            }
+            if Turntable.hitsArm(rel, angle: a, stylus: CGFloat(model.armTravel.x)) {
+                // Lift the arm off the record to move it, like cueing by hand.
+                grab = .arm
+                model.armHeld = model.armTravel.x
+                surface.setCursor(.grabbing)
+                return
+            }
+            if Turntable.hitsBody(rel, angle: a) {
+                // Swing the deck around the record to another side.
+                grab = .deckBody(offset: model.deckAngleGoal - atan2(Double(rel.dy), Double(rel.dx)))
+                surface.setCursor(.grabbing)
+                return
+            }
+        }
         if e.altHeld || d < r * 0.40 || d > r {
             // Hub, outer halo, or ⌥: pick up the whole thing.
             grab = .window(offset: CGVector(dx: c.x - p.x, dy: c.y - p.y))
@@ -233,6 +266,20 @@ public final class OverlayController: OverlayInputHandler {
             model.deck.turn(by: -delta)
             pressPoint = rel
             grab = .platter(lastAngle: a)
+        case .arm:
+            let c = CGPoint(x: cx.x, y: cy.x)
+            let rel = CGVector(dx: p.x - c.x, dy: p.y - c.y)
+            let a = min(max(Turntable.local(rel, angle: model.deckAngle.x).along, Turntable.grooveInner), Turntable.rest)
+            model.armHeld = Double(a)
+            if a <= Turntable.grooveOuter + 2, model.deck.duration > 0 {
+                model.deck.scrub(to: Turntable.progress(stylus: min(a, Turntable.grooveOuter)) * model.deck.duration)
+            }
+        case .deckBody(let off):
+            let c = CGPoint(x: cx.x, y: cy.x)
+            let goal = atan2(Double(p.y - c.y), Double(p.x - c.x)) + off
+            // Keep the angle continuous so it never spins the long way round.
+            model.deckAngleGoal = goal + 2 * .pi * ((model.deckAngleGoal - goal) / (2 * .pi)).rounded()
+        case .dial: break
         case .tab(let start, let sc, _):
             model.pressedButton = nil
             // Slide it along the screen edge, or pull it out sideways.
@@ -257,6 +304,27 @@ public final class OverlayController: OverlayInputHandler {
         case .window:
             if !moved { model.deck.togglePlay(); target = CGPoint(x: cx.x, y: cy.x); return }
             settle(afterThrowWith: velocity)
+        case .arm:
+            let a = model.armHeld ?? model.armTravel.x
+            model.armHeld = nil
+            model.deck.release()
+            if !moved {
+                model.deck.togglePlay()
+            } else if a > Double(Turntable.grooveOuter) + 6 {
+                // Put back on its rest: the music stops.
+                model.armParked = true
+                if model.deck.isPlaying { model.deck.togglePlay() }
+            } else if !model.deck.isPlaying {
+                // Set down in the groove: it plays from there.
+                model.armParked = false
+                model.deck.togglePlay()
+            }
+        case .deckBody:
+            // Settles square on the nearest side.
+            let q = Double.pi / 2
+            model.deckAngleGoal = (model.deckAngleGoal / q).rounded() * q
+        case .dial:
+            if !moved { model.deck.togglePlay() }
         case .tab(let start, _, let item):
             model.pressedButton = nil
             if !moved, let item, tabItem(at: p) == item {
@@ -295,6 +363,7 @@ public final class OverlayController: OverlayInputHandler {
         case .character("d"): model.toggleDayCycle()
         case .character("h"): toggleStash()
         case .character("m"): toggleMenubar()
+        case .character("v"): toggleVinyl()
         case .character("q"): platform.quit()
         case .character: return false
         }
@@ -327,10 +396,31 @@ public final class OverlayController: OverlayInputHandler {
             stash(side, y: y)
         case .free(let p):
             model.dock = .free
-            target = p
+            target = model.vinyl ? mountOnWall(projected: projected, landing: p, visibleFrame: vf) : p
         case .menubar:
             enterMenubar(animated: true)
         }
+    }
+
+    /// PROTOTYPE vinyl skin: dropped up against a screen edge, the deck turns to face that edge ("the wall")
+    /// and the record sits flush with it, so the body hangs off screen and only the record and its arm show.
+    private func mountOnWall(projected c: CGPoint, landing p: CGPoint, visibleFrame vf: CGRect) -> CGPoint {
+        let gaps: [(Double, CGFloat)] = [
+            (0, vf.maxX - (c.x + r)), (.pi, c.x - r - vf.minX),
+            (.pi / 2, vf.maxY - (c.y + r)), (-.pi / 2, c.y - r - vf.minY),
+        ]
+        guard let (side, gap) = gaps.min(by: { $0.1 < $1.1 }), gap < 44 else { return p }
+        let goal = side + 2 * .pi * ((model.deckAngleGoal - side) / (2 * .pi)).rounded()
+        model.deckAngleGoal = goal
+        let flush: CGFloat = 3
+        var t = p
+        switch side {
+        case 0: t.x = vf.maxX - r - flush
+        case .pi: t.x = vf.minX + r + flush
+        case .pi / 2: t.y = vf.maxY - r - flush
+        default: t.y = vf.minY + r + flush
+        }
+        return t
     }
 
     /// The display a tucked record belongs to. Its centre hangs past the edge, maybe over a neighbouring
@@ -477,6 +567,11 @@ public final class OverlayController: OverlayInputHandler {
         }
     }
 
+    public func toggleVinyl() {
+        model.vinyl.toggle()
+        platform.preferences.set(!model.vinyl, for: Self.cdKey)
+    }
+
     // MARK: menu
 
     public func contextMenu() -> [MenuEntry] {
@@ -497,6 +592,7 @@ public final class OverlayController: OverlayInputHandler {
             self?.model.toggleDayCycle()
         })
         m.append(.label("\(model.light.label) · \(model.place.name)"))
+        m.append(MenuEntry("Vinyl", shortcut: "v", checked: model.vinyl) { [weak self] in self?.toggleVinyl() })
         m.append(.separator)
         if model.dock != .menubar && policy.canTuck {
             m.append(MenuEntry(model.dock == .free ? "Tuck into edge" : "Bring back", shortcut: "h") { [weak self] in self?.toggleStash() })

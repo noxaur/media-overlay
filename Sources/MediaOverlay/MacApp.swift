@@ -11,6 +11,11 @@ enum MacApp {
             MainActor.assumeIsolated { IconRenderer.render(to: CommandLine.arguments[i + 1]) }
             exit(0)
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--render-vinyl"), i + 1 < CommandLine.arguments.count {
+            let rest = Array(CommandLine.arguments[(i + 2)...])
+            MainActor.assumeIsolated { VinylSnapshot.render(to: CommandLine.arguments[i + 1], args: rest) }
+            exit(0)
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

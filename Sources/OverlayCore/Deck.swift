@@ -61,6 +61,17 @@ public final class Deck {
         }
     }
 
+    /// Hold the track at a time, as when the arm is moved by hand (PROTOTYPE vinyl skin).
+    public func scrub(to t: Double) {
+        if !scrubbing { grab() }
+        scrubTime = duration > 0 ? min(max(0, t), duration) : max(0, t)
+        let now = Date().timeIntervalSince1970
+        if now - lastSeekSent > 0.15 {
+            media.seek(to: scrubTime)
+            lastSeekSent = now
+        }
+    }
+
     public func release() {
         guard scrubbing else { return }
         scrubbing = false

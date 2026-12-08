@@ -46,9 +46,15 @@ public struct DiscScene: View {
                 .opacity((1 - smoothstep(0.55, 0.95, m.stash.x)) * haloFade)
                 .scaleEffect(scale)
 
-            DiscBody(m: m, N: N)
-                .frame(width: D, height: D)
-                .scaleEffect(pump)
+            Group {
+                if m.vinyl {
+                    VinylAssembly(m: m, N: N, pump: pump)
+                } else {
+                    DiscBody(m: m, N: N)
+                        .frame(width: D, height: D)
+                        .scaleEffect(pump)
+                }
+            }
                 .rotation3DEffect(.radians(hypot(rx, ry)), axis: (x: rx, y: ry, z: 0), perspective: 0.45)
                 .offset(m.bob)
                 .opacity((1 - smoothstep(0.55, 0.95, m.stash.x)) * discFade)

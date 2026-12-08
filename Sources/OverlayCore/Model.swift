@@ -15,7 +15,7 @@ public enum Dock: Equatable {
 /// Sizes shared by the presentation layer and the hit testing in the core.
 public enum Metrics {
     public static let windowWidth: CGFloat = 660
-    public static let windowHeight: CGFloat = 300
+    public static let windowHeight: CGFloat = 360
     public static let discDiameter: CGFloat = 168
     /// Diameter of the record when it lives in the menu bar.
     public static let menubarDisc: Double = 16
@@ -100,6 +100,23 @@ public final class Model {
     // Stash tab controls (TabLayout.Item raw values).
     public var pressedButton: Int?
 
+    // PROTOTYPE vinyl skin (see Turntable).
+    public var vinyl = true
+    /// Where the deck body sits around the record (radians, counter-clockwise, screen y up). π/2 = on top.
+    public var deckAngle = Spring(x: .pi / 2)
+    public var deckAngleGoal: Double = .pi / 2
+    /// 1 while the deck is shown with the record; it folds away in the menu bar and the edge tab.
+    public var deckPresence = Spring(x: 1)
+    /// Stylus position along its radius (see `Turntable.stylus`), and how far the arm is lifted (0 = in the groove).
+    public var armTravel = Spring(x: Double(Turntable.rest))
+    public var armLift = Spring(x: 0.3)
+    /// Set while a hand holds the arm: where the stylus is being held.
+    public var armHeld: Double?
+    /// Put back on its rest by hand; stays there until the music plays again.
+    public var armParked = false
+    /// The start dial on the deck: 0 off, 1 on.
+    public var dialTurn = Spring(x: 0)
+
     public static let demo = ProcessInfo.processInfo.environment["MO_DEMO"] != nil
 
     /// Defaults to no player and silence, which is what the icon renderer wants.
@@ -174,8 +191,32 @@ public final class Model {
                      height: 3.5 * sin(t * 0.83) + 1.2 * sin(t * 1.9) - 2 * lvl)
 
         stash.step(to: dock.isTucked ? 1 : 0, dt: dt, omega: 11)
+        stepDeck(dt: dt)
         menubar.step(to: menubarGoal, dt: dt, omega: 10, damping: 0.8)
         onTick?()
+    }
+
+    private func stepDeck(dt: Double) {
+        deckPresence.step(to: vinyl && dock == .free ? 1 : 0, dt: dt, omega: 12)
+        deckAngle.step(to: deckAngleGoal, dt: dt, omega: 9, damping: 1)
+
+        let media = deck.media
+        if deck.isPlaying { armParked = false }
+        let progress = deck.duration > 0 ? deck.position / deck.duration : 0
+        let groove = Double(Turntable.stylus(progress: progress))
+        let travel: Double, lift: Double
+        if let held = armHeld {
+            travel = held; lift = 0.55
+        } else if !media.hasTrack || (armParked && !deck.isPlaying) {
+            travel = Double(Turntable.rest); lift = 0.3     // parked on its rest
+        } else {
+            travel = groove
+            // Cued up when paused; on the way over, it stays up until it's there, then drops into the groove.
+            lift = !deck.isPlaying || abs(armTravel.x - groove) > 2 ? 1 : 0
+        }
+        armTravel.step(to: travel, dt: dt, omega: armHeld == nil ? 7 : 30, damping: 1)
+        dialTurn.step(to: deck.isPlaying ? 1 : 0, dt: dt, omega: 14, damping: 1)
+        armLift.step(to: lift, dt: dt, omega: 9, damping: 1)
     }
 
     public func toggleDayCycle() {
