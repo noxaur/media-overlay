@@ -114,6 +114,8 @@ public final class Model {
     public var armHeld: Double?
     /// Put back on its rest by hand; stays there until the music plays again.
     public var armParked = false
+    /// The front button being held down (0 previous, 1 next).
+    public var pressedDeckButton: Int?
     /// The start dial on the deck: 0 off, 1 on.
     public var dialTurn = Spring(x: 0)
 

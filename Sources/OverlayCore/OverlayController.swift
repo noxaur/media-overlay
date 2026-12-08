@@ -23,7 +23,7 @@ public final class OverlayController: OverlayInputHandler {
     private enum Grab {
         case none, window(offset: CGVector), platter(lastAngle: Double), tab(start: CGPoint, startCenter: CGPoint, item: TabLayout.Item?)
         // PROTOTYPE vinyl skin.
-        case arm, deckBody(offset: Double), dial
+        case arm, deckBody(offset: Double), dial, deckButton(Int)
     }
     private var grab: Grab = .none
     private var mouseDownAt: CGPoint = .zero
@@ -203,6 +203,11 @@ public final class OverlayController: OverlayInputHandler {
         }
         if model.vinyl && model.dock == .free && model.deckPresence.x > 0.5 && !e.altHeld {
             let a = model.deckAngle.x
+            if let b = Turntable.button(at: rel, angle: a) {
+                grab = .deckButton(b)
+                model.pressedDeckButton = b
+                return
+            }
             if Turntable.hitsDial(rel, angle: a) || Turntable.hitsKnob(rel, angle: a) {
                 grab = .dial
                 return
@@ -280,6 +285,7 @@ public final class OverlayController: OverlayInputHandler {
             // Keep the angle continuous so it never spins the long way round.
             model.deckAngleGoal = goal + 2 * .pi * ((model.deckAngleGoal - goal) / (2 * .pi)).rounded()
         case .dial: break
+        case .deckButton: if moved { model.pressedDeckButton = nil }
         case .tab(let start, let sc, _):
             model.pressedButton = nil
             // Slide it along the screen edge, or pull it out sideways.
@@ -325,6 +331,9 @@ public final class OverlayController: OverlayInputHandler {
             model.deckAngleGoal = (model.deckAngleGoal / q).rounded() * q
         case .dial:
             if !moved { model.deck.togglePlay() }
+        case .deckButton(let b):
+            model.pressedDeckButton = nil
+            if !moved { b == 0 ? model.deck.previous() : model.deck.next() }
         case .tab(let start, _, let item):
             model.pressedButton = nil
             if !moved, let item, tabItem(at: p) == item {
@@ -412,7 +421,8 @@ public final class OverlayController: OverlayInputHandler {
         guard let (side, gap) = gaps.min(by: { $0.1 < $1.1 }), gap < 44 else { return p }
         let goal = side + 2 * .pi * ((model.deckAngleGoal - side) / (2 * .pi)).rounded()
         model.deckAngleGoal = goal
-        let flush: CGFloat = 3
+        // The body's top shows above its back edge, so leave room for it against the edge.
+        let flush: CGFloat = 3 + Turntable.bodyHeight * 0.6
         var t = p
         switch side {
         case 0: t.x = vf.maxX - r - flush

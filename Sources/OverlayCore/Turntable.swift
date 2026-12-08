@@ -21,15 +21,15 @@ public enum Turntable {
     public static let bodyThickness: CGFloat = 22
     public static var bodyInner: CGFloat { bodyOuter - bodyThickness }
     /// How far the body stands up off the record; drawn as a block with parallax.
-    public static let bodyHeight: CGFloat = 15
+    public static let bodyHeight: CGFloat = 18
     public static var bodyStart: CGFloat { -r * 0.46 }
     public static var bodyEnd: CGFloat { r * 1.1 }
-    public static let bodyCorner: CGFloat = 2
+    public static let bodyCorner: CGFloat = 0.8
     public static var bodyMid: CGFloat { bodyInner + bodyThickness / 2 }
 
     /// The slot in the body's front face that the carriage runs in.
     public static var slotOut: CGFloat { bodyInner }
-    public static let slotStart: CGFloat = -2
+    public static var slotStart: CGFloat { dialAlong + pocketHalfWidth + 4 }
     public static var slotEnd: CGFloat { rest + armLean + 6 }
 
     /// The carriage sits this far along from the stylus: the arm leans out of the slot toward the right.
@@ -45,7 +45,20 @@ public enum Turntable {
 
     /// The start dial, on the ledge at the body's left end.
     public static var dialAlong: CGFloat { bodyStart + 13 }
-    public static var dialOut: CGFloat { bodyMid }
+    public static var dialOut: CGFloat { bodyInner + pocketDepth - pocketHalfWidth }
+    /// The dial sits in a U-shaped pocket cut down into the top, open to the front.
+    public static var pocketHalfWidth: CGFloat { dialRadius + 3.5 }
+    public static let pocketDepth: CGFloat = 17
+
+    /// Previous and next: two small buttons in a recess at the right end of the front face.
+    public static func buttonAlong(_ i: Int) -> CGFloat { bodyEnd - 15 + 8 * CGFloat(i) }
+
+    /// Which of the two front buttons is under the pointer (0 previous, 1 next).
+    public static func button(at rel: CGVector, angle: Double) -> Int? {
+        let p = local(rel, angle: angle)
+        guard p.out >= bodyInner - 2.5, p.out <= bodyInner + 7 else { return nil }
+        return (0..<2).first { abs(p.along - buttonAlong($0)) <= 4 }
+    }
     public static let dialRadius: CGFloat = 6
 
     /// The motor puck beside the body's right end; the belt runs from it round the platter.

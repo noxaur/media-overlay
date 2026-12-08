@@ -343,7 +343,7 @@ struct DeckLayer: View {
             let rx = m.tiltX.x * .pi / 180, ry = m.tiltY.x * .pi / 180
             let ts = CGVector(dx: 1.6 * sin(ry), dy: -1.6 * sin(rx))
             let lift = CGVector(dx: (ts.dx * cos(rot) + ts.dy * sin(rot)) * T.bodyHeight,
-                                dy: min(-0.3, -ts.dx * sin(rot) + ts.dy * cos(rot) - 0.42) * T.bodyHeight)
+                                dy: min(-0.45, -ts.dx * sin(rot) + ts.dy * cos(rot) - 0.6) * T.bodyHeight)
             func up(_ p: CGPoint, _ h: CGFloat) -> CGPoint { CGPoint(x: p.x + lift.dx * h, y: p.y + lift.dy * h) }
 
             drawHandle(&ctx, toLight: toLight, la: la)
@@ -399,36 +399,20 @@ struct DeckLayer: View {
                                                        startPoint: p0, endPoint: up(p0, 1)))
                     w.fill(wall, with: .color(lit > 0 ? .white.opacity(0.14 * lit * I) : .black.opacity(-0.2 * lit)))
                 }
-                ctx.stroke(wall, with: .color(hex(0x3A1E0C).opacity(0.5)), lineWidth: 0.5)
-
-                // The front face carries the slot the arm runs in.
-                if nu.dy > 0.9 {
-                    let a0 = T.slotStart, a1 = T.slotEnd
-                    var slot = Path()
-                    slot.addLines([up(CGPoint(x: a0, y: p0.y), 0.32), up(CGPoint(x: a1, y: p0.y), 0.32),
-                                   up(CGPoint(x: a1, y: p0.y), 0.70), up(CGPoint(x: a0, y: p0.y), 0.70)])
-                    slot.closeSubpath()
-                    // Cut into the wood: dark inside, the upper lip throws shade in, the lower lip catches light.
-                    ctx.fill(slot, with: .linearGradient(Gradient(colors: [Color.black, hex(0x2A1408)]),
-                                                         startPoint: up(CGPoint(x: 0, y: p0.y), 0.70), endPoint: up(CGPoint(x: 0, y: p0.y), 0.32)))
-                    var lower = Path()
-                    lower.move(to: up(CGPoint(x: a0, y: p0.y), 0.30))
-                    lower.addLine(to: up(CGPoint(x: a1, y: p0.y), 0.30))
-                    ctx.stroke(lower, with: .color(hex(0xE7A86C).opacity(0.35 + 0.3 * I)), lineWidth: 0.5)
-                }
+                ctx.stroke(wall, with: .color(hex(0x3A1E0C).opacity(0.5)), style: StrokeStyle(lineWidth: 0.5, lineJoin: .round))
+                if nu.dy > 0.9 { drawFrontFace(&ctx, up: up, toLight: toLight, I: I) }
             }
 
-            // The top in two levels: the dial's ledge sits lower, the rail steps up from it.
-            let ledgeH: CGFloat = 0.8
-            var ledge = ctx
-            ledge.translateBy(x: lift.dx * ledgeH, y: lift.dy * ledgeH)
-            drawTop(&ledge, toLight: toLight, la: la, I: I, part: .ledge)
-            let edge = DeckLayer.stepEdge()
-            for i in 0...6 {
-                let h = ledgeH + (1 - ledgeH) * CGFloat(i) / 6
-                let lit = -toLight.dx
-                ctx.stroke(edge.offsetBy(dx: lift.dx * h - 0.6, dy: lift.dy * h),
-                           with: .color(lit > 0 ? hex(0xB07A50) : hex(0x5E3519)), lineWidth: 1.4)
+            // The dial's pocket: its floor sits lower, the cut wall runs round behind the dial, then the top.
+            let floorH: CGFloat = 0.6
+            var floor = ctx
+            floor.translateBy(x: lift.dx * floorH, y: lift.dy * floorH)
+            drawTop(&floor, toLight: toLight, la: la, I: I, part: .ledge)
+            let rim = DeckLayer.pocketRim()
+            for i in 0...8 {
+                let h = floorH + (1 - floorH) * CGFloat(i) / 8
+                ctx.stroke(rim.offsetBy(dx: lift.dx * h, dy: lift.dy * h),
+                           with: .color(Color(red: 0.42, green: 0.25, blue: 0.13).opacity(1)), lineWidth: 1.2)
             }
             var face = ctx
             face.translateBy(x: lift.dx, y: lift.dy)
@@ -572,47 +556,99 @@ struct DeckLayer: View {
         ctx.stroke(mark, with: .color(.white.opacity(0.75)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
     }
 
-    /// The top face in its own (unshifted) frame: teak, chamfer, the step down to the dial's ledge, the dial.
     enum TopPart { case ledge, raised }
 
-    static var stepX: CGFloat { Turntable.dialAlong + Turntable.dialRadius + 5 }
-
-    /// The concave line where the rail steps up from the dial's ledge.
-    static func stepEdge() -> Path {
+    /// The U-shaped pocket the dial sits in, open to the front edge (closed, for clipping).
+    static func pocket() -> Path {
         let T = Turntable.self
+        let w = T.pocketHalfWidth, cx = T.dialAlong, front = -T.bodyInner
         var p = Path()
-        p.move(to: CGPoint(x: stepX + 8, y: -T.bodyInner))
-        p.addQuadCurve(to: CGPoint(x: stepX - 4, y: -T.bodyOuter), control: CGPoint(x: stepX - 4, y: -T.bodyInner - 4))
+        p.move(to: CGPoint(x: cx - w, y: front + 2))
+        p.addLine(to: CGPoint(x: cx - w, y: -T.dialOut))
+        p.addArc(center: CGPoint(x: cx, y: -T.dialOut), radius: w, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: cx + w, y: front + 2))
+        p.closeSubpath()
         return p
+    }
+
+    /// The pocket's cut edge, open at the front.
+    static func pocketRim() -> Path {
+        let T = Turntable.self
+        let w = T.pocketHalfWidth, cx = T.dialAlong, front = -T.bodyInner
+        var p = Path()
+        p.move(to: CGPoint(x: cx - w, y: front))
+        p.addLine(to: CGPoint(x: cx - w, y: -T.dialOut))
+        p.addArc(center: CGPoint(x: cx, y: -T.dialOut), radius: w, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: cx + w, y: front))
+        return p
+    }
+
+    /// The front face, drawn on the projected wall: a softly rounded top edge, the long slot the arm
+    /// runs in with a small rest at its end, and a recess at the right end holding previous and next.
+    private func drawFrontFace(_ ctx: inout GraphicsContext, up: (CGPoint, CGFloat) -> CGPoint, toLight: CGVector, I: Double) {
+        let T = Turntable.self
+        let y = -T.bodyInner
+        func f(_ x: CGFloat, _ v: CGFloat) -> CGPoint { up(CGPoint(x: x, y: y), v) }
+        func quad(_ x0: CGFloat, _ x1: CGFloat, _ v0: CGFloat, _ v1: CGFloat) -> Path {
+            var p = Path()
+            p.addLines([f(x0, v0), f(x1, v0), f(x1, v1), f(x0, v1)])
+            p.closeSubpath()
+            return p
+        }
+        // Rounded top edge: the light rolls over it.
+        ctx.fill(quad(T.bodyStart, T.bodyEnd, 0.78, 1),
+                 with: .linearGradient(Gradient(colors: [.white.opacity(0.05), .white.opacity(0.06 + 0.2 * I)]),
+                                       startPoint: f(0, 0.78), endPoint: f(0, 1)))
+        // A dark shadow line where the body's underside turns under.
+        ctx.fill(quad(T.bodyStart, T.bodyEnd, 0, 0.1), with: .color(.black.opacity(0.25)))
+
+        // The slot: cut deep, the upper lip shading its inside, the lower lip catching the light.
+        let s0 = T.slotStart, s1 = T.slotEnd
+        ctx.fill(quad(s0, s1, 0.36, 0.64),
+                 with: .linearGradient(Gradient(colors: [Color.black, Color(red: 0.13, green: 0.07, blue: 0.03)]),
+                                       startPoint: f(0, 0.64), endPoint: f(0, 0.36)))
+        var lip = Path()
+        lip.move(to: f(s0, 0.35)); lip.addLine(to: f(s1, 0.35))
+        ctx.stroke(lip, with: .color(Color(red: 0.95, green: 0.7, blue: 0.47).opacity(0.25 + 0.3 * I)), lineWidth: 0.5)
+        // The arm's rest: a little chrome stop at the slot's right end.
+        var stop = Path()
+        stop.move(to: f(s1 - 2.5, 0.38)); stop.addLine(to: f(s1 - 2.5, 0.62))
+        chrome(&ctx, stop, width: 1.6, toLight: toLight, cap: .butt)
+
+        // The button recess at the right end, and its two buttons.
+        let r0 = T.buttonAlong(0) - 5, r1 = T.buttonAlong(1) + 5
+        ctx.fill(quad(r0, r1, 0.1, 0.34), with: .color(.black.opacity(0.32)))
+        var recessTop = Path()
+        recessTop.move(to: f(r0, 0.34)); recessTop.addLine(to: f(r1, 0.34))
+        ctx.stroke(recessTop, with: .color(.black.opacity(0.5)), lineWidth: 0.6)
+        for i in 0..<2 {
+            let bx = T.buttonAlong(i)
+            let pressed = m.pressedDeckButton == i
+            let dv: CGFloat = pressed ? -0.03 : 0
+            let key = quad(bx - 3.4, bx + 3.4, 0.14 + dv, 0.31 + dv)
+            ctx.fill(key, with: .linearGradient(Gradient(colors: [Color(white: pressed ? 0.12 : 0.22), Color(white: 0.08)]),
+                                                startPoint: f(bx, 0.31), endPoint: f(bx, 0.14)))
+            ctx.stroke(key, with: .color(.white.opacity(pressed ? 0.06 : 0.14)), lineWidth: 0.35)
+            // ◀◀ or ▶▶, engraved small.
+            let mid = f(bx, 0.225 + dv)
+            let dir: CGFloat = i == 0 ? -1 : 1
+            var glyph = Path()
+            for k in [-1.0, 0.6] {
+                let cx = mid.x + CGFloat(k) * 0.9
+                glyph.move(to: CGPoint(x: cx + dir * 0.9, y: mid.y))
+                glyph.addLine(to: CGPoint(x: cx - dir * 0.6, y: mid.y - 0.75))
+                glyph.addLine(to: CGPoint(x: cx - dir * 0.6, y: mid.y + 0.75))
+                glyph.closeSubpath()
+            }
+            ctx.fill(glyph, with: .color(Color(white: 0.75).opacity(0.8)))
+        }
     }
 
     private func drawTop(_ ctx: inout GraphicsContext, toLight: CGVector, la: Double, I: Double, glint: CGFloat = 0, part: TopPart) {
         let T = Turntable.self
         let body = CGRect(x: T.bodyStart, y: -T.bodyOuter, width: T.bodyEnd - T.bodyStart, height: T.bodyThickness)
         let bodyPath = Path(roundedRect: body, cornerRadius: T.bodyCorner)
-        do {
-            let sx = DeckLayer.stepX
-            var raisedClip = Path()
-            raisedClip.move(to: CGPoint(x: sx - 4, y: body.minY - 1))
-            raisedClip.addLine(to: CGPoint(x: body.maxX + 1, y: body.minY - 1))
-            raisedClip.addLine(to: CGPoint(x: body.maxX + 1, y: body.maxY + 1))
-            raisedClip.addLine(to: CGPoint(x: sx + 8, y: body.maxY + 1))
-            raisedClip.addLine(to: CGPoint(x: sx + 8, y: body.maxY))
-            raisedClip.addQuadCurve(to: CGPoint(x: sx - 4, y: body.minY), control: CGPoint(x: sx - 4, y: body.maxY - 4))
-            raisedClip.closeSubpath()
-            ctx.clip(to: raisedClip, options: part == .ledge ? .inverse : [])
-        }
-
-        let stepX = DeckLayer.stepX
-        var raised = Path()
-        raised.move(to: CGPoint(x: stepX - 4, y: body.minY))
-        raised.addLine(to: CGPoint(x: body.maxX, y: body.minY))
-        raised.addLine(to: CGPoint(x: body.maxX, y: body.maxY))
-        raised.addLine(to: CGPoint(x: stepX + 8, y: body.maxY))
-        raised.addQuadCurve(to: CGPoint(x: stepX - 4, y: body.minY), control: CGPoint(x: stepX - 4, y: body.maxY - 4))
-        var stepEdge = Path()
-        stepEdge.move(to: CGPoint(x: stepX + 8, y: body.maxY))
-        stepEdge.addQuadCurve(to: CGPoint(x: stepX - 4, y: body.minY), control: CGPoint(x: stepX - 4, y: body.maxY - 4))
+        ctx.clip(to: DeckLayer.pocket(), options: part == .ledge ? [] : .inverse)
 
         ctx.drawLayer { l in
             l.clip(to: bodyPath)
@@ -627,10 +663,11 @@ struct DeckLayer: View {
                 l.stroke(g.path, with: .color(g.light ? hex(0xD69A5E).opacity(g.alpha * 0.45) : hex(0x4E2810).opacity(g.alpha * 0.45)), lineWidth: g.width * 0.55)
             }
             l.fill(WoodGrain.pores, with: .color(hex(0x3E1E0A).opacity(0.18)))
-            var ledge = l
-            ledge.clip(to: raised, options: .inverse)
-            ledge.fill(bodyPath, with: .color(.black.opacity(0.14)))
-            l.stroke(stepEdge, with: .color(.white.opacity(0.10 + 0.2 * I)), lineWidth: 0.5)
+            if part == .ledge {
+                // The pocket's floor, in the shade of its walls; darkest at the back.
+                l.fill(bodyPath, with: .linearGradient(Gradient(colors: [.black.opacity(0.4), .black.opacity(0.12)]),
+                                                       startPoint: CGPoint(x: 0, y: -T.dialOut - T.pocketHalfWidth), endPoint: CGPoint(x: 0, y: -T.bodyInner)))
+            }
 
             // The top is very slightly crowned: brighter along the half that faces the light.
             let crown = toLight.dy < 0 ? body.minY : body.maxY
@@ -662,8 +699,11 @@ struct DeckLayer: View {
                endPoint: CGPoint(x: mid.x - toLight.dx * 40, y: mid.y - toLight.dy * 14)))
         }
         // Satin lacquer glint: slides along the top as the record tilts.
+        if part == .raised {
+            // The cut edge of the pocket catches the light.
+            ctx.stroke(DeckLayer.pocketRim(), with: .color(.white.opacity(0.10 + 0.22 * I)), lineWidth: 0.5)
+        }
         ctx.drawLayer { l in
-            l.clip(to: raised)
             l.addFilter(.blur(radius: 5))
             let gx = body.midX + 18 + glint + toLight.dx * 20
             l.fill(Path(ellipseIn: CGRect(x: gx - 32, y: body.minY + 4, width: 64, height: 9)),

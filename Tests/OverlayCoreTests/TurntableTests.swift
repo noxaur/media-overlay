@@ -36,6 +36,19 @@ import Testing
         #expect(Turntable.hitsKnob(Turntable.screen(along: Turntable.knobAlong, out: Turntable.knobOut, angle: 0), angle: 0))
     }
 
+    @Test func frontButtonsAreSeparateTargets() {
+        for i in 0..<2 {
+            let v = Turntable.screen(along: Turntable.buttonAlong(i), out: Turntable.bodyInner + 2, angle: .pi / 2)
+            #expect(Turntable.button(at: v, angle: .pi / 2) == i)
+        }
+        #expect(Turntable.button(at: Turntable.screen(along: 0, out: Turntable.bodyInner + 2, angle: .pi / 2), angle: .pi / 2) == nil)
+    }
+
+    @Test func dialSitsInsideItsPocket() {
+        #expect(Turntable.dialOut - Turntable.dialRadius > Turntable.bodyInner)
+        #expect(Turntable.dialOut + Turntable.dialRadius < Turntable.bodyOuter)
+    }
+
     @Test func progressMapsAcrossTheGrooves() {
         #expect(abs(Turntable.progress(stylus: Turntable.stylus(progress: 0.25)) - 0.25) < 1e-9)
         #expect(Turntable.stylus(progress: 0) > Turntable.stylus(progress: 1))
