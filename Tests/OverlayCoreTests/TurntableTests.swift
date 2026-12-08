@@ -38,10 +38,12 @@ import Testing
 
     @Test func frontButtonsAreSeparateTargets() {
         for i in 0..<2 {
-            let v = Turntable.screen(along: Turntable.buttonAlong(i), out: Turntable.bodyInner + 2, angle: .pi / 2)
+            let v = Turntable.screen(along: Turntable.buttonAlong(i), out: Turntable.bodyInner + 1.8 + Turntable.keyLift + Turntable.keyHeight / 2, angle: .pi / 2)
             #expect(Turntable.button(at: v, angle: .pi / 2) == i)
         }
-        #expect(Turntable.button(at: Turntable.screen(along: 0, out: Turntable.bodyInner + 2, angle: .pi / 2), angle: .pi / 2) == nil)
+        #expect(Turntable.button(at: Turntable.screen(along: 0, out: Turntable.bodyInner + 1.8 + Turntable.keyLift, angle: .pi / 2), angle: .pi / 2) == nil)
+        // The parked carriage, in the slot below the keys, is still the arm's, not a key.
+        #expect(Turntable.button(at: Turntable.screen(along: Turntable.carriageRest, out: Turntable.bodyInner, angle: .pi / 2), angle: .pi / 2) == nil)
     }
 
     @Test func dialSitsInsideItsPocket() {

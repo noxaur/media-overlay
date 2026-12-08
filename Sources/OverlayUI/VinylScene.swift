@@ -727,10 +727,10 @@ struct DeckLayer: View {
             let dir: CGFloat = i == 0 ? -1 : 1
             var glyph = Path()
             for k in [-1.0, 0.7] {
-                let cx = mid.x + CGFloat(k) * 1.1
-                glyph.move(to: CGPoint(x: cx + dir * 1.1, y: mid.y))
-                glyph.addLine(to: CGPoint(x: cx - dir * 0.8, y: mid.y - 0.95))
-                glyph.addLine(to: CGPoint(x: cx - dir * 0.8, y: mid.y + 0.95))
+                let cx = mid.x + CGFloat(k) * 1.5
+                glyph.move(to: CGPoint(x: cx + dir * 1.5, y: mid.y))
+                glyph.addLine(to: CGPoint(x: cx - dir * 1.1, y: mid.y - 1.35))
+                glyph.addLine(to: CGPoint(x: cx - dir * 1.1, y: mid.y + 1.35))
                 glyph.closeSubpath()
             }
             ctx.fill(glyph, with: .color(Color(red: 0.85, green: 0.8, blue: 0.74).opacity(0.5)))
