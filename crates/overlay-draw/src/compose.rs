@@ -1,0 +1,342 @@
+//! Scenes are stacks of layers, back to front. A layer is drawn flat on a `Canvas`, then placed with a
+//! 3D transform (SwiftUI's `rotation3DEffect` with perspective, plus offsets and scales).
+//!
+//! macOS gives each layer a CALayer, so the tilt is a real perspective transform on the GPU;
+//! `FlatCompositor` draws every layer straight onto one canvas, approximating each transform with the
+//! affine map that matches it at the layer's centre (Linux, PNG snapshots, the app icon).
+
+use overlay_core::geom::{pt, Point, Rect, Size};
+use overlay_core::platform::MenuEntry;
+
+use crate::canvas::Canvas;
+use crate::paint::{Affine, BlendMode, Color, FillRule, Paint, Path};
+
+/// A 4×4 transform acting on row vectors `[x y z 1]` (CATransform3D's layout), in scene points (y down).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform3D {
+    pub m: [[f64; 4]; 4],
+}
+
+impl Default for Transform3D {
+    fn default() -> Self {
+        Transform3D::IDENTITY
+    }
+}
+
+impl Transform3D {
+    pub const IDENTITY: Transform3D =
+        Transform3D { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]] };
+
+    pub fn translate(x: f64, y: f64, z: f64) -> Transform3D {
+        let mut t = Transform3D::IDENTITY;
+        t.m[3] = [x, y, z, 1.0];
+        t
+    }
+
+    pub fn scale(sx: f64, sy: f64) -> Transform3D {
+        let mut t = Transform3D::IDENTITY;
+        t.m[0][0] = sx;
+        t.m[1][1] = sy;
+        t
+    }
+
+    /// Scale by `s` about `c`.
+    pub fn scale_about(c: Point, s: f64) -> Transform3D {
+        Transform3D::translate(-c.x, -c.y, 0.0).then(&Transform3D::scale(s, s)).then(&Transform3D::translate(c.x, c.y, 0.0))
+    }
+
+    /// Rotation by `angle` about the axis (x, y, z) through the origin (right-handed, as CATransform3DMakeRotation).
+    pub fn rotate(angle: f64, x: f64, y: f64, z: f64) -> Transform3D {
+        let len = (x * x + y * y + z * z).sqrt();
+        if len < 1e-12 || angle.abs() < 1e-12 {
+            return Transform3D::IDENTITY;
+        }
+        let (x, y, z) = (x / len, y / len, z / len);
+        let (s, c) = angle.sin_cos();
+        let t = 1.0 - c;
+        Transform3D {
+            m: [
+                [t * x * x + c, t * x * y + z * s, t * x * z - y * s, 0.0],
+                [t * x * y - z * s, t * y * y + c, t * y * z + x * s, 0.0],
+                [t * x * z + y * s, t * y * z - x * s, t * z * z + c, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        }
+    }
+
+    /// Perspective seen from `distance` points in front of the z = 0 plane.
+    pub fn perspective(distance: f64) -> Transform3D {
+        let mut t = Transform3D::IDENTITY;
+        t.m[2][3] = -1.0 / distance;
+        t
+    }
+
+    /// SwiftUI's `rotation3DEffect(angle, axis: (x, y, 0), perspective: p)` for a view of `size` centred on `center`.
+    /// Calibrated against the app icon rendered by SwiftUI (tilt 9°, -7°): a positive x component of the axis
+    /// leans the top edge away, a positive y component leans the right edge away, and SwiftUI's perspective
+    /// of 0.45 projects like a camera 168 / (0.45 * 0.778) points away, not 168 / 0.45.
+    pub fn swiftui_rotation(angle: f64, axis_x: f64, axis_y: f64, perspective: f64, center: Point, size: Size) -> Transform3D {
+        let d = size.width.max(size.height) / (perspective.max(1e-6) * 0.778);
+        Transform3D::translate(-center.x, -center.y, 0.0)
+            .then(&Transform3D::rotate(angle, axis_x, axis_y, 0.0))
+            .then(&Transform3D::perspective(d))
+            .then(&Transform3D::translate(center.x, center.y, 0.0))
+    }
+
+    /// First `self`, then `then`.
+    pub fn then(&self, then: &Transform3D) -> Transform3D {
+        let mut out = [[0.0; 4]; 4];
+        for (i, row) in out.iter_mut().enumerate() {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v = (0..4).map(|k| self.m[i][k] * then.m[k][j]).sum();
+            }
+        }
+        Transform3D { m: out }
+    }
+
+    /// Where the scene point `p` (on the z = 0 plane) lands on screen.
+    pub fn apply(&self, p: Point) -> Point {
+        let m = &self.m;
+        let x = p.x * m[0][0] + p.y * m[1][0] + m[3][0];
+        let y = p.x * m[0][1] + p.y * m[1][1] + m[3][1];
+        let w = p.x * m[0][3] + p.y * m[1][3] + m[3][3];
+        let w = if w.abs() < 1e-9 { 1e-9 } else { w };
+        pt(x / w, y / w)
+    }
+
+    /// The affine map that agrees with this transform at `c` (position and first derivatives).
+    pub fn affine_at(&self, c: Point) -> Affine {
+        let h = 1.0;
+        let o = self.apply(c);
+        let px = self.apply(pt(c.x + h, c.y));
+        let py = self.apply(pt(c.x, c.y + h));
+        let (a, b) = ((px.x - o.x) / h, (px.y - o.y) / h);
+        let (cc, d) = ((py.x - o.x) / h, (py.y - o.y) / h);
+        // x' = a(x - cx) + c(y - cy) + ox
+        Affine { a, b, c: cc, d, tx: o.x - a * c.x - cc * c.y, ty: o.y - b * c.x - d * c.y }
+    }
+
+    /// The affine map closest (least squares) to this transform over the disc inscribed in `r`.
+    /// Unlike `affine_at` it also catches how perspective makes the near side of a tilted layer bigger, which
+    /// shifts the layer's apparent centre; the point at the centre lands slightly off.
+    pub fn affine_fit(&self, r: Rect) -> Affine {
+        let (c, rad) = (r.center(), r.width.min(r.height) / 2.0);
+        let (mut n, mut sx, mut sy, mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let mut rhs = [[0.0f64; 3]; 2]; // for each output axis: [Σx·o, Σy·o, Σo]
+        let k = 12;
+        for i in 0..=k {
+            for j in 0..=k {
+                let p = pt(c.x + (i as f64 / k as f64 * 2.0 - 1.0) * rad, c.y + (j as f64 / k as f64 * 2.0 - 1.0) * rad);
+                if p.distance(c) > rad {
+                    continue;
+                }
+                let o = self.apply(p);
+                let (x, y) = (p.x - c.x, p.y - c.y);
+                n += 1.0;
+                sx += x;
+                sy += y;
+                sxx += x * x;
+                sxy += x * y;
+                syy += y * y;
+                for (a, v) in [o.x, o.y].into_iter().enumerate() {
+                    rhs[a][0] += x * v;
+                    rhs[a][1] += y * v;
+                    rhs[a][2] += v;
+                }
+            }
+        }
+        // Solve [sxx sxy sx; sxy syy sy; sx sy n] · [a c t] = rhs by Cramer's rule.
+        let m = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]];
+        let det3 = |m: [[f64; 3]; 3]| {
+            m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+        };
+        let det = det3(m);
+        if det.abs() < 1e-9 {
+            return self.affine_at(c);
+        }
+        let solve = |b: [f64; 3]| {
+            let mut out = [0.0; 3];
+            for col in 0..3 {
+                let mut mm = m;
+                for row in 0..3 {
+                    mm[row][col] = b[row];
+                }
+                out[col] = det3(mm) / det;
+            }
+            out
+        };
+        let (ox, oy) = (solve(rhs[0]), solve(rhs[1]));
+        // x' = a·(x - cx) + c·(y - cy) + tx  →  express with absolute coordinates.
+        Affine {
+            a: ox[0],
+            b: oy[0],
+            c: ox[1],
+            d: oy[1],
+            tx: ox[2] - ox[0] * c.x - ox[1] * c.y,
+            ty: oy[2] - oy[0] * c.x - oy[1] * c.y,
+        }
+    }
+
+    /// Exactly a 2D affine map (no perspective, nothing out of plane).
+    pub fn as_affine(&self) -> Option<Affine> {
+        let m = &self.m;
+        let flat = m[0][3].abs() < 1e-12 && m[1][3].abs() < 1e-12 && (m[3][3] - 1.0).abs() < 1e-12;
+        flat.then(|| Affine { a: m[0][0], b: m[0][1], c: m[1][0], d: m[1][1], tx: m[3][0], ty: m[3][1] })
+    }
+}
+
+/// One layer of a scene.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerSpec {
+    /// Stable name, so a compositor can keep a native layer per id across frames.
+    pub id: &'static str,
+    /// The part of the scene the layer's drawing covers, in scene points. Drawing outside is clipped.
+    pub bounds: Rect,
+    /// Places the drawn layer in the scene.
+    pub transform: Transform3D,
+    pub opacity: f64,
+    /// When `Some` and equal to last frame's, the compositor may reuse last frame's drawing.
+    pub content_key: Option<u64>,
+}
+
+impl LayerSpec {
+    pub fn new(id: &'static str, bounds: Rect) -> LayerSpec {
+        LayerSpec { id, bounds, transform: Transform3D::IDENTITY, opacity: 1.0, content_key: None }
+    }
+    pub fn transform(mut self, t: Transform3D) -> LayerSpec {
+        self.transform = t;
+        self
+    }
+    pub fn opacity(mut self, o: f64) -> LayerSpec {
+        self.opacity = o;
+        self
+    }
+    pub fn key(mut self, k: u64) -> LayerSpec {
+        self.content_key = Some(k);
+        self
+    }
+}
+
+/// Receives a scene's layers, back to front, once per frame. Layers left out of a frame are hidden.
+pub trait Compositor {
+    /// `draw` paints the layer in scene coordinates (not relative to `bounds`).
+    fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas));
+
+    /// A layer that is nothing but solid shapes, filled in order (non-zero winding), in scene coordinates.
+    /// Core Animation fills outlines itself, so a compositor built on it can hand them over instead of
+    /// drawing pixels and uploading them every frame; the default draws them like any other layer.
+    fn shapes(&mut self, spec: &LayerSpec, shapes: &[(Path, Color)]) {
+        self.layer(spec, &mut |c| {
+            for (path, color) in shapes {
+                c.fill(path, FillRule::NonZero, &Paint::Solid(*color));
+            }
+        });
+    }
+}
+
+/// Composites every layer straight onto one canvas.
+pub struct FlatCompositor<'a> {
+    pub canvas: &'a mut dyn Canvas,
+    /// The last layer's transform and the affine map it was flattened to.
+    last: Option<(Transform3D, Affine)>,
+}
+
+impl<'a> FlatCompositor<'a> {
+    pub fn new(canvas: &'a mut dyn Canvas) -> FlatCompositor<'a> {
+        FlatCompositor { canvas, last: None }
+    }
+}
+
+impl Compositor for FlatCompositor<'_> {
+    fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        if spec.opacity <= 0.001 || spec.bounds.width <= 0.0 || spec.bounds.height <= 0.0 {
+            return;
+        }
+        let c: &mut dyn Canvas = &mut *self.canvas;
+        c.save();
+        // A perspective is flattened around the layer's centre. Consecutive layers with the same transform
+        // are parts of one rigid thing (the deck's body and its motor cap), so they share one flattening;
+        // flattened around their own centres they would drift apart as it tilts.
+        let t = match (spec.transform.as_affine(), self.last) {
+            (Some(t), _) => t,
+            (None, Some((last, t))) if last == spec.transform => t,
+            (None, _) => spec.transform.affine_at(spec.bounds.center()),
+        };
+        self.last = Some((spec.transform, t));
+        c.concat(t);
+        c.clip(&Path::rect(spec.bounds), FillRule::NonZero);
+        let grouped = spec.opacity < 0.999;
+        if grouped {
+            c.begin_layer_in(spec.opacity, BlendMode::Normal, spec.bounds);
+        }
+        draw(c);
+        if grouped {
+            c.end_layer();
+        }
+        c.restore();
+    }
+}
+
+// MARK: interactive views
+
+/// Pointer input for a `View`, in its own coordinates (points, origin top left, y down).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ViewEvent {
+    Down(Point),
+    Drag(Point),
+    Up(Point),
+    /// The pointer moved without a button held, or left (None).
+    Hover(Option<Point>),
+}
+
+/// What a view wants after an event.
+#[derive(Default)]
+pub struct Response {
+    /// Draw again (beyond the regular frame tick).
+    pub redraw: bool,
+    /// Show these rows as a native menu at this point in the view.
+    pub menu: Option<(Vec<MenuEntry>, Point)>,
+    /// Show the record's own context menu (`OverlayInputHandler::context_menu`) at this point in the view.
+    pub context_menu_at: Option<Point>,
+}
+
+impl Response {
+    pub fn redraw() -> Response {
+        Response { redraw: true, ..Response::default() }
+    }
+}
+
+/// A drawn, clickable panel (the menu bar card, the settings page), hosted by a native window per platform.
+pub trait View {
+    fn size(&self) -> Size;
+    fn draw(&mut self, canvas: &mut dyn Canvas, dark: bool);
+    fn event(&mut self, e: ViewEvent) -> Response;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_about_z_matches_affine() {
+        let t = Transform3D::rotate(0.5, 0.0, 0.0, 1.0);
+        let a = t.as_affine().unwrap();
+        let p = pt(3.0, 1.0);
+        let (q, r) = (t.apply(p), Affine::rotate(0.5).apply(p));
+        assert!((q.x - r.x).abs() < 1e-9 && (q.y - r.y).abs() < 1e-9);
+        assert!((a.apply(p).x - r.x).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tilt_foreshortens_across_the_axis() {
+        // Turning about the vertical axis squeezes width, not height.
+        let c = pt(100.0, 100.0);
+        let t = Transform3D::swiftui_rotation(0.5, 0.0, 1.0, 0.45, c, Size::new(168.0, 168.0));
+        let a = t.affine_at(c);
+        assert!(a.a < 0.95 && a.a > 0.8, "{a:?}");
+        assert!((a.d - 1.0).abs() < 0.1);
+        let o = t.apply(c);
+        assert!((o.x - c.x).abs() < 1e-9 && (o.y - c.y).abs() < 1e-9);
+    }
+}

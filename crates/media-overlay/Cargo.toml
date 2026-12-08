@@ -1,0 +1,24 @@
+[package]
+name = "media-overlay"
+description = "A record that floats on your desktop and plays along with whatever your computer is playing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "MediaOverlay"
+path = "src/main.rs"
+
+[dependencies]
+overlay-core.workspace = true
+overlay-draw.workspace = true
+overlay-raster = { path = "../overlay-raster" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+overlay-mac = { path = "../overlay-mac" }
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+overlay-linux = { path = "../overlay-linux" }

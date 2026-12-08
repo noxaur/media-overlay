@@ -1,0 +1,246 @@
+use crate::audio::AudioSource;
+
+/// Turns system audio into things a scribble can dance to: log-spaced bands, loudness, bass and a short waveform.
+/// Plain Rust (no Accelerate), so it runs the same on every platform.
+pub struct Analyzer {
+    fft: Fft,
+    window: Vec<f32>,
+    samples: Vec<f32>,
+    windowed: Vec<f32>,
+    mags: Vec<f32>,
+    previous: Vec<f32>,
+
+    pub bands: [f32; Analyzer::BAND_COUNT],
+    pub wave: [f32; Analyzer::WAVE_COUNT],
+    pub level: f32,
+    pub bass: f32,
+    /// Spectral flux, spikes on transients. Decays quickly.
+    pub onset: f32,
+}
+
+impl Default for Analyzer {
+    fn default() -> Self {
+        Analyzer::new()
+    }
+}
+
+impl Analyzer {
+    pub const BAND_COUNT: usize = 40;
+    pub const WAVE_COUNT: usize = 192;
+    pub const N: usize = 2048;
+
+    pub fn new() -> Analyzer {
+        let n = Self::N;
+        // Hann, "denormalized" (periodic): 0.5 * (1 - cos(2πi/n)).
+        let window = (0..n).map(|i| (0.5 * (1.0 - (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos())) as f32).collect();
+        Analyzer {
+            fft: Fft::new(n),
+            window,
+            samples: vec![0.0; n],
+            windowed: vec![0.0; n],
+            mags: vec![0.0; n / 2],
+            previous: vec![0.0; Self::BAND_COUNT],
+            bands: [0.0; Self::BAND_COUNT],
+            wave: [0.0; Self::WAVE_COUNT],
+            level: 0.0,
+            bass: 0.0,
+            onset: 0.0,
+        }
+    }
+
+    pub fn update(&mut self, source: &dyn AudioSource, dt: f64) {
+        let n = Self::N;
+        source.latest_samples(&mut self.samples);
+
+        // Waveform: the most recent ~20 ms, lightly smoothed.
+        let span = 960;
+        let start = n - span;
+        let step = span / Self::WAVE_COUNT;
+        for i in 0..Self::WAVE_COUNT {
+            let acc: f32 = self.samples[start + i * step..start + i * step + step].iter().sum();
+            let v = acc / step as f32;
+            self.wave[i] += (v - self.wave[i]) * 0.6;
+        }
+
+        let mut sq: f32 = 0.0;
+        for i in 0..n {
+            sq += self.samples[i] * self.samples[i];
+            self.windowed[i] = self.samples[i] * self.window[i];
+        }
+        let rms = (sq / n as f32).sqrt();
+        self.fft.magnitudes(&self.windowed, &mut self.mags);
+
+        let bin_hz = source.sample_rate() as f32 / n as f32;
+        let (lo, hi): (f32, f32) = (35.0, 14_000.0);
+        let frame_scale = (dt * 60.0) as f32;
+        let mut flux: f32 = 0.0;
+        let bc = Self::BAND_COUNT as f32;
+        for b in 0..Self::BAND_COUNT {
+            let f0 = lo * (hi / lo).powf(b as f32 / bc);
+            let f1 = lo * (hi / lo).powf((b + 1) as f32 / bc);
+            let i0 = ((f0 / bin_hz) as usize).max(1);
+            let i1 = (i0 + 1).max((n / 2).min((f1 / bin_hz) as usize));
+            let peak = self.mags[i0..i1].iter().fold(0f32, |m, &v| m.max(v));
+            // Rough normalisation: a full-scale sine peaks at ≈ n/2 (FFT ×n/2, Hann ×0.5, then ×2 below).
+            let db = 20.0 * (peak / (n / 2) as f32 + 1e-7).log10();
+            // Tilt so highs count about as much as lows.
+            let tilt = b as f32 / bc * 14.0;
+            let v = ((db + tilt + 62.0) / 54.0).clamp(0.0, 1.0);
+            let k: f32 = if v > self.bands[b] { 0.55 } else { 0.10 };
+            self.bands[b] += (v - self.bands[b]) * (k * frame_scale).min(1.0);
+            flux += (v - self.previous[b]).max(0.0);
+            self.previous[b] = v;
+        }
+
+        let lv = (rms * 3.2).clamp(0.0, 1.0);
+        self.level += (lv - self.level) * ((if lv > self.level { 0.5 } else { 0.08 }) * frame_scale).min(1.0);
+        let b = self.bands[..5].iter().sum::<f32>() / 5.0;
+        self.bass += (b - self.bass) * ((if b > self.bass { 0.6 } else { 0.12 }) * frame_scale).min(1.0);
+        let o = (flux / 4.0).min(1.0);
+        self.onset = o.max(self.onset - dt as f32 * 4.0);
+    }
+
+    /// Smoothly interpolated band value, x in 0...1.
+    pub fn band(&self, x: f64) -> f32 {
+        lerp_table(&self.bands, x)
+    }
+
+    pub fn wave_sample(&self, x: f64) -> f32 {
+        lerp_table(&self.wave, x)
+    }
+}
+
+fn lerp_table(t: &[f32], x: f64) -> f32 {
+    let p = x.clamp(0.0, 1.0) * (t.len() - 1) as f64;
+    let i = p as usize;
+    let j = (t.len() - 1).min(i + 1);
+    let f = (p - i as f64) as f32;
+    t[i] + (t[j] - t[i]) * f
+}
+
+/// Iterative radix-2 FFT of a real signal. Magnitudes come out scaled ×2, matching vDSP_fft_zrip,
+/// so the band normalisation reads the same as it did on Accelerate.
+pub struct Fft {
+    size: usize,
+    cos_t: Vec<f32>,
+    sin_t: Vec<f32>,
+    reversed: Vec<usize>,
+    re: Vec<f32>,
+    im: Vec<f32>,
+}
+
+impl Fft {
+    pub fn new(size: usize) -> Fft {
+        assert!(size > 1 && size.is_power_of_two(), "FFT size must be a power of two");
+        let bits = size.trailing_zeros();
+        let tau = 2.0 * std::f64::consts::PI;
+        Fft {
+            size,
+            cos_t: (0..size / 2).map(|i| (tau * i as f64 / size as f64).cos() as f32).collect(),
+            sin_t: (0..size / 2).map(|i| -(tau * i as f64 / size as f64).sin() as f32).collect(),
+            reversed: (0..size)
+                .map(|i| {
+                    let (mut r, mut x) = (0, i);
+                    for _ in 0..bits {
+                        r = (r << 1) | (x & 1);
+                        x >>= 1;
+                    }
+                    r
+                })
+                .collect(),
+            re: vec![0.0; size],
+            im: vec![0.0; size],
+        }
+    }
+
+    /// |X[k]| × 2 for k in 0..size/2.
+    pub fn magnitudes(&mut self, input: &[f32], out: &mut [f32]) {
+        let size = self.size;
+        for (&at, &v) in self.reversed.iter().zip(&input[..size]) {
+            self.re[at] = v;
+        }
+        self.im.fill(0.0);
+        let mut len = 2;
+        while len <= size {
+            let half = len / 2;
+            let stride = size / len;
+            let mut start = 0;
+            while start < size {
+                for k in 0..half {
+                    let wr = self.cos_t[k * stride];
+                    let wi = self.sin_t[k * stride];
+                    let a = start + k;
+                    let b = a + half;
+                    let tr = self.re[b] * wr - self.im[b] * wi;
+                    let ti = self.re[b] * wi + self.im[b] * wr;
+                    self.re[b] = self.re[a] - tr;
+                    self.im[b] = self.im[a] - ti;
+                    self.re[a] += tr;
+                    self.im[a] += ti;
+                }
+                start += len;
+            }
+            len <<= 1;
+        }
+        for ((o, re), im) in out[..size / 2].iter_mut().zip(&self.re).zip(&self.im) {
+            *o = 2.0 * (re * re + im * im).sqrt();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::SilentAudio;
+
+    #[test]
+    fn fft_matches_naive_dft_scaled_by_two() {
+        let n = 256;
+        let input: Vec<f32> = (0..n)
+            .map(|i| {
+                let x = i as f64;
+                ((x * 0.37).sin() + 0.5 * (x * 1.9).cos() + 0.1 * (i % 7) as f64) as f32
+            })
+            .collect();
+        let mut out = vec![0f32; n / 2];
+        Fft::new(n).magnitudes(&input, &mut out);
+        for (k, got) in out.iter().enumerate() {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (j, v) in input.iter().enumerate() {
+                let a = -2.0 * std::f64::consts::PI * (k * j) as f64 / n as f64;
+                re += *v as f64 * a.cos();
+                im += *v as f64 * a.sin();
+            }
+            assert!((*got as f64 - 2.0 * (re * re + im * im).sqrt()).abs() < 1e-2, "bin {k}");
+        }
+    }
+
+    struct Sine;
+    impl AudioSource for Sine {
+        fn sample_rate(&self) -> f64 {
+            48_000.0
+        }
+        fn latest_samples(&self, dst: &mut [f32]) {
+            for (i, d) in dst.iter_mut().enumerate() {
+                *d = (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin() as f32;
+            }
+        }
+    }
+
+    /// A full-scale sine lands in the top of the band range, silence at the bottom.
+    #[test]
+    fn analyzer_hears_a_sine() {
+        let mut a = Analyzer::new();
+        for _ in 0..60 {
+            a.update(&Sine, 1.0 / 60.0);
+        }
+        assert!(a.bands.iter().cloned().fold(0f32, f32::max) > 0.9);
+        assert!(a.level > 0.9);
+
+        let mut quiet = Analyzer::new();
+        for _ in 0..60 {
+            quiet.update(&SilentAudio, 1.0 / 60.0);
+        }
+        assert_eq!(quiet.bands.iter().cloned().fold(0f32, f32::max), 0.0);
+    }
+}

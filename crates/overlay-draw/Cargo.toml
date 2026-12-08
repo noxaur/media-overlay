@@ -1,0 +1,11 @@
+[package]
+name = "overlay-draw"
+description = "Media Overlay's presentation layer: every scene drawn once against a small Canvas trait."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+overlay-core.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }

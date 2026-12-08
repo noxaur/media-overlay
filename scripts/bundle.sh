@@ -19,14 +19,27 @@ done
 VERSION="${VERSION:-0.1.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
+# The oldest macOS the bundle runs on (also what Cargo links against).
+export MACOSX_DEPLOYMENT_TARGET=15.0
+
+build() { cargo build --release -p media-overlay -p mediaremote-bridge "$@"; }
+
 if [ "$UNIVERSAL" = 1 ]; then
-  swift build -c release --arch arm64 --arch x86_64
-  BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/MediaOverlay"
-  ARCHS="-arch arm64 -arch x86_64"
+  for t in aarch64-apple-darwin x86_64-apple-darwin; do
+    rustup target list --installed 2>/dev/null | grep -qx "$t" || rustup target add "$t"
+    build --target "$t"
+  done
+  mkdir -p build/universal
+  lipo -create -output build/universal/MediaOverlay \
+    target/aarch64-apple-darwin/release/MediaOverlay target/x86_64-apple-darwin/release/MediaOverlay
+  lipo -create -output build/universal/MediaRemoteBridge.dylib \
+    target/aarch64-apple-darwin/release/libmediaremote_bridge.dylib target/x86_64-apple-darwin/release/libmediaremote_bridge.dylib
+  BIN=build/universal/MediaOverlay
+  BRIDGE=build/universal/MediaRemoteBridge.dylib
 else
-  swift build -c release
-  BIN=.build/release/MediaOverlay
-  ARCHS=""
+  build
+  BIN=target/release/MediaOverlay
+  BRIDGE=target/release/libmediaremote_bridge.dylib
 fi
 
 APP=build/MediaOverlay.app
@@ -34,15 +47,13 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/MediaOverlay"
 
-# Now Playing bridge: loaded into /usr/bin/perl at runtime (see NowPlaying.swift).
-# shellcheck disable=SC2086
-clang -dynamiclib -fobjc-arc -O2 $ARCHS -mmacosx-version-min=15.0 -framework Foundation -framework AppKit \
-  -o "$APP/Contents/Resources/MediaRemoteBridge.dylib" Bridge/MediaRemoteBridge.m
+# Now Playing bridge: loaded into /usr/bin/perl at runtime (see crates/overlay-mac/src/media.rs).
+cp "$BRIDGE" "$APP/Contents/Resources/MediaRemoteBridge.dylib"
 
-# The settings' hand-drawn font.
-cp Sources/OverlayUI/Resources/Excalifont-Regular.woff2 Sources/OverlayUI/Resources/Excalifont-OFL.txt "$APP/Contents/Resources/"
+# The settings' hand-drawn font (and its licence).
+cp assets/fonts/* "$APP/Contents/Resources/"
 
-# App icon, drawn by the app itself from the real disc views.
+# App icon, drawn by the app itself from the real disc scene.
 ICONSET=build/AppIcon.iconset
 rm -rf "$ICONSET"; mkdir -p "$ICONSET"
 "$BIN" --render-icon build/icon-1024.png

@@ -1,0 +1,367 @@
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+use crate::analyzer::Analyzer;
+use crate::audio::{AudioSource, SilentAudio};
+use crate::celestial::{Lighting, Place};
+use crate::deck::Deck;
+use crate::flags::{FeatureFlag, FeatureFlags};
+use crate::geom::{Size, Vector};
+use crate::math::Spring;
+use crate::media::{epoch_now, MediaController, NullMedia, TrackInfo};
+use crate::platform::MemoryPreferences;
+use crate::turntable;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dock {
+    Free,
+    Left,
+    Right,
+    /// Lives in the menu bar as a small spinning record, and hangs below it when opened.
+    Menubar,
+}
+
+impl Dock {
+    /// Tucked into a screen edge as a tab.
+    pub fn is_tucked(self) -> bool {
+        matches!(self, Dock::Left | Dock::Right)
+    }
+}
+
+/// Sizes shared by the presentation layer and the hit testing in the core.
+pub mod metrics {
+    pub const WINDOW_WIDTH: f64 = 660.0;
+    pub const WINDOW_HEIGHT: f64 = 360.0;
+    pub const DISC_DIAMETER: f64 = 168.0;
+    /// Diameter of the record when it lives in the menu bar.
+    pub const MENUBAR_DISC: f64 = 16.0;
+    pub const MENUBAR_ITEM_WIDTH: f64 = 28.0;
+
+    /// The dropdown under the menu bar icon. One margin runs around everything in it, the record included.
+    pub const PANEL_MARGIN: f64 = 16.0;
+    pub const PANEL_WIDTH: f64 = DISC_DIAMETER + 2.0 * 60.0;
+    /// Gap between the panel's top edge and the record hanging in it.
+    pub const PANEL_DISC_INSET: f64 = PANEL_MARGIN;
+    /// Record, title, seek bar, transport.
+    pub const PANEL_HEIGHT: f64 =
+        PANEL_DISC_INSET + DISC_DIAMETER + PANEL_MARGIN + 36.0 + 12.0 + 32.0 + 4.0 + 44.0 + PANEL_MARGIN - 6.0;
+    /// Gap between the menu bar and the panel.
+    pub const PANEL_GAP: f64 = 5.0;
+}
+
+/// Vertical layout of the stash tab, relative to its centre (y down). Shared by drawing and hit testing.
+pub mod tab_layout {
+    pub const WIDTH: f64 = 44.0;
+    pub const HEIGHT: f64 = 164.0;
+    pub const CORNER: f64 = 12.0;
+    /// Only this much of the tab is on screen; content is centred in it.
+    pub const VISIBLE: f64 = 26.0;
+    pub const TIME_Y: f64 = 62.0;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Item {
+        Disc = 0,
+        Back = 1,
+        Play = 2,
+        Forward = 3,
+    }
+
+    impl Item {
+        pub const ALL: [Item; 4] = [Item::Disc, Item::Back, Item::Play, Item::Forward];
+        pub fn from_raw(i: i32) -> Option<Item> {
+            Item::ALL.get(usize::try_from(i).ok()?).copied()
+        }
+    }
+
+    pub fn y(item: Item) -> f64 {
+        match item {
+            Item::Disc => -60.0,
+            Item::Back => -27.0,
+            Item::Play => 0.0,
+            Item::Forward => 27.0,
+        }
+    }
+
+    pub fn item_at_y(y_: f64) -> Option<Item> {
+        let best = Item::ALL.into_iter().min_by(|a, b| (y(*a) - y_).abs().total_cmp(&(y(*b) - y_).abs()))?;
+        ((y(best) - y_).abs() <= 12.0).then_some(best)
+    }
+}
+
+/// MO_DEMO=1: the default cover, always spinning (for README captures).
+pub fn demo() -> bool {
+    static DEMO: OnceLock<bool> = OnceLock::new();
+    *DEMO.get_or_init(|| std::env::var_os("MO_DEMO").is_some())
+}
+
+/// Everything the presentation layer needs for one frame. Advanced by `OverlayController` at display rate.
+pub struct Model {
+    pub deck: Deck,
+    pub audio: Rc<dyn AudioSource>,
+    pub analyzer: Analyzer,
+    pub place: Place,
+
+    /// Which parts of the app are switched on. The app replaces this with flags kept in the platform's preferences.
+    pub flags: Rc<FeatureFlags>,
+
+    pub t: f64,
+    pub info: TrackInfo,
+
+    // Lighting
+    pub light: Lighting,
+    pub day_cycle_preview: bool,
+    preview_clock: f64,
+    last_light_update: f64,
+    /// Seconds since 1970 the sky is drawn for.
+    pub simulated_date: f64,
+
+    // Pose (degrees). tilt_x > 0: top edge leans away. tilt_y > 0: right edge leans away.
+    pub tilt_x: Spring,
+    pub tilt_y: Spring,
+    /// Pressed into / lifted off the "desk".
+    pub lift: Spring,
+    pub bob: Size,
+    /// Radians, clockwise.
+    pub disc_angle: f64,
+
+    // Interaction state, written by the controller.
+    pub hand_on: bool,
+    pub hover_amount: Spring,
+    pub dock: Dock,
+    /// 0 = disc visible, 1 = tucked away as a tab.
+    pub stash: Spring,
+    pub tab_side: Dock,
+    /// 0 = full-size record, 1 = shrunk into the menu bar icon. Between: on its way, or hovering the bar.
+    pub menubar: Spring,
+    pub menubar_goal: f64,
+    pub menubar_icon_opacity: f64,
+    /// 1 while the scribble halo flag is on; eases so switching it fades the halo instead of popping it.
+    pub scribble: Spring,
+    pub dark: bool,
+
+    /// Stash tab control being held (`tab_layout::Item` raw values).
+    pub pressed_button: Option<i32>,
+
+    // The vinyl turntable (see `turntable`).
+    pub vinyl: bool,
+    /// The cover printed across the whole record, not just the label.
+    pub picture_disc: bool,
+    /// Where the deck body sits around the record (radians, counter-clockwise, screen y up). π/2 = on top.
+    pub deck_angle: Spring,
+    pub deck_angle_goal: f64,
+    /// 1 while the deck is shown with the record; it folds away in the menu bar and the edge tab.
+    pub deck_presence: Spring,
+    /// Stylus position along its radius (see `turntable::stylus`), and how far the arm is lifted (0 = in the groove).
+    pub arm_travel: Spring,
+    pub arm_lift: Spring,
+    /// Set while a hand holds the arm: where the stylus is being held.
+    pub arm_held: Option<f64>,
+    /// Put back on its rest by hand; stays there until the music plays again.
+    pub arm_parked: bool,
+    /// The front button being held down (0 previous, 1 next).
+    pub pressed_deck_button: Option<usize>,
+    /// The system output volume (0…1), or None when there's no volume to turn.
+    pub output_level: Option<f64>,
+    /// The volume knob's position, 0…1, following `output_level`.
+    pub knob: Spring,
+    /// The start dial on the deck: 0 off, 1 on.
+    pub dial_turn: Spring,
+}
+
+impl Default for Model {
+    /// No player and silence, which is what the icon renderer wants.
+    fn default() -> Self {
+        Model::new(Rc::new(NullMedia), Rc::new(SilentAudio))
+    }
+}
+
+impl Model {
+    pub fn new(media: Rc<dyn MediaController>, audio: Rc<dyn AudioSource>) -> Model {
+        let info = media.info();
+        Model {
+            deck: Deck::new(media),
+            audio,
+            analyzer: Analyzer::new(),
+            place: Place::from_time_zone(),
+            flags: Rc::new(FeatureFlags::new(Rc::new(MemoryPreferences::new()))),
+            t: 0.0,
+            info,
+            light: Lighting::default(),
+            day_cycle_preview: false,
+            preview_clock: 0.0,
+            last_light_update: -10.0,
+            simulated_date: epoch_now(),
+            tilt_x: Spring::new(0.0),
+            tilt_y: Spring::new(0.0),
+            lift: Spring::new(0.0),
+            bob: Size::ZERO,
+            disc_angle: 0.0,
+            hand_on: false,
+            hover_amount: Spring::new(0.0),
+            dock: Dock::Free,
+            stash: Spring::new(0.0),
+            tab_side: Dock::Right,
+            menubar: Spring::new(0.0),
+            menubar_goal: 0.0,
+            menubar_icon_opacity: 0.0,
+            scribble: Spring::new(1.0),
+            dark: false,
+            pressed_button: None,
+            vinyl: true,
+            picture_disc: false,
+            deck_angle: Spring::new(std::f64::consts::FRAC_PI_2),
+            deck_angle_goal: std::f64::consts::FRAC_PI_2,
+            deck_presence: Spring::new(1.0),
+            arm_travel: Spring::new(turntable::REST),
+            arm_lift: Spring::new(0.3),
+            arm_held: None,
+            arm_parked: false,
+            pressed_deck_button: None,
+            output_level: None,
+            knob: Spring::new(0.5),
+            dial_turn: Spring::new(0.0),
+        }
+    }
+
+    pub fn radius(&self) -> f64 {
+        metrics::DISC_DIAMETER / 2.0
+    }
+
+    /// How big the record draws: from full size down to the menu bar icon.
+    pub fn disc_scale(&self) -> f64 {
+        1.0 - self.menubar.x * (1.0 - metrics::MENUBAR_DISC / metrics::DISC_DIAMETER)
+    }
+
+    pub fn tick(&mut self, dt: f64, edge_lean: Vector, cursor: Option<Vector>, press_point: Option<Vector>) {
+        self.t += dt;
+        self.analyzer.update(&*self.audio, dt);
+
+        // The track, as the player last reported it.
+        let latest = self.deck.media.info();
+        if !latest.same_as(&self.info) {
+            self.info = latest;
+        }
+
+        // Light: real sky, or a whole day squeezed into 40 seconds.
+        if self.day_cycle_preview {
+            self.preview_clock += dt;
+            self.simulated_date = epoch_now() + self.preview_clock * 86400.0 / 40.0;
+            self.light = Lighting::at(self.simulated_date, &self.place);
+        } else if self.t - self.last_light_update > 5.0 {
+            self.preview_clock = 0.0;
+            // MO_HOURS_OFFSET=6 shifts the sky six hours ahead (handy for checking daylight at night).
+            let shift: f64 = std::env::var("MO_HOURS_OFFSET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            self.simulated_date = epoch_now() + shift * 3600.0;
+            self.light = Lighting::at(self.simulated_date, &self.place);
+            self.last_light_update = self.t;
+        }
+
+        // The record spins with the music and follows your hand when you wind it.
+        self.deck.advance(dt);
+        self.disc_angle = self.deck.angle();
+        if demo() {
+            self.info = TrackInfo::new("", "", None);
+            self.disc_angle = self.t * Deck::OMEGA;
+        }
+
+        // Organic drift: slow incommensurate wobble, a little faster with the music.
+        let t = self.t;
+        let lvl = self.analyzer.level as f64;
+        let drift_x = 1.6 * (t * 0.31).sin() + 0.9 * (t * 0.73 + 1.3).sin();
+        let drift_y = 1.6 * (t * 0.27 + 2.1).sin() + 0.9 * (t * 0.61 + 0.4).sin();
+
+        // Near head-on, leaning slightly toward the nearest screen edge.
+        let mut target_y = 7.0 * edge_lean.dx + drift_y;
+        let mut target_x = 5.0 * edge_lean.dy + drift_x;
+
+        // Mouse tilt: the side under the cursor sinks, fading out away from the disc.
+        let r = self.radius();
+        if let Some(c) = cursor {
+            let dist = c.dx.hypot(c.dy);
+            let near = (-(dist - r).max(0.0) / (r * 0.9)).exp();
+            let far = 0.25;
+            let k = near.max(far * (1.0 - near));
+            let nx = (c.dx / r).clamp(-1.4, 1.4);
+            let ny = (c.dy / r).clamp(-1.4, 1.4);
+            // The turntable tilts far less under the cursor than the CD, so its controls stay put to click.
+            let gain = if self.vinyl { 0.35 } else { 1.0 };
+            target_y += (10.0 + 12.0 * near) * nx * k * gain;
+            target_x += (10.0 + 12.0 * near) * ny * k * gain;
+            self.hover_amount.step1(near, dt, 8.0);
+        } else {
+            self.hover_amount.step1(0.0, dt, 6.0);
+        }
+        if let Some(p) = press_point {
+            // A hand on the record pushes that side down a little more.
+            target_y += 5.0 * p.dx / r;
+            target_x += 5.0 * p.dy / r;
+        }
+        self.tilt_x.step(target_x, dt, 7.5, 0.55);
+        self.tilt_y.step(target_y, dt, 7.5, 0.55);
+        let lift_target = if self.hand_on { -1.0 } else { self.hover_amount.x * 0.6 };
+        self.lift.step(lift_target, dt, 12.0, 0.6);
+
+        self.bob = Size::new(
+            2.2 * (t * 0.47 + 0.8).sin(),
+            3.5 * (t * 0.83).sin() + 1.2 * (t * 1.9).sin() - 2.0 * lvl,
+        );
+
+        self.stash.step1(if self.dock.is_tucked() { 1.0 } else { 0.0 }, dt, 11.0);
+        self.step_deck(dt);
+        self.menubar.step(self.menubar_goal, dt, 10.0, 0.8);
+        let scribble_on = self.flags.is_on(FeatureFlag::SCRIBBLE);
+        self.scribble.step1(if scribble_on { 1.0 } else { 0.0 }, dt, 9.0);
+    }
+
+    fn step_deck(&mut self, dt: f64) {
+        let present = self.vinyl && self.dock == Dock::Free;
+        self.deck_presence.step1(if present { 1.0 } else { 0.0 }, dt, 12.0);
+        self.deck_angle.step(self.deck_angle_goal, dt, 9.0, 1.0);
+
+        let playing = self.deck.is_playing();
+        let duration = self.deck.duration();
+        if playing {
+            self.arm_parked = false;
+        }
+        let progress = if duration > 0.0 { self.deck.position() / duration } else { 0.0 };
+        let groove = turntable::stylus(progress);
+        // Where the arm is headed, and how high it sits once it's there.
+        let (travel, settled) = if let Some(held) = self.arm_held {
+            (held, 0.55)
+        } else if !self.deck.media.has_track() || (self.arm_parked && !playing) {
+            (turntable::REST, 0.3) // parked on its rest
+        } else {
+            (groove, if playing { 0.0 } else { 1.0 }) // cued up while paused
+        };
+        // A cue lever's order: lift, then glide while raised, then set down within half a point of the groove.
+        // A critically damped spring trails a steady glide by 2·speed/omega, so a short track's lag isn't a jump.
+        let glide = if playing && duration > 0.0 { (turntable::GROOVE_OUTER - turntable::GROOVE_INNER) / duration } else { 0.0 };
+        let away = self.arm_held.is_none() && (self.arm_travel.x - travel).abs() > 0.5 + 2.0 * glide / 7.0;
+        let lift = if away { 1.0 } else { settled };
+        if away && self.arm_lift.x < 0.85 {
+            self.arm_travel.v = 0.0; // the carriage waits for the arm to come up
+        } else {
+            self.arm_travel.step(travel, dt, if self.arm_held.is_none() { 7.0 } else { 30.0 }, 1.0);
+        }
+        self.dial_turn.step1(if playing { 1.0 } else { 0.0 }, dt, 14.0);
+        self.knob.step1(self.output_level.unwrap_or(0.5), dt, 22.0);
+        // Like a damped cue lever: the arm snaps up, then sinks slowly into the groove.
+        let omega = if lift > self.arm_lift.x { 16.0 } else { 5.5 };
+        self.arm_lift.step1(lift, dt, omega);
+    }
+
+    /// The record's look comes from flags: vinyl on its turntable, and the picture disc.
+    pub fn apply_style_flags(&mut self) {
+        self.vinyl = self.flags.is_on(FeatureFlag::VINYL);
+        self.picture_disc = self.vinyl && self.flags.is_on(FeatureFlag::PICTURE_DISC);
+        if !self.vinyl {
+            self.arm_held = None;
+            self.pressed_deck_button = None;
+        }
+    }
+
+    pub fn toggle_day_cycle(&mut self) {
+        self.day_cycle_preview = !self.day_cycle_preview;
+        self.last_light_update = -10.0;
+    }
+}
