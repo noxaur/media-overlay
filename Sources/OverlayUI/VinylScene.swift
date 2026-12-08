@@ -457,17 +457,23 @@ struct DeckLayer: View {
             // The roll from the shelf up to the rail: the broad highlight sits on the curve.
             let railFront = -T.bodyOuter + T.railDepth
             let c0 = T.bodyStart + T.endCap, c1 = T.bodyEnd - T.endCap
-            for i in 0...10 {
-                let t = CGFloat(i) / 10
-                let h = shelfH + (1 - shelfH) * t
+            // A rounded roll: from the rail's top (t = 0) it curves forward and down onto the shelf (t = 1).
+            let rollR: CGFloat = 2.6
+            for i in 0...16 {
+                let t = CGFloat(i) / 16
+                let th = Double(t) * .pi / 2
+                let h = 1 - (1 - shelfH) * CGFloat(1 - cos(th))
+                let yOff = rollR * CGFloat(sin(th))
                 var riser = Path()
-                riser.move(to: CGPoint(x: c0, y: railFront))
-                riser.addLine(to: CGPoint(x: c1, y: railFront))
-                let glow = sin(Double(t) * .pi) * (0.10 + 0.32 * I) * max(0.25, Double(toLight.dy) * -0.5 + 0.6)
-                ctx.stroke(riser.offsetBy(dx: lift.dx * h, dy: lift.dy * h),
-                           with: .color(t < 0.25 ? hex(0x6E4426) : hex(0x95653F)), lineWidth: 1.1)
-                ctx.stroke(riser.offsetBy(dx: lift.dx * h, dy: lift.dy * h),
-                           with: .color(.white.opacity(glow)), lineWidth: 1.1)
+                riser.move(to: CGPoint(x: c0, y: railFront + yOff))
+                riser.addLine(to: CGPoint(x: c1, y: railFront + yOff))
+                let p = riser.offsetBy(dx: lift.dx * h, dy: lift.dy * h)
+                // The surface turns from facing up to facing the record: brightest partway round the curve.
+                let n = SIMD2(sin(th), cos(th))                       // (toward the record, up)
+                let lit = max(0, n.x * Double(toLight.dy) * 0.6 + n.y * 0.8)
+                ctx.stroke(p, with: .color(hex(0x95653F)), lineWidth: 0.9)
+                ctx.stroke(p, with: .color(.white.opacity((0.05 + 0.30 * I) * lit * sin(Double(t) * .pi) + 0.02)), lineWidth: 0.9)
+                if t > 0.75 { ctx.stroke(p, with: .color(.black.opacity(0.18 * Double(t - 0.75) * 4)), lineWidth: 0.9) }
             }
             // The end caps' inner faces, where you can see them.
             for (x, nx) in [(c0, CGFloat(1)), (c1, CGFloat(-1))] where nx * lift.dx < -0.05 {
@@ -812,6 +818,8 @@ struct DeckLayer: View {
         }
         // Satin lacquer glint: slides along the top as the record tilts.
         if part == .shelf {
+            // The shelf sits a touch lower and in the rail's shade, so it reads a shade darker.
+            ctx.fill(Path(shelfRect), with: .color(.black.opacity(0.07)))
             // The foot of the rail shades the back of the shelf.
             ctx.fill(Path(shelfRect), with: .linearGradient(Gradient(colors: [.black.opacity(0.18), .clear]),
                                                             startPoint: CGPoint(x: 0, y: shelfRect.minY), endPoint: CGPoint(x: 0, y: shelfRect.minY + 4)))
