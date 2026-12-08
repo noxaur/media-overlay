@@ -1,8 +1,9 @@
-//! The overlay's picture on the GPU. Each scene layer is drawn once into a texture by overlay-raster and
-//! kept; GTK's renderer places it with a real 4×4 transform every frame, so the record's spin and tilt cost
-//! no drawing at all. A frame that changes nothing isn't handed to the compositor.
+//! The overlay as GTK shows it. `SceneWidget` shows one render node: normally a single texture, the frame
+//! overlay-gpu finished (see `gpu`).
 //!
-//! This is the Linux counterpart of the macOS layer compositor (one CALayer per `LayerSpec.id`).
+//! `GskCompositor` is the CPU fallback (no Vulkan, or `MO_RENDERER=cpu`): each scene layer is drawn once
+//! into a texture by overlay-raster and kept, and GTK's renderer places it with a real 4×4 transform every
+//! frame. A frame that changes nothing isn't handed to the compositor either way.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -63,6 +64,16 @@ impl SceneWidget {
     pub fn show_node(&self, node: gsk::RenderNode) {
         *self.imp().node.borrow_mut() = Some(node);
         self.queue_draw();
+    }
+
+    /// Shows a finished picture drawn at `scale` pixels per point, from the widget's top left.
+    pub fn show_texture(&self, texture: &gdk::Texture, scale: f64) {
+        let snap = gtk4::Snapshot::new();
+        let (w, h) = (texture.width() as f64 / scale, texture.height() as f64 / scale);
+        snap.append_texture(texture, &graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+        if let Some(node) = snap.to_node() {
+            self.show_node(node);
+        }
     }
 }
 

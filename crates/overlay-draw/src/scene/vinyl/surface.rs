@@ -15,13 +15,16 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use overlay_core::geom::Point;
 use overlay_core::turntable as t;
 use overlay_core::{SplitMix, Vec3};
 
 use super::grooves::bands;
-use crate::paint::SpanShader;
+use crate::paint::{Material, SpanShader, VinylMaterial, VINYL_CHANNELS};
+
+const _: () = assert!(CH == VINYL_CHANNELS);
 
 /// Table samples per point of radius.
 const PER_PT: f32 = 32.0;
@@ -45,6 +48,8 @@ pub struct Profile {
     /// The album it was cut for: names it in the caches that outlive it (an address can be reused).
     seed: u64,
     sums: Vec<[f32; CH]>,
+    /// The same sums, flat, for a GPU renderer (see `VinylMaterial`).
+    flat: Arc<Vec<f32>>,
 }
 
 impl Profile {
@@ -108,7 +113,8 @@ impl Profile {
             }
             sums.push(acc);
         }
-        Profile { seed, sums }
+        let flat = Arc::new(sums.iter().flatten().copied().collect());
+        Profile { seed, sums, flat }
     }
 
     /// The average of every channel over radii `lo..hi` (points), to the table's resolution.
@@ -174,6 +180,11 @@ pub struct Vinyl {
     gloss: f32,
     /// The light by direction from the centre (see `Spoke`), built once per lighting.
     spokes: Vec<Spoke>,
+    /// The same light, for a GPU renderer that works the spokes out per pixel.
+    half: [f32; 2],
+    half_dir: [f32; 2],
+    light_dir: [f32; 2],
+    intensity: f32,
 }
 
 /// Everything about the light that depends only on which way a pixel lies from the centre: the spoke runs
@@ -229,6 +240,10 @@ impl Vinyl {
             picture: l.picture,
             gloss_at: [hx * r * 2.2, hy * r * 2.2],
             gloss: spec,
+            half: [hx, hy],
+            half_dir: hdir,
+            light_dir: [lx / ll, ly / ll],
+            intensity: i,
             spokes: (0..SPOKES)
                 .map(|k| {
                     let th = (k as f32 + 0.5) / SPOKES as f32 * std::f32::consts::TAU - std::f32::consts::PI;
@@ -287,6 +302,25 @@ fn fexp(x: f32) -> f32 {
 impl SpanShader for Vinyl {
     fn key(&self) -> Option<u64> {
         Some(self.key)
+    }
+
+    fn material(&self) -> Option<Material> {
+        Some(Material::Vinyl(VinylMaterial {
+            table_id: self.profile.seed,
+            sums: self.profile.flat.clone(),
+            per_pt: PER_PT,
+            radius: t::R as f32,
+            platter_radius: t::PLATTER_RADIUS as f32,
+            light_color: self.light,
+            ambient: self.ambient,
+            intensity: self.intensity,
+            picture: self.picture,
+            half: self.half,
+            half_dir: self.half_dir,
+            light_dir: self.light_dir,
+            gloss_at: self.gloss_at,
+            gloss: self.gloss,
+        }))
     }
 
     fn shade(&self, start: Point, step: (f64, f64), out: &mut [[f32; 4]]) {

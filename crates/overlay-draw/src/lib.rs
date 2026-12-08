@@ -1,7 +1,8 @@
 //! The presentation layer, shared by every platform.
 //!
-//! Scenes draw through `Canvas` (one backend per platform: Core Graphics on macOS, Cairo on Linux)
-//! and hand their layers to a `Compositor` (CALayers with real perspective on macOS, one flat canvas elsewhere).
+//! Scenes draw through `Canvas` (`overlay-gpu` on Vulkan, or `overlay-raster` on the CPU) and hand their
+//! layers to a `Compositor` (GPU textures with real perspective on Linux, CALayers on macOS, one flat
+//! canvas for files and tests).
 //!
 //! - `paint`, `canvas`, `compose`: the drawing vocabulary.
 //! - `scene`: the floating record (CD or vinyl turntable), its scribble halo and the edge tab.
@@ -19,4 +20,4 @@ pub mod sketch;
 
 pub use canvas::{fit_text, Canvas, Font, FontFamily, Image, TextMetrics};
 pub use compose::{Compositor, FlatCompositor, LayerSpec, Response, Transform3D, View, ViewEvent};
-pub use paint::{even_stops, stop, Affine, BlendMode, Color, CustomPaint, SpanShader, FillRule, LineCap, LineJoin, Paint, Path, PathEl, Shadow, Stop, StrokeStyle};
+pub use paint::{even_stops, stop, Affine, BlendMode, Color, CustomPaint, Material, SpanShader, VinylMaterial, VINYL_CHANNELS, FillRule, LineCap, LineJoin, Paint, Path, PathEl, Shadow, Stop, StrokeStyle};

@@ -1,5 +1,5 @@
-//! The one drawing interface every scene is written against. Each platform implements it once:
-//! Core Graphics + Core Text on macOS, Cairo + Pango on Linux.
+//! The one drawing interface every scene is written against. It has two implementations, both platform
+//! free: `overlay-gpu` on Vulkan and `overlay-raster` on the CPU (the reference, and the fallback).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
