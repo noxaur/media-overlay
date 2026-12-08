@@ -27,10 +27,19 @@ public enum Turntable {
     public static let bodyCorner: CGFloat = 0.8
     public static var bodyMid: CGFloat { bodyInner + bodyThickness / 2 }
 
+    /// Cross-section: a raised rail along the back that rolls down to a lower shelf in front,
+    /// with full-height caps at both ends. Heights are fractions of `bodyHeight`.
+    public static let railDepth: CGFloat = 6.5
+    public static let endCap: CGFloat = 3.5
+    public static let shelfHeight: CGFloat = 0.8
+    public static let pocketFloorHeight: CGFloat = 0.7
+
     /// The slot in the body's front face that the carriage runs in.
     public static var slotOut: CGFloat { bodyInner }
     public static var slotStart: CGFloat { dialAlong + pocketHalfWidth + 4 }
-    public static var slotEnd: CGFloat { rest + armLean + 6 }
+    public static var slotEnd: CGFloat { bodyEnd - 6 }
+    /// Where the carriage parks, against its stop.
+    public static var carriageRest: CGFloat { rest + armLean }
 
     /// The carriage sits this far along from the stylus: the arm leans out of the slot toward the right.
     public static var armLean: CGFloat { -r * 0.42 }
@@ -47,11 +56,11 @@ public enum Turntable {
     public static var dialAlong: CGFloat { bodyStart + 13 }
     public static var dialOut: CGFloat { bodyInner + pocketDepth - pocketHalfWidth }
     /// The dial sits in a U-shaped pocket cut down into the top, open to the front.
-    public static var pocketHalfWidth: CGFloat { dialRadius + 3.5 }
-    public static let pocketDepth: CGFloat = 17
+    public static var pocketHalfWidth: CGFloat { dialRadius + 2.6 }
+    public static let pocketDepth: CGFloat = 13.5
 
-    /// Previous and next: two small buttons in a recess at the right end of the front face.
-    public static func buttonAlong(_ i: Int) -> CGFloat { bodyEnd - 15 + 8 * CGFloat(i) }
+    /// Previous and next: two small keys set into the shelf's front lip at the right end.
+    public static func buttonAlong(_ i: Int) -> CGFloat { bodyEnd - endCap - 13.5 + 8.5 * CGFloat(i) }
 
     /// Which of the two front buttons is under the pointer (0 previous, 1 next).
     public static func button(at rel: CGVector, angle: Double) -> Int? {
@@ -59,7 +68,7 @@ public enum Turntable {
         guard p.out >= bodyInner - 2.5, p.out <= bodyInner + 7 else { return nil }
         return (0..<2).first { abs(p.along - buttonAlong($0)) <= 4 }
     }
-    public static let dialRadius: CGFloat = 6
+    public static let dialRadius: CGFloat = 5.75
 
     /// The motor puck beside the body's right end; the belt runs from it round the platter.
     public static var knobAlong: CGFloat { r * 1.2 }
