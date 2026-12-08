@@ -7,15 +7,17 @@ use std::rc::{Rc, Weak};
 use gtk4::gdk;
 use gtk4::prelude::*;
 use overlay_core::geom::{pt, Point, Size};
-use overlay_core::platform::{with_input, InputRef, MenuEntry, MenuKind, PointerCursor, PointerEvent, ScrollEvent, SurfaceLevel};
+use overlay_core::platform::{with_input, InputRef, PointerCursor, PointerEvent, ScrollEvent, SurfaceLevel};
 use overlay_core::{KeyPress, OverlaySurface};
 
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer, LayerShell};
+use crate::menu;
 use crate::platform::LinuxPlatform;
 use crate::region::{self, Cell as Rect};
+use crate::scene::{GskCompositor, LayerCache, SceneWidget};
 
-/// Draws one frame into the window's Cairo context: `(cr, width, height, scale factor)`, in logical pixels.
-pub type DrawFn = Box<dyn Fn(&cairo::Context, f64, f64, f64)>;
+/// Draws one frame of the scene into the compositor it is given. False when it couldn't (the core is mid-frame).
+pub type SceneFn = Box<dyn Fn(&mut dyn overlay_draw::Compositor) -> bool>;
 
 /// Answers whether a point (core coordinates, y up) is on the record, its deck or its tab.
 pub type HitTest = Rc<dyn Fn(Point) -> bool>;
@@ -43,7 +45,9 @@ struct State {
     applied: RefCell<Option<Vec<Rect>>>,
     frames: Cell<u32>,
     window: gtk4::Window,
-    area: gtk4::DrawingArea,
+    area: SceneWidget,
+    scene: SceneFn,
+    cache: RefCell<LayerCache>,
 }
 
 pub struct LayerSurface {
@@ -62,12 +66,12 @@ fn log(s: impl FnOnce() -> String) {
 
 impl LayerSurface {
     /// None when this session can't do layer-shell (X11, GNOME): the caller falls back to the terminal.
-    pub fn new(platform: &Rc<LinuxPlatform>, size: Size, draw: DrawFn) -> Option<Rc<LayerSurface>> {
+    pub fn new(platform: &Rc<LinuxPlatform>, size: Size, scene: SceneFn) -> Option<Rc<LayerSurface>> {
         if !crate::runtime::started() || !layer_shell::is_supported() {
             return None;
         }
         let window = gtk4::Window::new();
-        let area = gtk4::DrawingArea::new();
+        let area = SceneWidget::new(size.width as i32, size.height as i32);
         window.init_layer_shell();
         window.set_namespace(Some(LinuxPlatform::LAYER_NAMESPACE));
         window.set_layer(Layer::Top);
@@ -80,9 +84,17 @@ impl LayerSurface {
         window.set_title(Some("Media Overlay"));
         window.add_css_class("media-overlay");
 
-        area.set_size_request(size.width as i32, size.height as i32);
         window.set_child(Some(&area));
-        area.set_draw_func(move |a, cr, w, h| draw(cr, f64::from(w), f64::from(h), f64::from(a.scale_factor())));
+        // The display's own pace: a frame per refresh (or every n-th, see `LinuxPlatform::vsync_tick`).
+        {
+            let platform = Rc::downgrade(platform);
+            window.add_tick_callback(move |_, clock| {
+                if let Some(p) = platform.upgrade() {
+                    p.vsync_tick(clock.current_timings().map(|t| t.refresh_interval()).unwrap_or(0));
+                }
+                glib::ControlFlow::Continue
+            });
+        }
 
         let st = Rc::new(State {
             platform: Rc::downgrade(platform),
@@ -100,6 +112,8 @@ impl LayerSurface {
             frames: Cell::new(0),
             window,
             area,
+            scene,
+            cache: RefCell::new(LayerCache::new()),
         });
         install_input(&st);
         let weak = Rc::downgrade(&st);
@@ -123,7 +137,7 @@ impl LayerSurface {
         if !self.st.visible.get() {
             return;
         }
-        self.st.area.queue_draw();
+        self.st.paint();
         let n = self.st.frames.get().wrapping_add(1);
         self.st.frames.set(n);
         if n % REGION_EVERY == 0 {
@@ -220,6 +234,19 @@ impl OverlaySurface for LayerSurface {
 // MARK: click-through
 
 impl State {
+    /// Builds the scene as layers; the window is told only when the picture changed.
+    fn paint(&self) {
+        let scale = self.window.surface().map(|s| s.scale()).unwrap_or(1.0);
+        let mut cache = self.cache.borrow_mut();
+        let mut comp = GskCompositor::new(&mut cache, scale);
+        if !(self.scene)(&mut comp) {
+            return;
+        }
+        if let Some(node) = comp.finish() {
+            self.area.show_node(node);
+        }
+    }
+
     /// Top-left of the window in core coordinates.
     fn top_left_core(&self) -> Point {
         let o = self.origin.get();
@@ -400,62 +427,15 @@ fn show_menu(st: &Rc<State>, x: f64, y: f64) {
     if let Some(old) = st.popover.borrow_mut().take() {
         old.unparent();
     }
-    let pop = gtk4::Popover::new();
-    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    list.add_css_class("menu");
-    for e in &entries {
-        match e.kind {
-            MenuKind::Separator => list.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal)),
-            MenuKind::Label => {
-                let l = gtk4::Label::new(Some(&e.title));
-                l.add_css_class("dim-label");
-                l.set_xalign(0.0);
-                l.set_margin_start(10);
-                l.set_margin_end(10);
-                l.set_margin_top(4);
-                l.set_margin_bottom(4);
-                list.append(&l);
-            }
-            MenuKind::Action(_) => list.append(&menu_button(&pop, e)),
-        }
-    }
-    pop.set_child(Some(&list));
-    pop.set_has_arrow(false);
-    pop.set_parent(&st.area);
-    pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    pop.set_position(gtk4::PositionType::Bottom);
     // The input region must cover the menu's anchor while it is open.
     st.menu_open.set(true);
     st.apply_region(false);
     let w = Rc::downgrade(st);
-    pop.connect_closed(move |_| {
+    let pop = menu::popup(&st.area, &entries, pt(x, y), move || {
         if let Some(st) = w.upgrade() {
             st.menu_open.set(false);
             st.apply_region(false);
         }
     });
-    *st.popover.borrow_mut() = Some(pop.clone());
-    pop.popup();
-}
-
-fn menu_button(pop: &gtk4::Popover, e: &MenuEntry) -> gtk4::Button {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-    let title = gtk4::Label::new(Some(&format!("{}{}", if e.checked { "\u{2713} " } else { "" }, e.title)));
-    title.set_xalign(0.0);
-    title.set_hexpand(true);
-    row.append(&title);
-    if let Some(s) = &e.shortcut {
-        let hint = gtk4::Label::new(Some(&if s == " " { "Space".to_string() } else { s.to_uppercase() }));
-        hint.add_css_class("dim-label");
-        row.append(&hint);
-    }
-    let button = gtk4::Button::new();
-    button.set_child(Some(&row));
-    button.add_css_class("flat");
-    let (pop, entry) = (pop.clone(), e.clone());
-    button.connect_clicked(move |_| {
-        pop.popdown();
-        entry.activate();
-    });
-    button
+    *st.popover.borrow_mut() = Some(pop);
 }

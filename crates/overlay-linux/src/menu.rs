@@ -1,0 +1,60 @@
+//! A popup menu from the core's rows (`MenuEntry`), shared by the record's context menu and the drawn panels.
+
+use gtk4::prelude::*;
+use gtk4::gdk;
+use overlay_core::geom::Point;
+use overlay_core::platform::{MenuEntry, MenuKind};
+
+/// Opens `entries` as a popover on `parent`, pointing at `at` (the parent's own coordinates). `closed` runs when
+/// it goes away. The popover is handed back so the caller can drop the previous one.
+pub fn popup(parent: &impl IsA<gtk4::Widget>, entries: &[MenuEntry], at: Point, closed: impl Fn() + 'static) -> gtk4::Popover {
+    let pop = gtk4::Popover::new();
+    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    list.add_css_class("menu");
+    for e in entries {
+        match e.kind {
+            MenuKind::Separator => list.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal)),
+            MenuKind::Label => {
+                let l = gtk4::Label::new(Some(&e.title));
+                l.add_css_class("dim-label");
+                l.set_xalign(0.0);
+                l.set_margin_start(10);
+                l.set_margin_end(10);
+                l.set_margin_top(4);
+                l.set_margin_bottom(4);
+                list.append(&l);
+            }
+            MenuKind::Action(_) => list.append(&button(&pop, e)),
+        }
+    }
+    pop.set_child(Some(&list));
+    pop.set_has_arrow(false);
+    pop.set_parent(parent);
+    pop.set_pointing_to(Some(&gdk::Rectangle::new(at.x as i32, at.y as i32, 1, 1)));
+    pop.set_position(gtk4::PositionType::Bottom);
+    pop.connect_closed(move |_| closed());
+    pop.popup();
+    pop
+}
+
+fn button(pop: &gtk4::Popover, e: &MenuEntry) -> gtk4::Button {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    let title = gtk4::Label::new(Some(&format!("{}{}", if e.checked { "\u{2713} " } else { "" }, e.title)));
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    row.append(&title);
+    if let Some(s) = &e.shortcut {
+        let hint = gtk4::Label::new(Some(&if s == " " { "Space".to_string() } else { s.to_uppercase() }));
+        hint.add_css_class("dim-label");
+        row.append(&hint);
+    }
+    let button = gtk4::Button::new();
+    button.set_child(Some(&row));
+    button.add_css_class("flat");
+    let (pop, entry) = (pop.clone(), e.clone());
+    button.connect_clicked(move |_| {
+        pop.popdown();
+        entry.activate();
+    });
+    button
+}

@@ -43,7 +43,7 @@ The record is vinyl on a small wall-mounted teak turntable (the **Vinyl turntabl
 
 ## Feature flags
 
-Open Settings from the record's menu (or press `,`) to switch parts of the app on and off. On Linux the flags sit in the tray menu instead.
+Open Settings from the record's menu (or press `,`) to switch parts of the app on and off. On Linux it opens as a centred layer-shell page (Esc or the corner button closes it), and the flags are in the tray menu too.
 
 Add a flag in `crates/overlay-core/src/flags.rs` and list it in `ALL`. Leave `platforms` empty for one that works everywhere, or name the platforms it runs on:
 
@@ -74,7 +74,7 @@ The app is a Cargo workspace split into layers, so a new platform only means a n
 | Shared application core | `overlay-core` | Playback and winding (`Deck`), frame state (`Model`), gestures and docking (`OverlayController`, `DockingPolicy`), audio analysis, sky lighting, turntable geometry. |
 | Platform abstraction | `overlay-core::platform` | Traits for media, audio, windows, the status area and capabilities. |
 | macOS adapter | `overlay-mac`, `mediaremote-bridge` | AppKit through [objc2](https://github.com/madsmtm/objc2): `NSPanel`, `NSStatusItem`, Liquid Glass, one `CALayer` per scene layer, so the tilt keeps its perspective and the record's spin is the GPU's job. The MediaRemote bridge, a Core Audio process tap, the output volume. |
-| Linux adapter | `overlay-linux` | MPRIS through `playerctl`, the PipeWire/PulseAudio monitor, a GTK 4 wlr-layer-shell surface, a StatusNotifierItem tray icon, Hyprland IPC, desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). |
+| Linux adapter | `overlay-linux` | MPRIS through `playerctl`, the PipeWire/PulseAudio monitor, the output volume (`wpctl`/`pactl`), a GTK 4 wlr-layer-shell surface whose layers are GPU textures placed by GSK (the spin and tilt cost no drawing; idle frames aren't handed to the compositor; frames follow the display's refresh, capped by `MO_MAX_FPS`, 120 by default), the dropdown card and settings page as layer-shell panels, a StatusNotifierItem tray icon, Hyprland IPC and layer rules (no animation, a blurred card), desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). `MO_FRAME_STATS=1` prints what each layer costs. |
 
 `crates/media-overlay` is the composition root: it picks the adapter for the platform it was built on and wires it to the core and the scenes.
 

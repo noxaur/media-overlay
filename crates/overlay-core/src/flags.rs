@@ -40,7 +40,7 @@ impl FeatureFlag {
     /// Two-finger scroll over the record winds the song.
     pub const SCROLL_TO_WIND: FeatureFlag = FeatureFlag::new("scrollToWind", "Scroll to wind", &[], true);
     /// The record opens into a card under the menu bar instead of hanging there bare.
-    pub const MENUBAR_CARD: FeatureFlag = FeatureFlag::new("menubarCard", "Menu bar card", &[PlatformKind::MacOS], true);
+    pub const MENUBAR_CARD: FeatureFlag = FeatureFlag::new("menubarCard", "Menu bar card", &[PlatformKind::MacOS, PlatformKind::Linux], true);
     /// Liquid Glass behind the menu bar card (macOS 26+); off draws the older frosted popover.
     pub const LIQUID_GLASS: FeatureFlag = FeatureFlag::new("liquidGlass", "Liquid Glass", &[PlatformKind::MacOS], true);
     /// A runtime Hyprland layer rule so the compositor doesn't animate the overlay as it moves.
@@ -223,7 +223,8 @@ mod tests {
         assert!(f.is_on(FeatureFlag::SCRIBBLE));
         assert!(!f.is_on(FeatureFlag::LIQUID_GLASS));
         assert!(f.is_on(FeatureFlag::HYPRLAND_RULES));
-        assert!(f.elsewhere().contains(&FeatureFlag::MENUBAR_CARD));
+        assert!(f.is_on(FeatureFlag::MENUBAR_CARD));
+        assert!(f.elsewhere().contains(&FeatureFlag::LIQUID_GLASS));
         // Agnostic first.
         let avail = f.available();
         let first_specific = avail.iter().position(|x| !x.is_platform_agnostic()).unwrap();

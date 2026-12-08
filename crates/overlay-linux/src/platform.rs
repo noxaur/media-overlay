@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use gtk4::gdk;
 use gtk4::prelude::*;
 use overlay_core::geom::{pt, Point, Size};
-use overlay_core::platform::{Display, PlatformCapabilities, PreferenceStore, StatusAreaItem, Token};
+use overlay_core::platform::{Display, PlatformCapabilities, PreferenceStore, StatusAreaItem, StatusPanel, Token};
+use overlay_core::OutputVolume;
 use overlay_core::{AudioSource, MediaController, Platform};
 use overlay_draw::Canvas;
 
@@ -18,6 +19,8 @@ use crate::hyprland::{HyprMonitor, HyprlandIpc, ScreenSpace};
 use crate::mainloop;
 use crate::monitor_audio::{MonitorAudio, CANDIDATES};
 use crate::mpris::MprisMedia;
+use crate::panels::{CardPanel, ClickAwayToken, SettingsWindow, SharedCard};
+use crate::view_host::ContentRef;
 use crate::preferences::FilePreferences;
 use crate::process::which;
 use crate::tray_item::{TrayHandle, TrayItem};
@@ -43,6 +46,7 @@ pub struct LinuxPlatform {
 
     space: RefCell<Option<(Instant, ScreenSpace)>>,
     cursor: Cell<Option<(Instant, Point)>>,
+    cursor_still: Cell<bool>,
     last_seen: Cell<Option<Point>>,
     dark: Cell<Option<(Instant, bool)>>,
     settings: RefCell<Option<gio::Settings>>,
@@ -53,6 +57,18 @@ pub struct LinuxPlatform {
     /// Radius around the window centre that stays clickable when nothing better is known.
     disc_hit_radius: Cell<f64>,
     timer: RefCell<Option<glib::SourceId>>,
+    /// The core's per-frame function, run by the compositor's frame clock while the window is on screen
+    /// and by a 60 Hz timer otherwise.
+    tick: RefCell<Option<Box<dyn FnMut(f64)>>>,
+    /// When the frame clock last ran a frame, and how many of its ticks make one frame.
+    vsync: Cell<Option<Instant>>,
+    vsync_count: Cell<u32>,
+
+    /// What the dropdown card and the settings page show, and the windows made from them.
+    card_content: RefCell<Option<ContentRef>>,
+    card: RefCell<Weak<CardPanel>>,
+    settings_content: RefCell<Option<ContentRef>>,
+    settings_window: RefCell<Option<Rc<SettingsWindow>>>,
 }
 
 impl LinuxPlatform {
@@ -73,6 +89,7 @@ impl LinuxPlatform {
             me: me.clone(),
             space: RefCell::new(None),
             cursor: Cell::new(None),
+            cursor_still: Cell::new(false),
             last_seen: Cell::new(None),
             dark: Cell::new(None),
             settings: RefCell::new(None),
@@ -81,6 +98,13 @@ impl LinuxPlatform {
             tray_content: RefCell::new(None),
             disc_hit_radius: Cell::new(100.0),
             timer: RefCell::new(None),
+            tick: RefCell::new(None),
+            vsync: Cell::new(None),
+            vsync_count: Cell::new(0),
+            card_content: RefCell::new(None),
+            card: RefCell::new(Weak::new()),
+            settings_content: RefCell::new(None),
+            settings_window: RefCell::new(None),
         })
     }
 
@@ -90,6 +114,33 @@ impl LinuxPlatform {
 
     pub fn set_after_frame(&self, f: AfterFrame) {
         *self.after_frame.borrow_mut() = Some(f);
+    }
+
+    /// The page the tray icon's dropdown card draws (what a click on the icon opens).
+    pub fn set_status_panel(&self, content: ContentRef) {
+        *self.card_content.borrow_mut() = Some(content);
+    }
+
+    pub fn set_settings(&self, content: ContentRef) {
+        *self.settings_content.borrow_mut() = Some(content);
+    }
+
+    pub fn redraw_settings(&self) {
+        if let Some(s) = self.settings_window.borrow().as_ref() {
+            s.redraw();
+        }
+    }
+
+    pub fn redraw_status_panel(&self) {
+        let card = self.card.borrow().upgrade();
+        if let Some(c) = card {
+            c.redraw();
+        }
+    }
+
+    /// Height of the bar along the top of the monitor holding `p` (global layout, y down).
+    pub(crate) fn main_bar_inset(&self, p: Point) -> f64 {
+        self.screen_space().monitor_containing(p).map(|m| m.insets().1).unwrap_or(0.0)
     }
 
     pub fn set_tray_content(&self, content: Rc<dyn TrayContent>) {
@@ -236,30 +287,106 @@ impl LinuxPlatform {
     // MARK: Hyprland niceties
 
     /// Layer rules so the overlay moves without Hyprland's open/close animation lagging behind it,
-    /// and isn't blurred or dimmed like a bar. Runtime only: nothing is written to the user's config.
+    /// isn't dimmed like a bar, and so the dropdown card is frosted like the macOS one. Runtime only: nothing
+    /// is written to the user's config.
     pub fn apply_hyprland_rules(&self) -> Vec<String> {
         let Some(h) = &self.hyprland else { return Vec::new() };
-        let ns = Self::LAYER_NAMESPACE;
-        // Lua-configured Hyprland (0.55+, Omarchy 4) takes rules through `eval`; older ones through `keyword`,
-        // with the 0.53 match: syntax first, then the classic one.
-        type Attempt<'a> = Box<dyn Fn() -> String + 'a>;
-        let attempts: [(&str, Attempt); 3] = [
-            ("eval", Box::new(move || h.eval(&format!("hl.layer_rule({{ match = {{ namespace = \"^({ns})$\" }}, no_anim = true, animation = \"none\" }})")))),
-            ("keyword", Box::new(move || h.keyword("layerrule", &format!("match:namespace ^({ns})$, no_anim on")))),
-            ("keyword", Box::new(move || h.keyword("layerrule", &format!("noanim, ^({ns})$")))),
-        ];
+        let all = format!("{}|{}|media-overlay-settings", Self::LAYER_NAMESPACE, crate::panels::CARD_NAMESPACE);
+        let card = crate::panels::CARD_NAMESPACE;
         let mut replies = Vec::new();
-        for (kind, run) in attempts {
-            let r = run().trim().to_string();
-            replies.push(format!("{kind} -> {r}"));
-            if r == "ok" {
-                break;
+        // Lua-configured Hyprland (0.55+, Omarchy 4) takes rules through `eval`; older ones through `keyword`,
+        // with the 0.53 match: syntax first, then the classic one. Each attempt is a list of commands that
+        // together make the rule; the first set that answers ok for all of them is used.
+        type Attempt<'a> = Vec<Box<dyn Fn() -> String + 'a>>;
+        let rules: [(&str, [Attempt; 3]); 2] = [
+            (
+                "no animation",
+                [
+                    vec![Box::new(|| h.eval(&format!("hl.layer_rule({{ match = {{ namespace = \"^({all})$\" }}, no_anim = true, animation = \"none\" }})")))],
+                    vec![Box::new(|| h.keyword("layerrule", &format!("match:namespace ^({all})$, no_anim on")))],
+                    vec![Box::new(|| h.keyword("layerrule", &format!("noanim, ^({all})$")))],
+                ],
+            ),
+            (
+                "frosted card",
+                [
+                    vec![Box::new(|| h.eval(&format!("hl.layer_rule({{ match = {{ namespace = \"^({card})$\" }}, blur = true, ignore_alpha = 0.2 }})")))],
+                    vec![
+                        Box::new(|| h.keyword("layerrule", &format!("match:namespace ^({card})$, blur on"))),
+                        Box::new(|| h.keyword("layerrule", &format!("match:namespace ^({card})$, ignore_alpha 0.2"))),
+                    ],
+                    vec![
+                        Box::new(|| h.keyword("layerrule", &format!("blur, ^({card})$"))),
+                        Box::new(|| h.keyword("layerrule", &format!("ignorealpha 0.2, ^({card})$"))),
+                    ],
+                ],
+            ),
+        ];
+        for (name, attempts) in rules {
+            for (i, attempt) in attempts.iter().enumerate() {
+                let answers: Vec<String> = attempt.iter().map(|run| run().trim().to_string()).collect();
+                let ok = answers.iter().all(|a| a == "ok");
+                replies.push(format!("{name} #{i} -> {}", answers.join(", ")));
+                if ok {
+                    break;
+                }
             }
         }
         replies
     }
 
     /// Runs after each frame: the app's hook, then the tray icon.
+    /// The most frames a second the overlay runs, whatever the display can do: `MO_MAX_FPS`, 120 by default.
+    fn max_fps() -> f64 {
+        std::env::var("MO_MAX_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 10.0).unwrap_or(120.0)
+    }
+
+    /// One frame of the core and of everything drawn from it.
+    fn run_frame(&self) {
+        let now = self.started.elapsed().as_secs_f64();
+        // Taken out while it runs: a frame that asks for another (a menu, a hide) can't re-enter it.
+        let t0 = Instant::now();
+        let mut tick = self.tick.borrow_mut().take();
+        if let Some(f) = tick.as_mut() {
+            f(now);
+        }
+        if let Some(f) = tick {
+            self.tick.borrow_mut().get_or_insert(f);
+        }
+        let t1 = Instant::now();
+        self.after_frame(now);
+        if std::env::var_os("MO_FRAME_STATS").is_some() {
+            thread_local!(static ACC: Cell<(f64, f64, u32, Option<Instant>)> = const { Cell::new((0.0, 0.0, 0, None)) });
+            ACC.with(|a| {
+                let (c, d, n, since) = a.get();
+                let since = since.unwrap_or(t0);
+                let (c, d, n) = (c + (t1 - t0).as_secs_f64(), d + t1.elapsed().as_secs_f64(), n + 1);
+                if since.elapsed().as_secs_f64() >= 2.0 {
+                    eprintln!("frame core {:.2} ms, draw {:.2} ms, {:.0}/s", c * 1000.0 / f64::from(n), d * 1000.0 / f64::from(n), f64::from(n) / since.elapsed().as_secs_f64());
+                    a.set((0.0, 0.0, 0, Some(Instant::now())));
+                } else {
+                    a.set((c, d, n, Some(since)));
+                }
+            });
+        }
+    }
+
+    /// Called from the overlay window's frame clock, once per display refresh while the window is shown.
+    /// Runs a frame on every n-th one, so a 240 Hz display gets 120 even frames, not an uneven 144.
+    pub(crate) fn vsync_tick(&self, refresh_interval_us: i64) {
+        let hz = if refresh_interval_us > 0 { 1_000_000.0 / refresh_interval_us as f64 } else { 60.0 };
+        let every = (hz / LinuxPlatform::max_fps()).ceil().max(1.0) as u32;
+        let n = self.vsync_count.get().wrapping_add(1);
+        self.vsync_count.set(n);
+        if n % every != 0 {
+            // Still counts as the clock being alive, so the timer stays out of the way.
+            self.vsync.set(Some(Instant::now()));
+            return;
+        }
+        self.vsync.set(Some(Instant::now()));
+        self.run_frame();
+    }
+
     fn after_frame(&self, now: f64) {
         let hook = self.after_frame.borrow().clone();
         if let Some(f) = hook {
@@ -269,6 +396,7 @@ impl LinuxPlatform {
         if let Some(t) = tray {
             t.frame(now);
         }
+        self.redraw_status_panel();
     }
 }
 
@@ -303,13 +431,17 @@ impl Platform for LinuxPlatform {
 
     fn mouse_location(&self) -> Point {
         let now = Instant::now();
+        // Asking Hyprland is a socket round trip. While the pointer rests it is asked a few times a second;
+        // once it moves, as often as frames come.
+        let wait = if self.cursor_still.get() { 40 } else { 4 };
         if let Some((t, p)) = self.cursor.get() {
-            if now.duration_since(t) < Duration::from_millis(4) {
+            if now.duration_since(t) < Duration::from_millis(wait) {
                 return p;
             }
         }
         if let Some(p) = self.hyprland.as_ref().and_then(|h| h.cursor_position()) {
             let core = self.screen_space().to_core(p);
+            self.cursor_still.set(self.cursor.get().is_some_and(|(_, last)| last == core));
             self.cursor.set(Some((now, core)));
             return core;
         }
@@ -341,21 +473,58 @@ impl Platform for LinuxPlatform {
         Some(Box::new(TrayHandle(item)))
     }
 
-    /// Wayland doesn't let one client watch clicks in another, so an open tray record closes with Esc or the icon.
-    fn monitor_clicks_elsewhere(&self, _handler: Box<dyn Fn()>) -> Option<Token> {
-        None
+    /// Wayland doesn't let one client watch clicks in another, so the open card puts a transparent surface under
+    /// itself that hears them instead (`panels::ClickCatcher`). Only while the card is up.
+    fn monitor_clicks_elsewhere(&self, handler: Box<dyn Fn()>) -> Option<Token> {
+        self.card.borrow().upgrade()?;
+        Some(Box::new(ClickAwayToken::set(handler)))
+    }
+
+    fn make_volume(&self) -> Option<Box<dyn OutputVolume>> {
+        Some(Box::new(crate::volume::SystemVolume::new()))
+    }
+
+    fn make_status_panel(&self) -> Option<Box<dyn StatusPanel>> {
+        if !crate::runtime::started() || !crate::layer_shell::is_supported() {
+            return None;
+        }
+        let content = self.card_content.borrow().clone()?;
+        let me = self.me.upgrade()?;
+        let card = CardPanel::new(&me, content);
+        *self.card.borrow_mut() = Rc::downgrade(&card);
+        Some(Box::new(SharedCard(card)))
+    }
+
+    fn has_settings(&self) -> bool {
+        self.settings_content.borrow().is_some() && crate::runtime::started() && crate::layer_shell::is_supported()
+    }
+
+    fn open_settings(&self) {
+        let existing = self.settings_window.borrow().clone();
+        let window = match existing {
+            Some(w) => w,
+            None => {
+                let (Some(content), Some(me)) = (self.settings_content.borrow().clone(), self.me.upgrade()) else { return };
+                let w = SettingsWindow::new(&me, content);
+                *self.settings_window.borrow_mut() = Some(w.clone());
+                w
+            }
+        };
+        window.show();
     }
 
     /// 60 Hz on the GLib main loop, which keeps running while the overlay is hidden in the tray.
-    fn start_frame_clock(&self, mut tick: Box<dyn FnMut(f64)>) {
+    fn start_frame_clock(&self, tick: Box<dyn FnMut(f64)>) {
         mainloop::init();
+        *self.tick.borrow_mut() = Some(tick);
         let me = self.me.clone();
-        let start = self.started;
         let id = glib::timeout_add_local(Duration::from_micros(16_667), move || {
-            let now = start.elapsed().as_secs_f64();
-            tick(now);
             if let Some(p) = me.upgrade() {
-                p.after_frame(now);
+                // The frame clock has it while the window is shown.
+                let vsynced = p.vsync.get().is_some_and(|t| t.elapsed() < Duration::from_millis(60));
+                if !vsynced {
+                    p.run_frame();
+                }
             }
             glib::ControlFlow::Continue
         });

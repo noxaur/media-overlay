@@ -93,7 +93,7 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
             // The layers' tilt follows the drift smoothly; inside, the lighting and parallax only need to be
             // this exact. Rounding them means consecutive frames draw the same machine, so the renderer
             // reuses nearly everything instead of redrawing it for a change no one could see.
-            let q = |v: f64| (v * 1024.0).round() / 1024.0;
+            let q = |v: f64| (v * 256.0).round() / 256.0;
             let nq = overlay_core::v3(q(n.x), q(n.y), q(n.z));
             let t = pose(m, center, view, 1.0, scale);
             vinyl::draw_vinyl_layers(comp, m, nq, center, Rect::from_center(center, view), &t, disc_opacity);

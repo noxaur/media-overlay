@@ -22,6 +22,8 @@ pub mod layer_shell;
 #[cfg(target_os = "linux")]
 pub mod live;
 #[cfg(target_os = "linux")]
+pub mod menu;
+#[cfg(target_os = "linux")]
 pub mod mainloop;
 #[cfg(target_os = "linux")]
 pub mod platform;
@@ -30,13 +32,25 @@ pub mod render;
 #[cfg(target_os = "linux")]
 pub mod runtime;
 #[cfg(target_os = "linux")]
+pub mod scene;
+#[cfg(target_os = "linux")]
 pub mod surface;
 #[cfg(target_os = "linux")]
+pub mod panels;
+#[cfg(target_os = "linux")]
 pub mod tray;
+#[cfg(target_os = "linux")]
+pub mod view_host;
+#[cfg(target_os = "linux")]
+pub mod volume;
 #[cfg(target_os = "linux")]
 mod tray_item;
 
 #[cfg(target_os = "linux")]
 pub use platform::{LinuxPlatform, TrayContent};
+#[cfg(target_os = "linux")]
+pub use view_host::{ContentRef, ViewContent, ViewOf};
+#[cfg(target_os = "linux")]
+pub use volume::SystemVolume;
 #[cfg(target_os = "linux")]
 pub use surface::LayerSurface;
