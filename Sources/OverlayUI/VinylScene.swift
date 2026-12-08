@@ -26,6 +26,7 @@ struct VinylAssembly: View {
                 .opacity(m.deckPresence.x)
         }
         .frame(width: Self.size, height: Self.size)
+        .compositingGroup()
     }
 }
 
@@ -45,6 +46,7 @@ struct VinylRecord: View {
         let labelD = Turntable.labelRadius * 2
         let tint = mix(SIMD3(1, 1, 1), light.color, 0.11) * min(1.0, max(0.8, light.ambient + 0.45 + light.intensity * 0.4))
 
+        let albumSeed = (m.info.artist + "|" + m.info.title).utf8.reduce(UInt64(5381)) { ($0 << 5) &+ $0 &+ UInt64($1) }
         let H = simd_normalize(L + SIMD3(0, 0, 1))
         let spec = pow(max(0, simd_dot(N, H)), 6) * light.intensity
         let off = CGSize(width: (H.x - N.x) * r * 2.2, height: -(H.y - N.y) * r * 2.2)
@@ -70,13 +72,13 @@ struct VinylRecord: View {
 
             // Black vinyl and its grooves; the grooves don't change as it turns, so they stay still.
             Circle().fill(RadialGradient(colors: [Color(white: 0.085), Color(white: 0.05)], center: .center, startRadius: 0, endRadius: r))
-            Grooves(strong: false)
+            Grooves(strong: false, seed: albumSeed)
 
             // The streak of light across the grooves, facing the light and (fainter) opposite it.
             Circle()
                 .fill(AngularGradient(stops: sheenStops(center: lightAngle + tiltPhase, color: light.color, strength: 0.75 + 0.6 * light.intensity),
                                       center: .center))
-                .mask(Grooves(strong: true))
+                .mask(Grooves(strong: true, seed: albumSeed))
                 .blendMode(.screen)
             Circle()
                 .fill(AngularGradient(stops: sheenStops(center: lightAngle + tiltPhase, color: light.color, strength: 0.18 * light.intensity),
@@ -102,12 +104,8 @@ struct VinylRecord: View {
 
             // The label, spinning with the record, and a few specks of dust that ride along.
             ZStack {
-                CoverArt(info: m.info)
-                    .frame(width: labelD, height: labelD)
-                    .clipShape(Circle())
-                    .saturation(1.1)
+                PrintedLabel(info: m.info, diameter: labelD)
                     .colorMultiply(rgb(tint))
-                Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 0.6).frame(width: labelD * 0.80, height: labelD * 0.80)
                 Dust()
             }
             .frame(width: D, height: D)
@@ -140,6 +138,7 @@ struct VinylRecord: View {
             Circle()
                 .strokeBorder(AngularGradient(stops: rimStops(center: lightAngle, strength: light.intensity), center: .center), lineWidth: 1.6)
         }
+        .compositingGroup()
     }
 
     /// Polished aluminium: bright arcs facing the light and opposite it, darker between.
@@ -177,34 +176,114 @@ struct VinylRecord: View {
 }
 
 /// Concentric grooves with the gaps between songs. `strong` draws them as a mask for the sheen.
+/// Concentric grooves, laid out like a real side: a handful of songs, each its own width and loudness
+/// (loud passages are cut wider and catch more light), with smooth gaps between them. The layout comes
+/// from the album, so every record looks a little different. `strong` draws them as a mask for the sheen.
 struct Grooves: View {
     let strong: Bool
+    var seed: UInt64 = 7
+
+    struct Band { let start: Double; let end: Double; let loud: Double; let swell: Double }
+
+    /// Songs from the outer edge inward, as fractions of the radius.
+    static func bands(seed: UInt64) -> [Band] {
+        var rng = SplitMix(seed: seed &* 2654435761 &+ 17)
+        let inner = Double(Turntable.runOut / Turntable.r) + 0.01, outer = 0.972
+        let count = 4 + Int(rng.next() * 3)
+        let weights = (0..<count).map { _ in 0.6 + rng.next() }
+        let total = weights.reduce(0, +)
+        var out: [Band] = []
+        var edge = outer
+        for w in weights {
+            let width = (outer - inner) * w / total
+            out.append(Band(start: edge - width + 0.008, end: edge, loud: 0.55 + 0.6 * rng.next(), swell: rng.next() * 6.28))
+            edge -= width
+        }
+        return out
+    }
 
     var body: some View {
         Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
             let r = Double(size.width) / 2
-            var rng = SplitMix(seed: 7)
-            let inner = Double(Turntable.labelRadius) / Double(Metrics.discDiameter / 2) * r
-            let gaps = [0.615, 0.705, 0.835].map { $0 * r }
-            var rad = Double(Turntable.runOut) / Double(Metrics.discDiameter / 2) * r
-            while rad < r * 0.975 {
-                let inGap = gaps.contains { abs($0 - rad) < 0.7 }
-                let v = rng.next()
-                let ring = Path(ellipseIn: CGRect(x: c.x - rad, y: c.y - rad, width: rad * 2, height: rad * 2))
-                if strong {
-                    // Bright where the groove walls catch light, dark in the smooth gaps between songs.
-                    ctx.stroke(ring, with: .color(.white.opacity(inGap ? 0.12 : 0.3 + 0.7 * v)), lineWidth: 0.55)
-                } else {
-                    ctx.stroke(ring, with: .color(inGap ? .black.opacity(0.45) : .white.opacity(0.02 + 0.045 * v)), lineWidth: inGap ? 1.1 : 0.45)
+            var rng = SplitMix(seed: seed)
+            for band in Grooves.bands(seed: seed) {
+                var rad = band.start * r
+                while rad < band.end * r {
+                    // Loudness drifts within a song: quiet intro, louder chorus.
+                    let u = (rad / r - band.start) / (band.end - band.start)
+                    let loud = band.loud * (0.75 + 0.25 * sin(u * 9 + band.swell)) * (0.6 + 0.4 * min(1, u * 6))
+                    let v = rng.next()
+                    let ring = Path(ellipseIn: CGRect(x: c.x - rad, y: c.y - rad, width: rad * 2, height: rad * 2))
+                    if strong {
+                        ctx.stroke(ring, with: .color(.white.opacity(min(1, (0.25 + 0.6 * v) * (0.5 + loud)))), lineWidth: 0.5)
+                    } else {
+                        ctx.stroke(ring, with: .color(.white.opacity((0.018 + 0.04 * v) * (0.6 + loud))), lineWidth: 0.42)
+                    }
+                    rad += 0.95 + 0.5 * loud + 0.15 * rng.next()
                 }
-                rad += inGap ? 1.4 : 1.05 + 0.35 * rng.next()
+                // The gap before the next song: smooth, so it reads darker and glassier.
+                let g = band.start * r - 0.9
+                let gap = Path(ellipseIn: CGRect(x: c.x - g, y: c.y - g, width: g * 2, height: g * 2))
+                ctx.stroke(gap, with: .color(strong ? .white.opacity(0.08) : .black.opacity(0.5)), lineWidth: 1.2)
             }
-            // The smooth lead-in at the rim and run-out by the label.
+            // The smooth lead-in at the rim.
             let lead = Path(ellipseIn: CGRect(x: c.x - r * 0.985, y: c.y - r * 0.985, width: r * 1.97, height: r * 1.97))
             ctx.stroke(lead, with: .color(.white.opacity(strong ? 0.35 : 0.05)), lineWidth: 2)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// The paper label, printed like a real one: the cover in the middle, a black ring round it with the
+/// song, artist, speed and side set along the edge.
+struct PrintedLabel: View {
+    let info: TrackInfo
+    let diameter: CGFloat
+
+    var body: some View {
+        let d = diameter
+        let artD = d * 0.70
+        ZStack {
+            Circle().fill(Color(white: 0.075))
+            CoverArt(info: info)
+                .frame(width: artD, height: artD)
+                .clipShape(Circle())
+                .saturation(1.08)
+            Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 0.35)
+                .frame(width: artD + 1.6, height: artD + 1.6)
+            Canvas { ctx, size in
+                let c = CGPoint(x: size.width / 2, y: size.height / 2)
+                let R = size.width / 2 * 0.86
+                let title = info.title.isEmpty ? "Media Overlay" : info.title
+                let line = [title, info.artist, "33⅓ RPM", "Side A"].filter { !$0.isEmpty }
+                    .map { $0.uppercased() }.joined(separator: "  ·  ") + "  ·  "
+                var fs: CGFloat = 3.3
+                var glyphs: [(GraphicsContext.ResolvedText, CGFloat)] = []
+                let circ = 2 * .pi * R
+                for _ in 0..<6 {
+                    glyphs = line.map { ch in
+                        let t = ctx.resolve(Text(String(ch)).font(.system(size: fs, weight: .semibold)).foregroundColor(.white.opacity(0.88)))
+                        return (t, t.measure(in: CGSize(width: 40, height: 40)).width)
+                    }
+                    if glyphs.reduce(0, { $0 + $1.1 }) < circ * 0.92 { break }
+                    fs *= 0.88
+                }
+                let used = glyphs.reduce(0, { $0 + $1.1 })
+                let gap = max(0, (circ - used) / CGFloat(glyphs.count))
+                var a = -Double.pi / 2
+                for (t, w) in glyphs {
+                    let mid = a + Double((w / 2) / R)
+                    var g = ctx
+                    g.translateBy(x: c.x + R * cos(mid), y: c.y + R * sin(mid))
+                    g.rotate(by: .radians(mid + .pi / 2))
+                    g.draw(t, at: .zero, anchor: .center)
+                    a += Double((w + gap) / R)
+                }
+            }
+        }
+        .frame(width: d, height: d)
+        .clipShape(Circle())
     }
 }
 
@@ -270,6 +349,23 @@ struct DeckLayer: View {
                 l.fill(Path(roundedRect: base, cornerRadius: 3), with: .color(Color(red: 0.03, green: 0.02, blue: 0.02).opacity(0.36 + 0.25 * I)))
             }
 
+            // The glossy record mirrors the teak hanging over it, fading as it leaves the body's edge.
+            ctx.drawLayer { l in
+                l.clip(to: Path(ellipseIn: CGRect(x: -T.r + 1.5, y: -T.r + 1.5, width: (T.r - 1.5) * 2, height: (T.r - 1.5) * 2)))
+                l.addFilter(.blur(radius: 2.2))
+                l.blendMode = .screen
+                let y0 = -T.bodyInner, depth: CGFloat = 16
+                l.fill(Path(CGRect(x: T.bodyStart + 2, y: y0, width: T.bodyEnd - T.bodyStart - 4, height: depth)),
+                       with: .linearGradient(Gradient(colors: [hex(0xB8743E).opacity(0.30 * (0.5 + 0.5 * I)), hex(0xB8743E).opacity(0)]),
+                                             startPoint: CGPoint(x: 0, y: y0), endPoint: CGPoint(x: 0, y: y0 + depth)))
+            }
+            // Where the body overhangs the record, the gap under it is dark.
+            ctx.drawLayer { l in
+                l.clip(to: Path(ellipseIn: CGRect(x: -T.r, y: -T.r, width: T.r * 2, height: T.r * 2)))
+                l.addFilter(.blur(radius: 1.6))
+                l.fill(Path(CGRect(x: T.bodyStart, y: -T.bodyInner - 1, width: T.bodyEnd - T.bodyStart, height: 3)), with: .color(.black.opacity(0.75)))
+            }
+
             // The walls you can see: those facing away from where the top has shifted.
             let corners = [CGPoint(x: base.minX, y: base.minY), CGPoint(x: base.maxX, y: base.minY),
                            CGPoint(x: base.maxX, y: base.maxY), CGPoint(x: base.minX, y: base.maxY)]
@@ -302,8 +398,13 @@ struct DeckLayer: View {
                     slot.addLines([up(CGPoint(x: a0, y: p0.y), 0.32), up(CGPoint(x: a1, y: p0.y), 0.32),
                                    up(CGPoint(x: a1, y: p0.y), 0.70), up(CGPoint(x: a0, y: p0.y), 0.70)])
                     slot.closeSubpath()
-                    ctx.fill(slot, with: .color(hex(0x140A04)))
-                    ctx.stroke(slot, with: .color(.white.opacity(0.10)), lineWidth: 0.4)
+                    // Cut into the wood: dark inside, the upper lip throws shade in, the lower lip catches light.
+                    ctx.fill(slot, with: .linearGradient(Gradient(colors: [Color.black, hex(0x2A1408)]),
+                                                         startPoint: up(CGPoint(x: 0, y: p0.y), 0.70), endPoint: up(CGPoint(x: 0, y: p0.y), 0.32)))
+                    var lower = Path()
+                    lower.move(to: up(CGPoint(x: a0, y: p0.y), 0.30))
+                    lower.addLine(to: up(CGPoint(x: a1, y: p0.y), 0.30))
+                    ctx.stroke(lower, with: .color(hex(0xE7A86C).opacity(0.35 + 0.3 * I)), lineWidth: 0.5)
                 }
             }
 
@@ -355,9 +456,9 @@ struct DeckLayer: View {
         chrome(&ctx, loop, width: 2.6, toLight: toLight)
         // Black rubber grommets where the wire goes into the platter.
         for p in [a, b] {
-            let g = Path(roundedRect: CGRect(x: p.x - 2.2, y: p.y - 2.2, width: 4.4, height: 4.4), cornerRadius: 1)
-            ctx.fill(g, with: .color(Color(white: 0.08)))
-            ctx.stroke(g, with: .color(.white.opacity(0.18)), lineWidth: 0.4)
+            let g = Path(ellipseIn: CGRect(x: p.x - 2.1, y: p.y - 2.1, width: 4.2, height: 4.2))
+            ctx.fill(g, with: .radialGradient(Gradient(colors: [Color(white: 0.22), Color(white: 0.05)]),
+                                              center: CGPoint(x: p.x + toLight.dx, y: p.y + toLight.dy), startRadius: 0, endRadius: 2.6))
         }
     }
 
@@ -385,6 +486,15 @@ struct DeckLayer: View {
         }
         chrome(&ctx, rod, width: 4.2, toLight: toLight, cap: .butt)
         chrome(&ctx, strut, width: 3.6, toLight: toLight, cap: .butt)
+        // A machined clamp where the strut meets the rod.
+        let jc = up(CGPoint(x: K.x, y: rodY), hRod)
+        let clamp = Path(roundedRect: CGRect(x: jc.x - 3.6, y: jc.y - 3.2, width: 7.2, height: 6.4), cornerRadius: 1)
+        ctx.drawLayer { l in
+            l.addFilter(.blur(radius: 1))
+            l.fill(clamp.offsetBy(dx: -toLight.dx * 1.5, dy: -toLight.dy * 1.5 + 1), with: .color(.black.opacity(0.5)))
+        }
+        drawMetal(&ctx, clamp, la: la)
+        ctx.fill(Path(ellipseIn: CGRect(x: jc.x - 0.9, y: jc.y - 0.9, width: 1.8, height: 1.8)), with: .color(Color(white: 0.2)))
         let capC = up(CGPoint(x: T.r * 1.5 + 2.5, y: rodY), hRod)
         let capP = Path(ellipseIn: CGRect(x: capC.x - 3.2, y: capC.y - 3.2, width: 6.4, height: 6.4))
         ctx.fill(capP, with: .radialGradient(Gradient(colors: [Color(white: 0.35), Color(white: 0.06)]),
@@ -447,8 +557,13 @@ struct DeckLayer: View {
             l.clip(to: bodyPath)
             l.fill(bodyPath, with: .linearGradient(Gradient(colors: [hex(0xBC7A42), hex(0xAD6B3C), hex(0xA05E31)]),
                                                    startPoint: CGPoint(x: 0, y: -T.bodyOuter), endPoint: CGPoint(x: 0, y: -T.bodyInner)))
+            var fig = l
+            fig.addFilter(.blur(radius: 2))
+            for g in WoodGrain.figure {
+                fig.stroke(g.path, with: .color(g.light ? hex(0xE0A468).opacity(g.alpha * 1.4) : hex(0x5A2C10).opacity(g.alpha * 1.6)), lineWidth: g.width)
+            }
             for g in WoodGrain.lines {
-                l.stroke(g.path, with: .color(g.light ? hex(0xD69A5E).opacity(g.alpha) : hex(0x4E2810).opacity(g.alpha)), lineWidth: g.width * 0.8)
+                l.stroke(g.path, with: .color(g.light ? hex(0xD69A5E).opacity(g.alpha * 0.8) : hex(0x4E2810).opacity(g.alpha * 0.75)), lineWidth: g.width * 0.6)
             }
             l.fill(WoodGrain.pores, with: .color(hex(0x3E1E0A).opacity(0.22)))
             var ledge = l
@@ -459,6 +574,11 @@ struct DeckLayer: View {
                      with: .color(wallLit > 0 ? .white.opacity(0.08 + 0.3 * wallLit * I) : .black.opacity(0.18 - 0.3 * wallLit)),
                      lineWidth: 2)
             l.stroke(stepEdge, with: .color(.white.opacity(0.08 + 0.16 * I)), lineWidth: 0.5)
+
+            // The top is very slightly crowned: brighter along the half that faces the light.
+            let crown = toLight.dy < 0 ? body.minY : body.maxY
+            l.fill(bodyPath, with: .linearGradient(Gradient(colors: [.white.opacity(0.09 * I * abs(toLight.dy) + 0.02), .clear]),
+                                                   startPoint: CGPoint(x: 0, y: crown), endPoint: CGPoint(x: 0, y: body.midY)))
 
             // A crisp chamfer round the top face.
             let c: CGFloat = 1.8
@@ -525,13 +645,11 @@ struct DeckLayer: View {
         let len = hypot(dir.dx, dir.dy)
         let u = CGVector(dx: dir.dx / len, dy: dir.dy / len)
         let angle = atan2(u.dy, u.dx)
-        let shellBase = CGPoint(x: stylus.x - u.dx * 7, y: stylus.y - u.dy * 7)
+        let shellBase = CGPoint(x: stylus.x - u.dx * 9, y: stylus.y - u.dy * 9)
 
         var arm = Path()
         arm.move(to: carriage)
         arm.addLine(to: shellBase)
-        let shell = Path(roundedRect: CGRect(x: -5, y: -4, width: 13, height: 8), cornerRadius: 0.8)
-            .applying(CGAffineTransform(translationX: stylus.x, y: stylus.y).rotated(by: angle).translatedBy(x: -6, y: 0))
 
         // Shadow on the record, cast from the arm's real height: it meets the arm at the stylus.
         let reach = 1.5 + 6 * lift
@@ -541,8 +659,6 @@ struct DeckLayer: View {
             sh.move(to: CGPoint(x: s + T.armLean - toLight.dx * 9, y: -T.slotOut - toLight.dy * 9))
             sh.addLine(to: CGPoint(x: s - toLight.dx * reach, y: -toLight.dy * reach))
             l.stroke(sh, with: .color(.black.opacity(0.5 - 0.15 * lift)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-            l.fill(shell.offsetBy(dx: -(stylus.x - s) - toLight.dx * reach, dy: -stylus.y - toLight.dy * reach),
-                   with: .color(.black.opacity(0.5 - 0.15 * lift)))
         }
 
         // The carriage, a dark block riding in the slot.
@@ -554,22 +670,48 @@ struct DeckLayer: View {
         tube(&ctx, arm, width: 3.2, toLight: toLight, dark: Color(white: 0.04), mid: Color(white: 0.17),
              hi: .white.opacity(0.35 + 0.3 * m.light.intensity), cap: .butt)
 
-        // Headshell: a brushed plate with a little finger lift.
-        var finger = Path()
-        let fb = CGPoint(x: stylus.x - u.dx * 3, y: stylus.y - u.dy * 3)
-        finger.move(to: fb)
-        finger.addLine(to: CGPoint(x: fb.x + side.dx * 7, y: fb.y + side.dy * 7))
-        ctx.stroke(finger, with: .color(Color(white: 0.7)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
-        // Cartridge peeking out from under the headshell's nose.
-        let cart = Path(roundedRect: CGRect(x: -3, y: -3, width: 6.5, height: 6), cornerRadius: 0.6)
-            .applying(CGAffineTransform(translationX: stylus.x, y: stylus.y).rotated(by: angle).translatedBy(x: 1.5, y: 0))
-        ctx.fill(cart, with: .color(Color(white: 0.08)))
-        drawMetal(&ctx, shell, la: la)
-        // Two tiny screws holding the cartridge.
-        for dy in [-2.0, 2.0] {
-            let sp = CGPoint(x: stylus.x + u.dx * 0.5 + side.dx * dy, y: stylus.y + u.dy * 0.5 + side.dy * dy)
-            ctx.fill(Path(ellipseIn: CGRect(x: sp.x - 0.8, y: sp.y - 0.8, width: 1.6, height: 1.6)), with: .color(Color(white: 0.25)))
+        // Where the stylus sits in the groove: a pin-prick of contact shadow.
+        if lift < 0.15 {
+            let k = 1 - lift / 0.15
+            ctx.drawLayer { l in
+                l.addFilter(.blur(radius: 0.8))
+                l.fill(Path(ellipseIn: CGRect(x: s - 2, y: -1.6, width: 4, height: 3.2)), with: .color(.black.opacity(0.7 * k)))
+            }
         }
+
+        // Headshell: tapered, dark like the arm, with a brushed plate, two screws, and a wire finger lift.
+        let xf = CGAffineTransform(translationX: stylus.x, y: stylus.y).rotated(by: angle)
+        func poly(_ pts: [(CGFloat, CGFloat)]) -> Path {
+            var p = Path()
+            p.addLines(pts.map { CGPoint(x: $0.0, y: $0.1) })
+            p.closeSubpath()
+            return p.applying(xf)
+        }
+        let cart = poly([(-3, -3.1), (4.2, -3.1), (4.2, 3.1), (-3, 3.1)])
+        let shell = poly([(-10, -2.2), (2.6, -3.5), (4.6, -3.1), (4.6, 3.1), (2.6, 3.5), (-10, 2.2)])
+        let plate = poly([(-6.5, -1.5), (2.2, -2.5), (3.4, -2.2), (3.4, 2.2), (2.2, 2.5), (-6.5, 1.5)])
+        let liftSide: CGFloat = side.dx * toLight.dx + side.dy * toLight.dy >= 0 ? 1 : -1
+        var finger = Path()
+        finger.move(to: CGPoint(x: -1, y: 3.2 * liftSide))
+        finger.addQuadCurve(to: CGPoint(x: -4, y: 9.5 * liftSide), control: CGPoint(x: 1.5, y: 7 * liftSide))
+        let fingerP = finger.applying(xf)
+        ctx.drawLayer { l in
+            l.addFilter(.blur(radius: 0.6 + 1.6 * lift))
+            l.translateBy(x: -toLight.dx * reach - (stylus.x - s), y: -toLight.dy * reach - stylus.y)
+            l.fill(shell, with: .color(.black.opacity(0.5 - 0.15 * lift)))
+            l.stroke(fingerP, with: .color(.black.opacity(0.4)), lineWidth: 1)
+        }
+        ctx.fill(cart, with: .color(Color(white: 0.06)))
+        ctx.fill(shell, with: .linearGradient(Gradient(colors: [Color(white: 0.24), Color(white: 0.07)]),
+                                              startPoint: CGPoint(x: stylus.x + toLight.dx * 4, y: stylus.y + toLight.dy * 4),
+                                              endPoint: CGPoint(x: stylus.x - toLight.dx * 4, y: stylus.y - toLight.dy * 4)))
+        ctx.stroke(shell, with: .color(.white.opacity(0.22)), lineWidth: 0.35)
+        drawMetal(&ctx, plate, la: la)
+        for dy in [-1.4, 1.4] {
+            let sp = CGPoint(x: 0.6, y: dy).applying(xf)
+            ctx.fill(Path(ellipseIn: CGRect(x: sp.x - 0.65, y: sp.y - 0.65, width: 1.3, height: 1.3)), with: .color(Color(white: 0.22)))
+        }
+        chrome(&ctx, fingerP, width: 1.1, toLight: toLight)
     }
 
     /// A round rod: dark edges, its body, and a line of light along the side facing the light.
@@ -617,6 +759,25 @@ enum WoodGrain {
             p.addRoundedRect(in: CGRect(x: x, y: y, width: len, height: 0.5), cornerSize: CGSize(width: 0.25, height: 0.25))
         }
         return p
+    }()
+
+    /// Broad, soft streaks of darker and lighter wood under the fine grain: the figure of the board.
+    static let figure: [Line] = {
+        let T = Turntable.self
+        var rng = SplitMix(seed: 4242)
+        var out: [Line] = []
+        let x0 = Double(T.bodyStart) - 4, x1 = Double(T.bodyEnd) + 4
+        let top = -Double(T.bodyOuter), bottom = -Double(T.bodyInner)
+        for i in 0..<9 {
+            let y0 = top + (bottom - top) * rng.next()
+            let amp = 1.5 + 3 * rng.next(), f = 0.015 + 0.02 * rng.next(), ph = rng.next() * 6.28
+            var path = Path()
+            var x = x0
+            path.move(to: CGPoint(x: x, y: y0 + amp * sin(x * f + ph)))
+            while x < x1 { x += 6; path.addLine(to: CGPoint(x: x, y: y0 + amp * sin(x * f + ph))) }
+            out.append(Line(path: path, width: 2.5 + 5 * rng.next(), alpha: 0.05 + 0.08 * rng.next(), light: i % 3 == 0))
+        }
+        return out
     }()
 
     static let lines: [Line] = {

@@ -67,7 +67,7 @@ public enum VinylSnapshot {
         }
         .frame(width: S, height: S)
         let renderer = ImageRenderer(content: view)
-        renderer.scale = 3
+        renderer.scale = Double(ProcessInfo.processInfo.environment["MO_SCALE"] ?? "") ?? 3
         guard let cg = renderer.cgImage else { fatalError("render failed") }
         try! NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     }
