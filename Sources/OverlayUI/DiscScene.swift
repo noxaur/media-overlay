@@ -195,6 +195,8 @@ struct DiscBody: View {
 
 struct CoverArt: View {
     let info: TrackInfo
+    /// The film grain on the default cover; too coarse at label size.
+    var grain = true
     var body: some View {
         if let img = info.artwork?.image {
             Image(nsImage: img).resizable().scaledToFill()
@@ -213,7 +215,7 @@ struct CoverArt: View {
                     hex(0xEEB94E), hex(0xFDD419), hex(0xFCC41B), hex(0x9F7EA0),
                     hex(0xCFA575), hex(0xEEB94E), hex(0x8F72A0), hex(0x4834F3),
                 ], smoothsColors: true)
-                GrainOverlay()
+                if grain { GrainOverlay() }
             }
         }
     }

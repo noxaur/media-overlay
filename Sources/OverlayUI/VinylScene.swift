@@ -246,7 +246,7 @@ struct PrintedLabel: View {
         let artD = d * 0.70
         ZStack {
             Circle().fill(hex(0x171717))
-            CoverArt(info: info)
+            CoverArt(info: info, grain: false)
                 .frame(width: artD, height: artD)
                 .clipShape(Circle())
                 .saturation(1.08)
@@ -399,6 +399,20 @@ struct DeckLayer: View {
                                                        startPoint: p0, endPoint: up(p0, 1)))
                     w.fill(wall, with: .color(lit > 0 ? .white.opacity(0.14 * lit * I) : .black.opacity(-0.2 * lit)))
                 }
+                if abs(nu.dx) > 0.9 {
+                    // The cut ends show end grain: growth rings arcing across, from a heart below the board.
+                    ctx.drawLayer { w in
+                        w.clip(to: wall)
+                        let heart = CGPoint(x: (p0.x + p1.x) / 2 + lift.dx * 0.5, y: -T.bodyInner + 14 + lift.dy * 0.5)
+                        var rng = SplitMix(seed: nu.dx > 0 ? 3 : 5)
+                        var rr: CGFloat = 8
+                        while rr < 40 {
+                            w.stroke(Path(ellipseIn: CGRect(x: heart.x - rr * 0.35, y: heart.y - rr, width: rr * 0.7, height: rr * 2)),
+                                     with: .color(hex(0x3E1E0A).opacity(0.18 + 0.14 * rng.next())), lineWidth: 0.35)
+                            rr += 1.6 + 1.6 * CGFloat(rng.next())
+                        }
+                    }
+                }
                 ctx.stroke(wall, with: .color(hex(0x3A1E0C).opacity(0.5)), style: StrokeStyle(lineWidth: 0.5, lineJoin: .round))
                 if nu.dy > 0.9 { drawFrontFace(&ctx, up: up, toLight: toLight, I: I) }
             }
@@ -409,10 +423,29 @@ struct DeckLayer: View {
             floor.translateBy(x: lift.dx * floorH, y: lift.dy * floorH)
             drawTop(&floor, toLight: toLight, la: la, I: I, part: .ledge)
             let rim = DeckLayer.pocketRim()
+            let dialC = CGPoint(x: T.dialAlong, y: -T.dialOut)
+            // Contact shade where the floor meets the cut wall.
+            ctx.drawLayer { l in
+                l.translateBy(x: lift.dx * floorH, y: lift.dy * floorH)
+                l.clip(to: DeckLayer.pocket())
+                l.addFilter(.blur(radius: 1.3))
+                l.stroke(rim, with: .color(.black.opacity(0.55)), lineWidth: 2.6)
+            }
+            // The cut wall, lit where it faces the light, shaded where it turns away.
+            let la0 = atan2(toLight.dy, toLight.dx)
+            let wallShade = Gradient(stops: [
+                .init(color: hex(0xC08A5A), location: 0),
+                .init(color: hex(0x7A4724), location: 0.25),
+                .init(color: hex(0x4A2914), location: 0.5),
+                .init(color: hex(0x7A4724), location: 0.75),
+                .init(color: hex(0xC08A5A), location: 1),
+            ])
             for i in 0...8 {
                 let h = floorH + (1 - floorH) * CGFloat(i) / 8
+                let c = CGPoint(x: dialC.x + lift.dx * h, y: dialC.y + lift.dy * h)
+                // A wall's inward face looks back across the pocket, so it's lit when it stands opposite the light.
                 ctx.stroke(rim.offsetBy(dx: lift.dx * h, dy: lift.dy * h),
-                           with: .color(Color(red: 0.42, green: 0.25, blue: 0.13).opacity(1)), lineWidth: 1.2)
+                           with: .conicGradient(wallShade, center: c, angle: .radians(la0 + .pi)), lineWidth: 1.2)
             }
             var face = ctx
             face.translateBy(x: lift.dx, y: lift.dy)
