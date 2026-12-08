@@ -49,9 +49,15 @@ public struct DiscScene: View {
                     .scaleEffect(scale)
             }
 
-            DiscBody(m: m, N: N)
-                .frame(width: D, height: D)
-                .scaleEffect(pump)
+            Group {
+                if m.vinyl {
+                    VinylAssembly(m: m, N: N, pump: pump)
+                } else {
+                    DiscBody(m: m, N: N)
+                        .frame(width: D, height: D)
+                        .scaleEffect(pump)
+                }
+            }
                 .rotation3DEffect(.radians(hypot(rx, ry)), axis: (x: rx, y: ry, z: 0), perspective: 0.45)
                 .offset(m.bob)
                 .opacity((1 - smoothstep(0.55, 0.95, m.stash.x)) * discFade)
@@ -192,6 +198,8 @@ struct DiscBody: View {
 
 struct CoverArt: View {
     let info: TrackInfo
+    /// The film grain on the default cover; too coarse at label size.
+    var grain = true
     var body: some View {
         if let img = info.artwork?.image {
             Image(nsImage: img).resizable().scaledToFill()
@@ -210,7 +218,7 @@ struct CoverArt: View {
                     hex(0xEEB94E), hex(0xFDD419), hex(0xFCC41B), hex(0x9F7EA0),
                     hex(0xCFA575), hex(0xEEB94E), hex(0x8F72A0), hex(0x4834F3),
                 ], smoothsColors: true)
-                GrainOverlay()
+                if grain { GrainOverlay() }
             }
         }
     }

@@ -29,6 +29,14 @@ It shows Spotify, Apple Music, YouTube or anything else in Now Playing. Allow Sy
 - Drag the hub to move it. Throw it at a screen edge to tuck it away.
 - Drop it on the menu bar to keep it there. Click the little record to drop it down, and drag it out to set it free again.
 
+On macOS the record is vinyl on a small wall-mounted teak turntable (the **Vinyl turntable** flag; `v` switches back to the CD):
+
+- The arm follows the song across the grooves. Drag it to cue, set it down on the record to play, or park it past the edge to stop.
+- The knob is the volume: turn it or scroll over it. A click starts and stops.
+- The two keys on the right skip back and forward.
+- Drag the body to swing the turntable to another side. Drop the record against a screen edge and the turntable mounts on that edge, like a wall.
+- `p` (the **Picture disc** flag) prints the cover across the whole record.
+
 <p align="center">
   <img src="docs/tab.png" width="380" alt="The tucked-away tab on the screen edge with play controls">
 </p>

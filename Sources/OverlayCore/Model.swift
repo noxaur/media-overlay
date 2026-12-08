@@ -15,7 +15,7 @@ public enum Dock: Equatable {
 /// Sizes shared by the presentation layer and the hit testing in the core.
 public enum Metrics {
     public static let windowWidth: CGFloat = 660
-    public static let windowHeight: CGFloat = 300
+    public static let windowHeight: CGFloat = 360
     public static let discDiameter: CGFloat = 168
     /// Diameter of the record when it lives in the menu bar.
     public static let menubarDisc: Double = 16
@@ -105,6 +105,31 @@ public final class Model {
     // Stash tab controls (TabLayout.Item raw values).
     public var pressedButton: Int?
 
+    // The vinyl turntable (see Turntable).
+    public var vinyl = true
+    /// The cover printed across the whole record, not just the label.
+    public var pictureDisc = false
+    /// Where the deck body sits around the record (radians, counter-clockwise, screen y up). π/2 = on top.
+    public var deckAngle = Spring(x: .pi / 2)
+    public var deckAngleGoal: Double = .pi / 2
+    /// 1 while the deck is shown with the record; it folds away in the menu bar and the edge tab.
+    public var deckPresence = Spring(x: 1)
+    /// Stylus position along its radius (see `Turntable.stylus`), and how far the arm is lifted (0 = in the groove).
+    public var armTravel = Spring(x: Double(Turntable.rest))
+    public var armLift = Spring(x: 0.3)
+    /// Set while a hand holds the arm: where the stylus is being held.
+    public var armHeld: Double?
+    /// Put back on its rest by hand; stays there until the music plays again.
+    public var armParked = false
+    /// The front button being held down (0 previous, 1 next).
+    public var pressedDeckButton: Int?
+    /// The system output volume (0…1), or nil when there's no volume to turn.
+    public var outputLevel: Double?
+    /// The volume knob's position, 0…1, following `outputLevel`.
+    public var knob = Spring(x: 0.5)
+    /// The start dial on the deck: 0 off, 1 on.
+    public var dialTurn = Spring(x: 0)
+
     public static let demo = ProcessInfo.processInfo.environment["MO_DEMO"] != nil
 
     /// Defaults to no player and silence, which is what the icon renderer wants.
@@ -160,8 +185,10 @@ public final class Model {
             let k = max(near, far * (1 - near))
             let nx = max(-1.4, min(1.4, Double(c.dx) / r))
             let ny = max(-1.4, min(1.4, Double(c.dy) / r))
-            targetY += (10 + 12 * near) * nx * k
-            targetX += (10 + 12 * near) * ny * k
+            // The turntable tilts far less under the cursor than the CD, so its controls stay put to click.
+            let gain = vinyl ? 0.35 : 1.0
+            targetY += (10 + 12 * near) * nx * k * gain
+            targetX += (10 + 12 * near) * ny * k * gain
             hoverAmount.step(to: near, dt: dt, omega: 8)
         } else {
             hoverAmount.step(to: 0, dt: dt, omega: 6)
@@ -179,9 +206,43 @@ public final class Model {
                      height: 3.5 * sin(t * 0.83) + 1.2 * sin(t * 1.9) - 2 * lvl)
 
         stash.step(to: dock.isTucked ? 1 : 0, dt: dt, omega: 11)
+        stepDeck(dt: dt)
         menubar.step(to: menubarGoal, dt: dt, omega: 10, damping: 0.8)
         scribble.step(to: flags.isOn(.scribble) ? 1 : 0, dt: dt, omega: 9)
         onTick?()
+    }
+
+    private func stepDeck(dt: Double) {
+        deckPresence.step(to: vinyl && dock == .free ? 1 : 0, dt: dt, omega: 12)
+        deckAngle.step(to: deckAngleGoal, dt: dt, omega: 9, damping: 1)
+
+        let media = deck.media
+        if deck.isPlaying { armParked = false }
+        let progress = deck.duration > 0 ? deck.position / deck.duration : 0
+        let groove = Double(Turntable.stylus(progress: progress))
+        // Where the arm is headed, and how high it sits once it's there.
+        let travel: Double, settled: Double
+        if let held = armHeld {
+            travel = held; settled = 0.55
+        } else if !media.hasTrack || (armParked && !deck.isPlaying) {
+            travel = Double(Turntable.rest); settled = 0.3     // parked on its rest
+        } else {
+            travel = groove; settled = deck.isPlaying ? 0 : 1   // cued up while paused
+        }
+        // A cue lever's order: lift, then glide while raised, then set down within half a point of the groove.
+        // A critically damped spring trails a steady glide by 2·speed/omega, so a short track's lag isn't a jump.
+        let glide = deck.isPlaying && deck.duration > 0 ? Double(Turntable.grooveOuter - Turntable.grooveInner) / deck.duration : 0
+        let away = armHeld == nil && abs(armTravel.x - travel) > 0.5 + 2 * glide / 7
+        let lift = away ? 1 : settled
+        if away && armLift.x < 0.85 {
+            armTravel.v = 0                                   // the carriage waits for the arm to come up
+        } else {
+            armTravel.step(to: travel, dt: dt, omega: armHeld == nil ? 7 : 30, damping: 1)
+        }
+        dialTurn.step(to: deck.isPlaying ? 1 : 0, dt: dt, omega: 14, damping: 1)
+        knob.step(to: outputLevel ?? 0.5, dt: dt, omega: 22, damping: 1)
+        // Like a damped cue lever: the arm snaps up, then sinks slowly into the groove.
+        armLift.step(to: lift, dt: dt, omega: lift > armLift.x ? 16 : 5.5, damping: 1)
     }
 
     public func toggleDayCycle() {

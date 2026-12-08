@@ -42,6 +42,7 @@ public final class MacPlatform: Platform {
 
     public func makeMedia() -> MediaController { MediaRemoteMedia() }
     public func makeAudio() -> AudioSource { ProcessTapAudio() }
+    public func makeVolume() -> OutputVolume? { SystemVolume() }
 
     public func makeStatusItem() -> StatusAreaItem? {
         guard let icon = makeStatusIcon?() else { return nil }

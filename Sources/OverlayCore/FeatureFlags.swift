@@ -38,7 +38,12 @@ extension FeatureFlag {
     /// A runtime Hyprland layer rule so the compositor doesn't animate the overlay as it moves.
     public static let hyprlandRules = FeatureFlag("hyprlandRules", title: "Still overlay on Hyprland", platforms: [.linux], default: true)
 
-    public static let all: [FeatureFlag] = [.scribble, .scrollToWind, .menubarCard, .liquidGlass, .hyprlandRules]
+    /// The record as vinyl on a wall-mounted teak turntable, instead of a CD. Drawn by the macOS presentation only.
+    public static let vinyl = FeatureFlag("vinyl", title: "Vinyl turntable", platforms: [.macOS], default: true)
+    /// The cover printed across the whole vinyl, not just its label.
+    public static let pictureDisc = FeatureFlag("pictureDisc", title: "Picture disc", platforms: [.macOS], default: false)
+
+    public static let all: [FeatureFlag] = [.scribble, .scrollToWind, .vinyl, .pictureDisc, .menubarCard, .liquidGlass, .hyprlandRules]
 }
 
 /// Reads and writes flags through the platform's preferences. A flag that doesn't run on this
