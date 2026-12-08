@@ -57,6 +57,9 @@ public enum VinylSnapshot {
         model.dialTurn = Spring(x: 1)
         model.pictureDisc = ProcessInfo.processInfo.environment["MO_PICTURE"] != nil
         model.outputLevel = 0.6
+        if let art = ProcessInfo.processInfo.environment["MO_ART"], let data = FileManager.default.contents(atPath: art) {
+            model.info = TrackInfo(title: "Test cover", artist: "Snapshot", artwork: Artwork(data: data))
+        }
         model.knob = Spring(x: 0.6)
         model.tiltX = Spring(x: Double(args.dropFirst(3).first ?? "") ?? 4)
         model.tiltY = Spring(x: Double(args.dropFirst(4).first ?? "") ?? -3)

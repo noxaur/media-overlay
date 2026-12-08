@@ -114,7 +114,7 @@ struct VinylRecord: View {
 
             // The label, spinning with the record, and a few specks of dust that ride along.
             ZStack {
-                PrintedLabel(info: m.info, diameter: labelD)
+                PrintedLabel(info: m.info, diameter: labelD, pictureDiameter: m.pictureDisc ? D : nil)
                     .colorMultiply(rgb(tint))
                 Dust()
             }
@@ -254,6 +254,9 @@ struct Grooves: View {
 struct PrintedLabel: View {
     let info: TrackInfo
     let diameter: CGFloat
+    /// On a picture disc the middle is a window onto the one cover printed across the whole record
+    /// (this is that print's diameter), not a second, smaller copy of it.
+    var pictureDiameter: CGFloat? = nil
 
     var body: some View {
         let d = diameter
@@ -261,9 +264,10 @@ struct PrintedLabel: View {
         ZStack {
             Circle().fill(hex(0x171717))
             CoverArt(info: info, grain: false)
+                .frame(width: pictureDiameter ?? artD, height: pictureDiameter ?? artD)
                 .frame(width: artD, height: artD)
                 .clipShape(Circle())
-                .saturation(1.08)
+                .saturation(pictureDiameter == nil ? 1.08 : 1.05)
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width / 2, y: size.height / 2)
                 let R = size.width / 2 * 0.86
