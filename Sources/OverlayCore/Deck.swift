@@ -61,7 +61,7 @@ public final class Deck {
         }
     }
 
-    /// Hold the track at a time, as when the arm is moved by hand (PROTOTYPE vinyl skin).
+    /// Hold the track at a time, as when the arm is moved by hand.
     public func scrub(to t: Double) {
         if !scrubbing { grab() }
         scrubTime = duration > 0 ? min(max(0, t), duration) : max(0, t)

@@ -50,16 +50,40 @@ public struct PlatformCapabilities: Equatable, CustomStringConvertible {
 }
 
 public protocol PreferenceStore: AnyObject {
-    func bool(_ key: String) -> Bool
-    func set(_ value: Bool, for key: String)
+    /// The stored value, or nil when nothing was ever set.
+    func value(_ key: String) -> Bool?
+    /// Stores `value`; nil forgets the key.
+    func set(_ value: Bool?, for key: String)
+}
+
+extension PreferenceStore {
+    public func bool(_ key: String) -> Bool { value(key) ?? false }
 }
 
 /// Preferences kept in memory only.
 public final class MemoryPreferences: PreferenceStore {
     private var values: [String: Bool] = [:]
     public init() {}
-    public func bool(_ key: String) -> Bool { values[key] ?? false }
-    public func set(_ value: Bool, for key: String) { values[key] = value }
+    public func value(_ key: String) -> Bool? { values[key] }
+    public func set(_ value: Bool?, for key: String) { values[key] = value }
+}
+
+/// The operating system this build runs on. Only feature flags ask; everything else reads `PlatformCapabilities`.
+public enum PlatformKind: String, CaseIterable, Hashable {
+    case macOS, linux
+
+    public var name: String {
+        switch self {
+        case .macOS: "macOS"
+        case .linux: "Linux"
+        }
+    }
+
+    #if os(macOS)
+    public static let current = PlatformKind.macOS
+    #else
+    public static let current = PlatformKind.linux
+    #endif
 }
 
 /// Everything the shared core needs from the operating system. One implementation per platform.
@@ -81,6 +105,9 @@ public protocol Platform: AnyObject {
     func makeStatusItem() -> StatusAreaItem?
     /// The dropdown the record opens into from the status area, or nil to let it hang there bare.
     func makeStatusPanel() -> StatusPanel?
+    /// Whether `openSettings()` shows a settings window. Without one, flags are toggled from the menu.
+    var hasSettings: Bool { get }
+    func openSettings()
     /// Calls `handler` for clicks in other apps until the returned token is released.
     func monitorClicksElsewhere(_ handler: @escaping () -> Void) -> AnyObject?
     /// Calls `tick` with a timestamp in seconds once per display frame, forever.
@@ -93,6 +120,8 @@ extension Platform {
     public var statusAreaName: String { "menu bar" }
     public func makeStatusPanel() -> StatusPanel? { nil }
     public func makeVolume() -> OutputVolume? { nil }
+    public var hasSettings: Bool { false }
+    public func openSettings() {}
 
     /// The display holding `p`, or the nearest one.
     public func display(at p: CGPoint) -> Display? {

@@ -5,7 +5,7 @@ import PlatformInterface
 import SwiftUI
 import simd
 
-// PROTOTYPE (feat/vinyl-cd-player): the record as vinyl, on a compact teak linear-tracking deck
+// The record as vinyl, on a compact teak linear-tracking deck
 // attached to one of its sides. Geometry lives in `Turntable` so hit testing matches the drawing.
 
 /// Record and deck together, in one frame centred on the record, so they tilt as one object.

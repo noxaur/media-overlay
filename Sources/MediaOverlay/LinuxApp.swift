@@ -30,6 +30,7 @@ enum LinuxApp {
 
     static func runOverlay(_ platform: LinuxPlatform) -> Never {
         let model = Model(media: platform.makeMedia(), audio: platform.makeAudio())
+        model.flags = FeatureFlags(store: platform.preferences)
         let scene = CairoScene(model: model)
         guard let surface = LayerSurface(platform: platform,
                                          size: CGSize(width: Metrics.windowWidth, height: Metrics.windowHeight),
@@ -45,11 +46,19 @@ enum LinuxApp {
             return (info.title, (info.artist.isEmpty ? "" : info.artist) + player)
         }
         model.onTick = { [unowned surface] in surface.redraw() }
-        for line in platform.applyHyprlandRules() where ProcessInfo.processInfo.environment["MO_DEBUG"] != nil {
-            FileHandle.standardError.write("layerrule \(line)\n".data(using: .utf8)!)
+        // Turning the flag off only stops the rule being added: one already added stays until Hyprland reloads.
+        var rulesApplied = false
+        func applyRules() {
+            guard !rulesApplied, model.flags.isOn(.hyprlandRules) else { return }
+            rulesApplied = true
+            for line in platform.applyHyprlandRules() where ProcessInfo.processInfo.environment["MO_DEBUG"] != nil {
+                FileHandle.standardError.write("layerrule \(line)\n".data(using: .utf8)!)
+            }
         }
+        applyRules()
+        let watch = model.flags.observe { applyRules() }
         let controller = OverlayController(model: model, platform: platform, surface: surface)
-        withExtendedLifetime(controller) { GtkRuntime.run() }
+        withExtendedLifetime((controller, watch)) { GtkRuntime.run() }
     }
 
     // MARK: capabilities

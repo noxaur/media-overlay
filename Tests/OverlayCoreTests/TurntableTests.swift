@@ -6,7 +6,7 @@ import CoreGraphics
 import PlatformInterface
 import Testing
 
-/// PROTOTYPE vinyl skin: hit testing has to land where the deck is drawn, on every side.
+/// The vinyl turntable: hit testing has to land where the deck is drawn, on every side.
 @Suite struct TurntableTests {
     @Test func localAndScreenRoundTrip() {
         for angle in [0, Double.pi / 2, .pi, -.pi / 2, 0.7] {

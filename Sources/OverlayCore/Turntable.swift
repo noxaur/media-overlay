@@ -3,7 +3,7 @@ import Foundation
 import CoreGraphics
 #endif
 
-/// PROTOTYPE (feat/vinyl-cd-player): the vinyl skin, laid out like a wall-mounted linear-tracking deck.
+/// The vinyl turntable, laid out like a wall-mounted linear-tracking deck.
 /// The body hangs on the wall behind the record, over its back edge; the arm comes out of a slot in the
 /// body's front face and leans down to the grooves; a belt runs from a motor puck beside the body round
 /// the platter; a wire handle sticks out of the platter. Shared geometry for drawing and hit testing.

@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let platform = MacPlatform()
         let model = Model(media: platform.makeMedia(), audio: platform.makeAudio())
+        model.flags = FeatureFlags(store: platform.preferences)
         model.onTick = { [unowned model] in model.objectWillChange.send() }
 
         platform.statusItemWidth = Metrics.menubarItemWidth
@@ -47,9 +48,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         platform.makeStatusPanelContent = { [weak self] in
             NSHostingView(rootView: MenubarPanel(m: model, menu: { self?.controller?.contextMenu() ?? [] }))
         }
+        platform.prefersGlass = { model.flags.isOn(.liquidGlass) }
+        let flags = FlagsObserver(model.flags)
+        platform.makeSettingsContent = {
+            let host = NSHostingController(rootView: SettingsView(flags: flags))
+            host.sizingOptions = .preferredContentSize
+            return host
+        }
         let surface = MacSurface(size: CGSize(width: Metrics.windowWidth, height: Metrics.windowHeight),
                                  content: NSHostingView(rootView: DiscScene(m: model)))
         controller = OverlayController(model: model, platform: platform, surface: surface)
+        // For screenshots: MO_OPEN_SETTINGS=1, or =light / =dark to force the look.
+        if let look = ProcessInfo.processInfo.environment["MO_OPEN_SETTINGS"] {
+            if look == "light" { NSApp.appearance = NSAppearance(named: .aqua) }
+            if look == "dark" { NSApp.appearance = NSAppearance(named: .darkAqua) }
+            platform.openSettings()
+        }
     }
 }
 #endif

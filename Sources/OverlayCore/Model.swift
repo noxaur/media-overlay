@@ -63,6 +63,9 @@ public final class Model {
     public let analyzer = Analyzer()
     public let place = Place.fromTimeZone()
 
+    /// Which parts of the app are switched on. The app replaces this with flags kept in the platform's preferences.
+    public var flags = FeatureFlags(store: MemoryPreferences())
+
     /// Called after every tick, so the presentation layer can redraw.
     public var onTick: (() -> Void)?
 
@@ -93,6 +96,8 @@ public final class Model {
     public var menubar = Spring(x: 0)
     public var menubarGoal: Double = 0
     public var menubarIconOpacity: Double = 0
+    /// 1 while the scribble halo flag is on; eases so switching it fades the halo instead of popping it.
+    public var scribble = Spring(x: 1)
     /// How big the record draws: from full size down to the menu bar icon.
     public var discScale: Double { 1 - menubar.x * (1 - Metrics.menubarDisc / Double(Metrics.discDiameter)) }
     public var dark = false
@@ -100,7 +105,7 @@ public final class Model {
     // Stash tab controls (TabLayout.Item raw values).
     public var pressedButton: Int?
 
-    // PROTOTYPE vinyl skin (see Turntable).
+    // The vinyl turntable (see Turntable).
     public var vinyl = true
     /// The cover printed across the whole record, not just the label.
     public var pictureDisc = false
@@ -203,6 +208,7 @@ public final class Model {
         stash.step(to: dock.isTucked ? 1 : 0, dt: dt, omega: 11)
         stepDeck(dt: dt)
         menubar.step(to: menubarGoal, dt: dt, omega: 10, damping: 0.8)
+        scribble.step(to: flags.isOn(.scribble) ? 1 : 0, dt: dt, omega: 9)
         onTick?()
     }
 

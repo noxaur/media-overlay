@@ -41,7 +41,7 @@ public enum IconRenderer {
 #endif
 
 #if canImport(SwiftUI)
-/// PROTOTYPE: `MediaOverlay --render-vinyl out.png [angleDegrees] [progress] [lift] [tiltX] [tiltY]` snapshots the vinyl deck.
+/// For design work: `MediaOverlay --render-vinyl out.png [angleDegrees] [progress] [lift] [tiltX] [tiltY]` snapshots the vinyl deck.
 public enum VinylSnapshot {
     @MainActor
     public static func render(to path: String, args: [String]) {
@@ -81,7 +81,7 @@ public enum VinylSnapshot {
 #endif
 
 #if canImport(SwiftUI)
-/// PROTOTYPE: `MediaOverlay --render-vinyl-motion out.png` runs the real model through a cue sequence
+/// For design work: `MediaOverlay --render-vinyl-motion out.png` runs the real model through a cue sequence
 /// (nothing → playing → paused → playing), prints how the arm's springs move, and writes a filmstrip.
 public enum VinylMotionStrip {
     final class FakeMedia: MediaController {

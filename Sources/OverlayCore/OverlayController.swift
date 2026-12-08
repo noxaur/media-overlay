@@ -22,7 +22,7 @@ public final class OverlayController: OverlayInputHandler {
 
     private enum Grab {
         case none, window(offset: CGVector), platter(lastAngle: Double), tab(start: CGPoint, startCenter: CGPoint, item: TabLayout.Item?)
-        // PROTOTYPE vinyl skin.
+        // The vinyl turntable.
         case arm, deckBody(offset: Double), dial, deckButton(Int), volume(lastAngle: Double)
     }
     private var grab: Grab = .none
@@ -46,8 +46,9 @@ public final class OverlayController: OverlayInputHandler {
     /// The system volume, turned by the deck's knob.
     private lazy var volume: OutputVolume? = platform.makeVolume()
     private var lastVolumeRead: Double = -1
-    private static let cdKey = "prefersCD"
-    private static let pictureDiscKey = "pictureDisc"
+    private var flagWatch: AnyObject?
+    /// The flags the dropdown was built from.
+    private var panelFlags: [Bool] = []
 
     private var r: CGFloat { Metrics.discDiameter / 2 }
 
@@ -57,8 +58,7 @@ public final class OverlayController: OverlayInputHandler {
         self.surface = surface
         policy = DockingPolicy(capabilities: platform.capabilities)
         surface.input = self
-        model.vinyl = !platform.preferences.bool(Self.cdKey) && ProcessInfo.processInfo.environment["MO_CD"] == nil
-        model.pictureDisc = platform.preferences.bool(Self.pictureDiscKey)
+        syncRecordStyle()
 
         // Start near the right edge, a little above centre.
         let vf = platform.mainDisplay?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -77,6 +77,8 @@ public final class OverlayController: OverlayInputHandler {
             surface.show()
             if ProcessInfo.processInfo.environment["MO_START_STASHED"] != nil { toggleStash() }
         }
+
+        flagWatch = model.flags.observe { [weak self] in self?.flagsChanged() }
 
         // Runs while the surface is hidden too, so the menu bar icon keeps spinning.
         platform.startFrameClock { [weak self] t in self?.frame(at: t) }
@@ -394,6 +396,7 @@ public final class OverlayController: OverlayInputHandler {
             setVolume((model.outputLevel ?? model.knob.x) + d * 0.006)
             return
         }
+        guard model.flags.isOn(.scrollToWind) else { return }
         // Two-finger swipe nudges the record like a finger on the edge.
         let dx = e.precise ? e.dx : e.dx * 8
         let dy = e.precise ? e.dy : e.dy * 8
@@ -416,6 +419,7 @@ public final class OverlayController: OverlayInputHandler {
         case .character("v"): toggleVinyl()
         case .character("p"): togglePictureDisc()
         case .character("q"): platform.quit()
+        case .character(",") where platform.hasSettings: platform.openSettings()
         case .character: return false
         }
         return true
@@ -453,7 +457,7 @@ public final class OverlayController: OverlayInputHandler {
         }
     }
 
-    /// PROTOTYPE vinyl skin: dropped up against a screen edge, the deck turns to face that edge ("the wall")
+    /// Vinyl: dropped up against a screen edge, the deck turns to face that edge ("the wall")
     /// and the record sits flush with it, so the body hangs off screen and only the record and its arm show.
     private func mountOnWall(projected c: CGPoint, landing p: CGPoint, visibleFrame vf: CGRect) -> CGPoint {
         let gaps: [(Double, CGFloat)] = [
@@ -508,8 +512,7 @@ public final class OverlayController: OverlayInputHandler {
             item.onClick = { [weak self] in self?.menubarClicked() }
             item.onContextMenu = { [weak self] in self?.contextMenu() ?? [] }
             statusItem = item
-            statusPanel = platform.makeStatusPanel()
-            statusPanel?.input = self
+            makeStatusPanel()
         }
         model.dock = .menubar
         menubarOpen = false
@@ -593,6 +596,26 @@ public final class OverlayController: OverlayInputHandler {
 
     private func endClickAway() { clickAway = nil }
 
+    private var currentPanelFlags: [Bool] { [model.flags.isOn(.menubarCard), model.flags.isOn(.liquidGlass)] }
+
+    private func makeStatusPanel() {
+        panelFlags = currentPanelFlags
+        statusPanel = model.flags.isOn(.menubarCard) ? platform.makeStatusPanel() : nil
+        statusPanel?.input = self
+    }
+
+    // MARK: flags
+
+    private func flagsChanged() {
+        syncRecordStyle()
+        // The dropdown is built from flags (whether there is one, what it's made of): rebuild it closed.
+        if statusItem != nil, currentPanelFlags != panelFlags {
+            if menubarOpen { closeToMenubar() }
+            statusPanel?.hide()
+            makeStatusPanel()
+        }
+    }
+
     public func toggleMenubar() {
         if model.dock == .menubar {
             leaveMenubar()
@@ -626,15 +649,16 @@ public final class OverlayController: OverlayInputHandler {
         model.outputLevel = level
     }
 
-    public func toggleVinyl() {
-        model.vinyl.toggle()
-        platform.preferences.set(!model.vinyl, for: Self.cdKey)
+    /// The record's look comes from flags: vinyl on its turntable (macOS draws it; elsewhere it stays a CD),
+    /// and the picture disc.
+    private func syncRecordStyle() {
+        model.vinyl = model.flags.isOn(.vinyl)
+        model.pictureDisc = model.vinyl && model.flags.isOn(.pictureDisc)
+        if !model.vinyl { model.armHeld = nil; model.pressedDeckButton = nil }
     }
 
-    public func togglePictureDisc() {
-        model.pictureDisc.toggle()
-        platform.preferences.set(model.pictureDisc, for: Self.pictureDiscKey)
-    }
+    public func toggleVinyl() { model.flags.toggle(.vinyl) }
+    public func togglePictureDisc() { model.flags.toggle(.pictureDisc) }
 
     // MARK: menu
 
@@ -656,9 +680,12 @@ public final class OverlayController: OverlayInputHandler {
             self?.model.toggleDayCycle()
         })
         m.append(.label("\(model.light.label) · \(model.place.name)"))
-        m.append(MenuEntry("Vinyl", shortcut: "v", checked: model.vinyl) { [weak self] in self?.toggleVinyl() })
-        if model.vinyl {
-            m.append(MenuEntry("Picture disc", shortcut: "p", checked: model.pictureDisc) { [weak self] in self?.togglePictureDisc() })
+        let flags = model.flags
+        if flags.available.contains(.vinyl) && !flags.isLocked(.vinyl) {
+            m.append(MenuEntry("Vinyl", shortcut: "v", checked: model.vinyl) { [weak self] in self?.toggleVinyl() })
+            if model.vinyl && !flags.isLocked(.pictureDisc) {
+                m.append(MenuEntry("Picture disc", shortcut: "p", checked: model.pictureDisc) { [weak self] in self?.togglePictureDisc() })
+            }
         }
         m.append(.separator)
         if model.dock != .menubar && policy.canTuck {
@@ -669,6 +696,22 @@ public final class OverlayController: OverlayInputHandler {
             m.append(MenuEntry(model.dock == .menubar ? "Take out of \(home)" : "Keep in \(home)", shortcut: "m") { [weak self] in
                 self?.toggleMenubar()
             })
+        }
+        m.append(.separator)
+        if platform.hasSettings {
+            m.append(MenuEntry("Settings…", shortcut: ",") { [weak self] in self?.platform.openSettings() })
+        } else {
+            // No settings window here: the flags live in the menu.
+            m.append(.label("Feature flags"))
+            for f in flags.available {
+                if flags.isLocked(f) {
+                    m.append(.label("\(f.title): \(flags.isOn(f) ? "on" : "off") (MO_FLAG_\(f.id))"))
+                } else {
+                    m.append(MenuEntry(f.title, checked: flags.isOn(f)) { flags.toggle(f) })
+                }
+            }
+            if flags.anyChanged { m.append(MenuEntry("Reset flags") { flags.resetAll() }) }
+            m.append(.separator)
         }
         m.append(MenuEntry("Quit", shortcut: "q") { [weak self] in self?.platform.quit() })
         return m

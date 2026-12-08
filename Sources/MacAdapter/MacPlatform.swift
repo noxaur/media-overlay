@@ -11,6 +11,11 @@ public final class MacPlatform: Platform {
     /// Builds what fills the menu bar dropdown, and its size. Nil leaves the record hanging under the bar on its own.
     public var makeStatusPanelContent: (() -> NSView)?
     public var statusPanelSize = CGSize(width: 292, height: 396)
+    /// Whether the dropdown is Liquid Glass (macOS 26+) or the older frosted popover.
+    public var prefersGlass: () -> Bool = { true }
+    /// Builds what fills the settings window. Nil means there is no settings window.
+    public var makeSettingsContent: (() -> NSViewController)?
+    private var settingsWindow: MacSettingsWindow?
 
     public let preferences: PreferenceStore = UserDefaultsPreferences()
     private var frameClock: FrameClock?
@@ -46,7 +51,16 @@ public final class MacPlatform: Platform {
 
     public func makeStatusPanel() -> StatusPanel? {
         guard let content = makeStatusPanelContent?() else { return nil }
-        return MacStatusPanel(size: statusPanelSize, content: content)
+        return MacStatusPanel(size: statusPanelSize, content: content, glass: prefersGlass())
+    }
+
+    public var hasSettings: Bool { makeSettingsContent != nil }
+
+    public func openSettings() {
+        if settingsWindow == nil, let content = makeSettingsContent?() {
+            settingsWindow = MacSettingsWindow(content: content)
+        }
+        settingsWindow?.show()
     }
 
     public func monitorClicksElsewhere(_ handler: @escaping () -> Void) -> AnyObject? {
@@ -61,8 +75,10 @@ public final class MacPlatform: Platform {
 }
 
 final class UserDefaultsPreferences: PreferenceStore {
-    func bool(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
-    func set(_ value: Bool, for key: String) { UserDefaults.standard.set(value, forKey: key) }
+    func value(_ key: String) -> Bool? { UserDefaults.standard.object(forKey: key) as? Bool }
+    func set(_ value: Bool?, for key: String) {
+        if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+    }
 }
 
 /// A global mouse-down monitor that lasts as long as this object.

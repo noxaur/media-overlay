@@ -281,9 +281,9 @@ public final class FilePreferences: PreferenceStore {
         values = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) } ?? [:]
     }
 
-    public func bool(_ key: String) -> Bool { values[key] ?? false }
+    public func value(_ key: String) -> Bool? { values[key] }
 
-    public func set(_ value: Bool, for key: String) {
+    public func set(_ value: Bool?, for key: String) {
         guard values[key] != value else { return }
         values[key] = value
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
