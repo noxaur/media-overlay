@@ -399,7 +399,22 @@ struct DeckLayer: View {
                 let nu = CGVector(dx: n.dx / nl, dy: n.dy / nl)
                 guard nu.dx * lift.dx + nu.dy * lift.dy < -0.01 else { continue }
                 var wall = Path()
-                wall.addLines([p0, p1, up(p1, 1), up(p0, 1)])
+                if abs(nu.dx) > 0.9 {
+                    // A cut end shows the body's profile: tall at the rail, rolling down to the shelf in front.
+                    let x = p0.x
+                    let railFront = -T.bodyOuter + T.railDepth
+                    var top: [CGPoint] = [up(CGPoint(x: x, y: -T.bodyOuter), 1)]
+                    for i in 0...8 {
+                        let th = Double(i) / 8 * .pi / 2
+                        let h = 1 - (1 - T.shelfHeight) * CGFloat(1 - cos(th))
+                        top.append(up(CGPoint(x: x, y: railFront + 2.6 * CGFloat(sin(th))), h))
+                    }
+                    top.append(up(CGPoint(x: x, y: -T.bodyInner), T.shelfHeight))
+                    wall.addLines([CGPoint(x: x, y: -T.bodyOuter), CGPoint(x: x, y: -T.bodyInner)] + top.reversed())
+                } else {
+                    let h: CGFloat = nu.dy > 0.9 ? T.shelfHeight : 1     // the front face stops at the shelf
+                    wall.addLines([p0, p1, up(p1, h), up(p0, h)])
+                }
                 wall.closeSubpath()
                 let lit = nu.dx * toLight.dx + nu.dy * toLight.dy
                 ctx.fill(wall, with: .color(hex(0x95653F)))
@@ -495,17 +510,6 @@ struct DeckLayer: View {
             }
             rollBand(0.05, 0.5, .white.opacity(0.03 + 0.06 * I))
             rollBand(0.7, 1.0, .black.opacity(0.06))
-            // The end caps' inner faces, where you can see them.
-            for (x, nx) in [(c0, CGFloat(1)), (c1, CGFloat(-1))] where nx * lift.dx < -0.05 {
-                var cap = Path()
-                cap.addLines([up(CGPoint(x: x, y: railFront), shelfH), up(CGPoint(x: x, y: -T.bodyInner), shelfH),
-                              up(CGPoint(x: x, y: -T.bodyInner), 1), up(CGPoint(x: x, y: railFront), 1)])
-                cap.closeSubpath()
-                let lit = Double(nx * toLight.dx)
-                ctx.fill(cap, with: .color(hex(0x95653F)))
-                ctx.fill(cap, with: .color(lit > 0 ? .white.opacity(0.14 * lit * I) : .black.opacity(0.1 - 0.25 * lit)))
-            }
-
             var rail = level(1)
             drawTop(&rail, toLight: toLight, la: la, I: I, glint: -lift.dx * 5, part: .rail)
 
@@ -678,9 +682,6 @@ struct DeckLayer: View {
         let c0 = T.bodyStart + T.endCap, c1 = T.bodyEnd - T.endCap
         let roll = Gradient(colors: [.white.opacity(0.03), .white.opacity(0.05 + 0.18 * I)])
         ctx.fill(quad(c0, c1, sh - 0.16, sh), with: .linearGradient(roll, startPoint: f(0, sh - 0.16), endPoint: f(0, sh)))
-        for (a0, a1) in [(T.bodyStart, c0), (c1, T.bodyEnd)] {
-            ctx.fill(quad(a0, a1, 0.84, 1), with: .linearGradient(roll, startPoint: f(0, 0.84), endPoint: f(0, 1)))
-        }
         ctx.fill(quad(T.bodyStart, T.bodyEnd, 0, 0.1), with: .color(.black.opacity(0.25)))
 
         // The slot: a deep mouth, a charcoal guide just behind it, shade under the upper lip.

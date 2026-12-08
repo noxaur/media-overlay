@@ -28,9 +28,9 @@ public enum Turntable {
     public static var bodyMid: CGFloat { bodyInner + bodyThickness / 2 }
 
     /// Cross-section: a raised rail along the back that rolls down to a lower shelf in front,
-    /// with full-height caps at both ends. Heights are fractions of `bodyHeight`.
+    /// running the full length (the cut ends show that profile). Heights are fractions of `bodyHeight`.
     public static let railDepth: CGFloat = 6.5
-    public static let endCap: CGFloat = 3.5
+    public static let endCap: CGFloat = 0
     public static let shelfHeight: CGFloat = 0.8
     public static let pocketFloorHeight: CGFloat = 0.7
 
@@ -61,8 +61,8 @@ public enum Turntable {
 
     /// Previous and next: two small keys set into the shelf's front lip at the right end.
     public static func buttonAlong(_ i: Int) -> CGFloat { bodyEnd - endCap - 2.6 - keyWidth / 2 - (keyWidth + 2.4) * CGFloat(1 - i) }
-    public static let keyWidth: CGFloat = 13
-    public static let keyHeight: CGFloat = 7
+    public static let keyWidth: CGFloat = 15
+    public static let keyHeight: CGFloat = 8
     /// The keys sit on the raised shelf, so on screen they show about this far back from their footprint.
     static var keyLift: CGFloat { bodyHeight * 0.6 * shelfHeight }
 
