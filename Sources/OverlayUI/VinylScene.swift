@@ -123,20 +123,21 @@ struct VinylRecord: View {
                 .frame(width: labelD, height: labelD)
                 .blendMode(.screen)
 
-            // The spindle, polished steel.
-            Circle().fill(Color.black.opacity(0.55)).frame(width: 7.5, height: 7.5).blur(radius: 0.8)
-                .offset(x: -cos(lightAngle) * 1.2, y: -sin(lightAngle) * 1.2 + 0.6)
+            // The spindle: a satin steel pin, its shadow tucked close on the side away from the light.
+            Circle().fill(Color.black.opacity(0.5)).frame(width: 4.8, height: 4.8).blur(radius: 0.6)
+                .offset(x: -cos(lightAngle) * 0.5, y: -sin(lightAngle) * 0.5)
             Circle()
-                .fill(RadialGradient(colors: [Color(white: 1), Color(white: 0.7), Color(white: 0.32)],
-                                     center: UnitPoint(x: 0.5 + cos(lightAngle) * 0.25, y: 0.5 + sin(lightAngle) * 0.25),
-                                     startRadius: 0, endRadius: 3.6))
-                .frame(width: 6.5, height: 6.5)
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.4), lineWidth: 0.4))
+                .fill(RadialGradient(colors: [Color(white: 0.78), Color(white: 0.6), Color(white: 0.42)],
+                                     center: UnitPoint(x: 0.5 + cos(lightAngle) * 0.2, y: 0.5 + sin(lightAngle) * 0.2),
+                                     startRadius: 0, endRadius: 2.6))
+                .frame(width: 4.5, height: 4.5)
+                .overlay(Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 0.3))
+            Circle().fill(Color.white.opacity(0.55 + 0.35 * light.intensity)).frame(width: 0.6, height: 0.6)
+                .offset(x: cos(lightAngle) * 1.4, y: sin(lightAngle) * 1.4)
 
             // Rim: the raised bead at the record's edge, lit toward the light, with a dark crease inside it.
-            Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 0.6).padding(1.6)
             Circle()
-                .strokeBorder(AngularGradient(stops: rimStops(center: lightAngle, strength: light.intensity), center: .center), lineWidth: 1.6)
+                .strokeBorder(AngularGradient(stops: rimStops(center: lightAngle, strength: light.intensity), center: .center), lineWidth: 0.55)
         }
         .compositingGroup()
     }
@@ -148,7 +149,7 @@ struct VinylRecord: View {
             let a = Double(i) / Double(count) * 2 * .pi
             let near = remainder(a - center, 2 * .pi), far = remainder(a - center - .pi, 2 * .pi)
             let w = exp(-near * near / 0.12) + 0.65 * exp(-far * far / 0.12)
-            let v = 0.42 + 0.55 * w * strength + 0.04 * sin(a * 9)
+            let v = 0.30 + 0.30 * w * strength + 0.02 * sin(a * 9)
             return .init(color: Color(white: min(1, v)), location: Double(i) / Double(count))
         }
     }
@@ -159,7 +160,7 @@ struct VinylRecord: View {
         return (0...count).map { i in
             let a = Double(i) / Double(count) * 2 * .pi
             let near = remainder(a - center, 2 * .pi), far = remainder(a - center - .pi, 2 * .pi)
-            let w = 0.72 * exp(-near * near / 0.13) + 0.20 * exp(-far * far / 0.10) + 0.10 * exp(-near * near / 1.0)
+            let w = 0.54 * exp(-near * near / 0.13) + 0.08 * exp(-far * far / 0.10) + 0.075 * exp(-near * near / 1.0)
             return .init(color: c.opacity(min(1, w * strength)), location: Double(i) / Double(count))
         }
     }
@@ -170,7 +171,8 @@ struct VinylRecord: View {
             let a = Double(i) / Double(count) * 2 * .pi
             let d = remainder(a - center, 2 * .pi)
             let w = exp(-(d * d) / 0.6)
-            return .init(color: w > 0.1 ? Color.white.opacity(min(1, 0.85 * w * strength + 0.1)) : Color(white: 0.22).opacity(0.9), location: Double(i) / Double(count))
+            // Charcoal vinyl edge: only a little lighter where it faces the light.
+            return .init(color: Color(white: 0.16 + 0.16 * w * strength), location: Double(i) / Double(count))
         }
     }
 }
@@ -225,7 +227,7 @@ struct Grooves: View {
                 // The gap before the next song: smooth, so it reads darker and glassier.
                 let g = band.start * r - 0.9
                 let gap = Path(ellipseIn: CGRect(x: c.x - g, y: c.y - g, width: g * 2, height: g * 2))
-                ctx.stroke(gap, with: .color(strong ? .white.opacity(0.08) : .black.opacity(0.5)), lineWidth: 1.2)
+                ctx.stroke(gap, with: .color(strong ? .white.opacity(0.06) : .black.opacity(0.3)), lineWidth: 0.5)
             }
             // The smooth lead-in at the rim.
             let lead = Path(ellipseIn: CGRect(x: c.x - r * 0.985, y: c.y - r * 0.985, width: r * 1.97, height: r * 1.97))
@@ -457,24 +459,31 @@ struct DeckLayer: View {
             // The roll from the shelf up to the rail: the broad highlight sits on the curve.
             let railFront = -T.bodyOuter + T.railDepth
             let c0 = T.bodyStart + T.endCap, c1 = T.bodyEnd - T.endCap
-            // A rounded roll: from the rail's top (t = 0) it curves forward and down onto the shelf (t = 1).
+            // The roll from rail to shelf: the shelf's grain runs under it (the shelf reaches back beneath the
+            // rail), so only the light changes: a satin highlight on the shoulder, a darker foot on the shelf.
             let rollR: CGFloat = 2.6
-            for i in 0...16 {
-                let t = CGFloat(i) / 16
-                let th = Double(t) * .pi / 2
-                let h = 1 - (1 - shelfH) * CGFloat(1 - cos(th))
-                let yOff = rollR * CGFloat(sin(th))
-                var riser = Path()
-                riser.move(to: CGPoint(x: c0, y: railFront + yOff))
-                riser.addLine(to: CGPoint(x: c1, y: railFront + yOff))
-                let p = riser.offsetBy(dx: lift.dx * h, dy: lift.dy * h)
-                // The surface turns from facing up to facing the record: brightest partway round the curve.
-                let n = SIMD2(sin(th), cos(th))                       // (toward the record, up)
-                let lit = max(0, n.x * Double(toLight.dy) * 0.6 + n.y * 0.8)
-                ctx.stroke(p, with: .color(hex(0x95653F)), lineWidth: 0.9)
-                ctx.stroke(p, with: .color(.white.opacity((0.05 + 0.30 * I) * lit * sin(Double(t) * .pi) + 0.02)), lineWidth: 0.9)
-                if t > 0.75 { ctx.stroke(p, with: .color(.black.opacity(0.18 * Double(t - 0.75) * 4)), lineWidth: 0.9) }
+            func rollBand(_ t0: Double, _ t1: Double, _ color: Color) {
+                var band = Path()
+                var pts: [CGPoint] = []
+                for t in stride(from: t0, through: t1, by: 0.05) {
+                    let th = t * .pi / 2
+                    let h = 1 - (1 - shelfH) * CGFloat(1 - cos(th))
+                    pts.append(CGPoint(x: lift.dx * h, y: railFront + rollR * CGFloat(sin(th)) + lift.dy * h))
+                }
+                for (k, p) in pts.enumerated() {
+                    if k == 0 { band.move(to: CGPoint(x: c0 + p.x, y: p.y)) } else { band.addLine(to: CGPoint(x: c0 + p.x, y: p.y)) }
+                }
+                for p in pts.reversed() { band.addLine(to: CGPoint(x: c1 + p.x, y: p.y)) }
+                band.closeSubpath()
+                // Tapers into each end cap over the last point.
+                let span = c1 - c0
+                ctx.fill(band, with: .linearGradient(Gradient(stops: [
+                    .init(color: .clear, location: 0), .init(color: color, location: 1 / span),
+                    .init(color: color, location: 1 - 1 / span), .init(color: .clear, location: 1),
+                ]), startPoint: CGPoint(x: c0 + lift.dx, y: 0), endPoint: CGPoint(x: c1 + lift.dx, y: 0)))
             }
+            rollBand(0.05, 0.5, .white.opacity(0.03 + 0.06 * I))
+            rollBand(0.62, 1.0, .black.opacity(0.14))
             // The end caps' inner faces, where you can see them.
             for (x, nx) in [(c0, CGFloat(1)), (c1, CGFloat(-1))] where nx * lift.dx < -0.05 {
                 var cap = Path()
@@ -561,7 +570,12 @@ struct DeckLayer: View {
             l.translateBy(x: -toLight.dx * 6, y: -toLight.dy * 6 + 3)
             l.stroke(rod, with: .color(.black.opacity(0.3)), lineWidth: 4)
             l.stroke(strut, with: .color(.black.opacity(0.3)), lineWidth: 4)
-            l.fill(Path(ellipseIn: CGRect(x: K.x - kr, y: K.y - kr, width: kr * 2, height: kr * 2)), with: .color(.black.opacity(0.45)))
+        }
+        // The puck's own shadow, close under it.
+        ctx.drawLayer { l in
+            l.addFilter(.blur(radius: 2))
+            l.translateBy(x: -toLight.dx * 4, y: -toLight.dy * 4 + 1)
+            l.fill(Path(ellipseIn: CGRect(x: K.x - kr, y: K.y - kr, width: kr * 2, height: kr * 2)), with: .color(.black.opacity(0.3)))
         }
         chrome(&ctx, rod, width: 4.2, toLight: toLight, cap: .butt)
         chrome(&ctx, strut, width: 3.6, toLight: toLight, cap: .butt)
@@ -574,6 +588,12 @@ struct DeckLayer: View {
         }
         drawMetal(&ctx, clamp, la: la)
         ctx.fill(Path(ellipseIn: CGRect(x: jc.x - 0.9, y: jc.y - 0.9, width: 1.8, height: 1.8)), with: .color(Color(white: 0.2)))
+        // A tight crease where the rod goes into the teak.
+        ctx.drawLayer { l in
+            l.addFilter(.blur(radius: 0.7))
+            let e = up(CGPoint(x: T.bodyEnd + 0.8, y: rodY), hRod)
+            l.fill(Path(ellipseIn: CGRect(x: e.x - 1.5, y: e.y - 2.6, width: 3, height: 5.2)), with: .color(.black.opacity(0.3)))
+        }
         let capC = up(CGPoint(x: T.knobAlong + 16, y: rodY), hRod)
         let capP = Path(ellipseIn: CGRect(x: capC.x - 3.2, y: capC.y - 3.2, width: 6.4, height: 6.4))
         ctx.fill(capP, with: .radialGradient(Gradient(colors: [Color(white: 0.35), Color(white: 0.06)]),
@@ -757,7 +777,9 @@ struct DeckLayer: View {
         let body = CGRect(x: T.bodyStart, y: -T.bodyOuter, width: T.bodyEnd - T.bodyStart, height: T.bodyThickness)
         let bodyPath = Path(roundedRect: body, cornerRadius: T.bodyCorner)
         let c0 = T.bodyStart + T.endCap, c1 = T.bodyEnd - T.endCap
-        let shelfRect = CGRect(x: c0, y: -T.bodyOuter + T.railDepth, width: c1 - c0, height: T.bodyThickness - T.railDepth + 1)
+        let railFront = -T.bodyOuter + T.railDepth
+        // The shelf reaches back under the rail, so its grain fills the roll between them.
+        let shelfRect = CGRect(x: c0 - 1.5, y: railFront - 3, width: c1 - c0 + 3, height: T.bodyThickness - T.railDepth + 4)
         switch part {
         case .pocket:
             ctx.clip(to: DeckLayer.pocket())
@@ -765,7 +787,7 @@ struct DeckLayer: View {
             ctx.clip(to: Path(shelfRect))
             ctx.clip(to: DeckLayer.pocket(), options: .inverse)
         case .rail:
-            ctx.clip(to: Path(shelfRect), options: .inverse)
+            ctx.clip(to: Path(CGRect(x: c0, y: railFront, width: c1 - c0, height: T.bodyThickness)), options: .inverse)
         }
 
         ctx.drawLayer { l in
@@ -822,7 +844,7 @@ struct DeckLayer: View {
             ctx.fill(Path(shelfRect), with: .color(.black.opacity(0.07)))
             // The foot of the rail shades the back of the shelf.
             ctx.fill(Path(shelfRect), with: .linearGradient(Gradient(colors: [.black.opacity(0.18), .clear]),
-                                                            startPoint: CGPoint(x: 0, y: shelfRect.minY), endPoint: CGPoint(x: 0, y: shelfRect.minY + 4)))
+                                                            startPoint: CGPoint(x: 0, y: railFront), endPoint: CGPoint(x: 0, y: railFront + 4)))
         }
         if part != .pocket {
             ctx.drawLayer { l in

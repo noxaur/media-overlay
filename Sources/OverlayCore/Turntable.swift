@@ -74,7 +74,8 @@ public enum Turntable {
     public static var knobAlong: CGFloat { r * 1.2 }
     public static var knobOut: CGFloat { r * 0.47 }
     public static let knobRadius: CGFloat = 10.5
-    public static var platterRadius: CGFloat { r * 1.07 }
+    /// A thin aluminium lip shows under the record's edge, more of it on the side the tilt reveals.
+    public static var platterRadius: CGFloat { r + 1.2 }
 
     /// Stylus position for a point in the song (0...1).
     public static func stylus(progress: Double) -> CGFloat {
