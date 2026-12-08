@@ -56,6 +56,8 @@ public enum VinylSnapshot {
         model.armLift = Spring(x: Double(args.dropFirst(2).first ?? "") ?? 0)
         model.dialTurn = Spring(x: 1)
         model.pictureDisc = ProcessInfo.processInfo.environment["MO_PICTURE"] != nil
+        model.outputLevel = 0.6
+        model.knob = Spring(x: 0.6)
         model.tiltX = Spring(x: Double(args.dropFirst(3).first ?? "") ?? 4)
         model.tiltY = Spring(x: Double(args.dropFirst(4).first ?? "") ?? -3)
         let rx = model.tiltX.x * .pi / 180, ry = model.tiltY.x * .pi / 180

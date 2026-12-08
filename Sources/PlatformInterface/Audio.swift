@@ -46,3 +46,10 @@ public final class SilentAudio: AudioSource {
         dst.update(repeating: 0, count: count)
     }
 }
+
+/// The system's output volume, for a volume knob. Nil `level` when the output device has no volume control.
+public protocol OutputVolume: AnyObject {
+    /// 0…1.
+    var level: Double? { get }
+    func set(_ level: Double)
+}

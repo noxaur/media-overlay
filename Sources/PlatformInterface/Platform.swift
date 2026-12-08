@@ -75,6 +75,8 @@ public protocol Platform: AnyObject {
 
     func makeMedia() -> MediaController
     func makeAudio() -> AudioSource
+    /// The system output volume, or nil when the platform can't set it.
+    func makeVolume() -> OutputVolume?
     /// A new menu bar / tray item, or nil when there is no status area.
     func makeStatusItem() -> StatusAreaItem?
     /// The dropdown the record opens into from the status area, or nil to let it hang there bare.
@@ -90,6 +92,7 @@ extension Platform {
     public var mainDisplay: Display? { displays.first }
     public var statusAreaName: String { "menu bar" }
     public func makeStatusPanel() -> StatusPanel? { nil }
+    public func makeVolume() -> OutputVolume? { nil }
 
     /// The display holding `p`, or the nearest one.
     public func display(at p: CGPoint) -> Display? {

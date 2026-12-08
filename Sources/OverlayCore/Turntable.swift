@@ -53,11 +53,12 @@ public enum Turntable {
     public static var runOut: CGFloat { r * 0.445 }
 
     /// The start dial, on the ledge at the body's left end.
-    public static var dialAlong: CGFloat { bodyStart + 13 }
+    public static var dialAlong: CGFloat { bodyStart + 14 }
     public static var dialOut: CGFloat { bodyInner + pocketDepth - pocketHalfWidth }
     /// The dial sits in a U-shaped pocket cut down into the top, open to the front.
     public static var pocketHalfWidth: CGFloat { dialRadius + 2.6 }
-    public static let pocketDepth: CGFloat = 14.5
+    /// Deep enough for the big knob: the pocket runs on into the rail behind it.
+    public static let pocketDepth: CGFloat = 19.2
 
     /// Previous and next: two small keys set into the shelf's front lip at the right end.
     public static func buttonAlong(_ i: Int) -> CGFloat { bodyEnd - endCap - 2.6 - keyWidth / 2 - (keyWidth + 2.4) * CGFloat(1 - i) }
@@ -73,7 +74,12 @@ public enum Turntable {
         guard p.out >= near - 2.5, p.out <= near + keyHeight + 2.5 else { return nil }
         return (0..<2).first { abs(p.along - buttonAlong($0)) <= keyWidth / 2 + 1 }
     }
-    public static let dialRadius: CGFloat = 5.75
+    /// The volume knob.
+    public static let dialRadius: CGFloat = 8
+    /// The knob's top sits at shelf height, so on screen it shows this far back from its footprint.
+    public static var dialLift: CGFloat { bodyHeight * 0.6 * shelfHeight }
+    /// Its travel: from -135° (silent) to +135° (full), measured from straight back.
+    public static let dialSweep: Double = 1.5 * .pi
 
     /// The motor puck beside the body's right end; the belt runs from it round the platter.
     public static var knobAlong: CGFloat { r * 1.2 }
@@ -107,7 +113,8 @@ public enum Turntable {
 
     public static func hitsBody(_ rel: CGVector, angle: Double) -> Bool {
         let p = local(rel, angle: angle)
-        return p.along >= bodyStart - 2 && p.along <= bodyEnd + 2 && p.out >= bodyInner - 2 && p.out <= bodyOuter + 2
+        // The raised top shows further back than the footprint, so it counts too.
+        return p.along >= bodyStart - 2 && p.along <= bodyEnd + 2 && p.out >= bodyInner - 2 && p.out <= bodyOuter + bodyHeight * 0.6 + 2
     }
 
     public static func hitsKnob(_ rel: CGVector, angle: Double) -> Bool {
@@ -115,9 +122,15 @@ public enum Turntable {
         return hypot(p.along - knobAlong, p.out - knobOut) <= knobRadius + 3
     }
 
+    /// The knob's angle (0 = pointing straight back, clockwise positive) under a pointer.
+    public static func dialAngle(at rel: CGVector, angle: Double) -> Double {
+        let p = local(rel, angle: angle)
+        return atan2(Double(p.along - dialAlong), Double(p.out - dialOut - dialLift))
+    }
+
     public static func hitsDial(_ rel: CGVector, angle: Double) -> Bool {
         let p = local(rel, angle: angle)
-        return hypot(p.along - dialAlong, p.out - dialOut) <= dialRadius + 4
+        return hypot(p.along - dialAlong, p.out - dialOut - dialLift) <= dialRadius + 3
     }
 
     /// On the arm or its headshell, with the stylus at `stylus`.

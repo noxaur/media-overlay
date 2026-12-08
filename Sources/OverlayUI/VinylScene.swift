@@ -355,7 +355,7 @@ struct DeckLayer: View {
             // Parallax. Seen from in front of the deck, raised parts shift back toward the wall, so the body's
             // front face shows; tilting the record shifts them further, and the other walls come and go.
             let rx = m.tiltX.x * .pi / 180, ry = m.tiltY.x * .pi / 180
-            let ts = CGVector(dx: 1.6 * sin(ry), dy: -1.6 * sin(rx))
+            let ts = CGVector(dx: 1.1 * sin(ry), dy: -1.1 * sin(rx))
             let lift = CGVector(dx: (ts.dx * cos(rot) + ts.dy * sin(rot)) * T.bodyHeight,
                                 dy: min(-0.45, -ts.dx * sin(rot) + ts.dy * cos(rot) - 0.6) * T.bodyHeight)
             func up(_ p: CGPoint, _ h: CGFloat) -> CGPoint { CGPoint(x: p.x + lift.dx * h, y: p.y + lift.dy * h) }
@@ -481,6 +481,17 @@ struct DeckLayer: View {
             var shelf = level(shelfH)
             drawTop(&shelf, toLight: toLight, la: la, I: I, glint: -lift.dx * 5, part: .shelf)
             drawKeys(&shelf, toLight: toLight, I: I)
+            // Where the pocket runs on into the rail, its wall carries on up to the rail's top.
+            let railFront0 = -T.bodyOuter + T.railDepth
+            for i in 0...6 {
+                let h = shelfH + (1 - shelfH) * CGFloat(i) / 6
+                ctx.drawLayer { l in
+                    l.translateBy(x: lift.dx * h, y: lift.dy * h)
+                    l.clip(to: Path(CGRect(x: T.bodyStart, y: -T.bodyOuter - 1, width: T.bodyEnd - T.bodyStart, height: railFront0 + T.bodyOuter + 1)))
+                    let c = dialC
+                    l.stroke(rim, with: .conicGradient(wallShade, center: c, angle: .radians(la0 + .pi)), lineWidth: 1.1)
+                }
+            }
 
             // The roll from the shelf up to the rail: the broad highlight sits on the curve.
             let railFront = -T.bodyOuter + T.railDepth
@@ -503,7 +514,11 @@ struct DeckLayer: View {
                 band.closeSubpath()
                 // Tapers into each end cap over the last point.
                 let span = c1 - c0
-                ctx.fill(band, with: .linearGradient(Gradient(stops: [
+                var bc = ctx
+                bc.translateBy(x: lift.dx * 0.9, y: lift.dy * 0.9)
+                bc.clip(to: DeckLayer.pocket(), options: .inverse)
+                bc.translateBy(x: -lift.dx * 0.9, y: -lift.dy * 0.9)
+                bc.fill(band, with: .linearGradient(Gradient(stops: [
                     .init(color: .clear, location: 0), .init(color: color, location: 1 / span),
                     .init(color: color, location: 1 - 1 / span), .init(color: .clear, location: 1),
                 ]), startPoint: CGPoint(x: c0 + lift.dx, y: 0), endPoint: CGPoint(x: c1 + lift.dx, y: 0)))
@@ -738,8 +753,9 @@ struct DeckLayer: View {
         }
     }
 
-    /// The start dial: a teak pedestal rising from the pocket's floor to shelf height, a charcoal cap
-    /// in a thin brushed collar, and a mark that turns to "on" while the music plays.
+    /// The volume knob: a teak skirt printed with a scale of dots, a brushed collar, and a knurled charcoal
+    /// cap whose white line points at the level. The dots up to the level are lit. Without a system volume to
+    /// turn it falls back to a start/stop switch.
     private func drawDial(_ ctx: inout GraphicsContext, toLight: CGVector, la: Double, I: Double, up: (CGPoint, CGFloat) -> CGPoint) {
         let T = Turntable.self
         let c = CGPoint(x: T.dialAlong, y: -T.dialOut)
@@ -750,21 +766,54 @@ struct DeckLayer: View {
             ctx.fill(Path(ellipseIn: CGRect(x: p.x - pr, y: p.y - pr, width: pr * 2, height: pr * 2)), with: .color(hex(0x6E4426)))
         }
         let top = up(c, T.shelfHeight)
-        let disc = Path(ellipseIn: CGRect(x: top.x - pr, y: top.y - pr, width: pr * 2, height: pr * 2))
-        ctx.fill(disc, with: .radialGradient(Gradient(colors: [hex(0xA4703F), hex(0x8A5A37)]),
-                                             center: CGPoint(x: top.x + toLight.dx * 2, y: top.y + toLight.dy * 2), startRadius: 0, endRadius: pr * 1.3))
-        ctx.stroke(disc, with: .color(.white.opacity(0.1 + 0.15 * I)), lineWidth: 0.4)
-        let cr: CGFloat = 4.25
-        let collar = Path(ellipseIn: CGRect(x: top.x - cr - 0.6, y: top.y - cr - 0.6, width: (cr + 0.6) * 2, height: (cr + 0.6) * 2))
+        // Its shadow on the pocket floor, then the skirt.
+        let skirt = Path(ellipseIn: CGRect(x: top.x - pr, y: top.y - pr, width: pr * 2, height: pr * 2))
+        ctx.fill(skirt, with: .radialGradient(Gradient(colors: [hex(0xA4703F), hex(0x86562F)]),
+                                              center: CGPoint(x: top.x + toLight.dx * 3, y: top.y + toLight.dy * 3), startRadius: 0, endRadius: pr * 1.3))
+        ctx.stroke(skirt, with: .color(.white.opacity(0.1 + 0.15 * I)), lineWidth: 0.4)
+
+        let hasVolume = m.outputLevel != nil
+        let level = hasVolume ? m.knob.x : m.dialTurn.x
+        let sweep = T.dialSweep
+        func dir(_ a: Double) -> CGVector { CGVector(dx: sin(a), dy: -cos(a)) }   // 0 = straight back, clockwise
+        let pointer = -sweep / 2 + sweep * level
+        // The printed scale.
+        if hasVolume {
+            for k in 0...10 {
+                let a = -sweep / 2 + sweep * Double(k) / 10
+                let d = dir(a)
+                let rr = pr - 1.05
+                let lit = Double(k) / 10 <= level + 0.001
+                let s: CGFloat = k == 0 || k == 10 ? 1.1 : 0.85
+                ctx.fill(Path(ellipseIn: CGRect(x: top.x + d.dx * rr - s / 2, y: top.y + d.dy * rr - s / 2, width: s, height: s)),
+                         with: .color(Color(red: 0.97, green: 0.93, blue: 0.85).opacity(lit ? 0.9 : 0.22)))
+            }
+        }
+        let cr = pr * 0.68
+        let collar = Path(ellipseIn: CGRect(x: top.x - cr - 0.7, y: top.y - cr - 0.7, width: (cr + 0.7) * 2, height: (cr + 0.7) * 2))
+        ctx.drawLayer { l in
+            l.addFilter(.blur(radius: 1))
+            l.fill(collar.offsetBy(dx: -toLight.dx * 1.2, dy: -toLight.dy * 1.2 + 0.4), with: .color(.black.opacity(0.4)))
+        }
         drawMetal(&ctx, collar, la: la, conic: top)
         let cap = Path(ellipseIn: CGRect(x: top.x - cr, y: top.y - cr, width: cr * 2, height: cr * 2))
-        ctx.fill(cap, with: .radialGradient(Gradient(colors: [Color(white: 0.24), Color(white: 0.11)]),
-                                            center: CGPoint(x: top.x + toLight.dx * 1.5, y: top.y + toLight.dy * 1.5), startRadius: 0, endRadius: cr * 1.2))
-        let turn = -0.6 + 1.2 * m.dialTurn.x
-        var tick = Path()
-        tick.move(to: CGPoint(x: top.x + sin(turn) * 1.6, y: top.y - cos(turn) * 1.6))
-        tick.addLine(to: CGPoint(x: top.x + sin(turn) * 3.6, y: top.y - cos(turn) * 3.6))
-        ctx.stroke(tick, with: .color(Color(red: 0.92, green: 0.88, blue: 0.82).opacity(0.85)), style: StrokeStyle(lineWidth: 0.8, lineCap: .round))
+        ctx.fill(cap, with: .radialGradient(Gradient(colors: [Color(white: 0.25), Color(white: 0.1)]),
+                                            center: CGPoint(x: top.x + toLight.dx * 2, y: top.y + toLight.dy * 2), startRadius: 0, endRadius: cr * 1.2))
+        // Knurled edge, turning with the knob.
+        for k in 0..<40 {
+            let a = pointer + Double(k) / 40 * 2 * .pi
+            let d = dir(a)
+            var ridge = Path()
+            ridge.move(to: CGPoint(x: top.x + d.dx * (cr - 1.1), y: top.y + d.dy * (cr - 1.1)))
+            ridge.addLine(to: CGPoint(x: top.x + d.dx * cr, y: top.y + d.dy * cr))
+            let lit = Double(d.dx * toLight.dx + d.dy * toLight.dy)
+            ctx.stroke(ridge, with: .color(.white.opacity(0.05 + 0.16 * max(0, lit))), lineWidth: 0.35)
+        }
+        let p = dir(pointer)
+        var line = Path()
+        line.move(to: CGPoint(x: top.x + p.dx * cr * 0.25, y: top.y + p.dy * cr * 0.25))
+        line.addLine(to: CGPoint(x: top.x + p.dx * (cr - 1.5), y: top.y + p.dy * (cr - 1.5)))
+        ctx.stroke(line, with: .color(Color(red: 0.97, green: 0.93, blue: 0.85).opacity(0.92)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
     }
 
     private func drawTop(_ ctx: inout GraphicsContext, toLight: CGVector, la: Double, I: Double, glint: CGFloat = 0, part: TopPart) {
@@ -774,7 +823,8 @@ struct DeckLayer: View {
         let c0 = T.bodyStart + T.endCap, c1 = T.bodyEnd - T.endCap
         let railFront = -T.bodyOuter + T.railDepth
         // The shelf reaches back under the rail, so its grain fills the roll between them.
-        let shelfRect = CGRect(x: c0 - 1.5, y: railFront - 3, width: c1 - c0 + 3, height: T.bodyThickness - T.railDepth + 4)
+        // The shelf runs back under the whole rail, so no tilt can open a gap between the two levels.
+        let shelfRect = CGRect(x: c0 - 1.5, y: -T.bodyOuter, width: c1 - c0 + 3, height: T.bodyThickness + 1)
         switch part {
         case .pocket:
             ctx.clip(to: DeckLayer.pocket())
@@ -783,6 +833,7 @@ struct DeckLayer: View {
             ctx.clip(to: DeckLayer.pocket(), options: .inverse)
         case .rail:
             ctx.clip(to: Path(CGRect(x: c0, y: railFront, width: c1 - c0, height: T.bodyThickness)), options: .inverse)
+            ctx.clip(to: DeckLayer.pocket(), options: .inverse)
         }
 
         ctx.drawLayer { l in

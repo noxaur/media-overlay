@@ -23,7 +23,7 @@ public final class OverlayController: OverlayInputHandler {
     private enum Grab {
         case none, window(offset: CGVector), platter(lastAngle: Double), tab(start: CGPoint, startCenter: CGPoint, item: TabLayout.Item?)
         // PROTOTYPE vinyl skin.
-        case arm, deckBody(offset: Double), dial, deckButton(Int)
+        case arm, deckBody(offset: Double), dial, deckButton(Int), volume(lastAngle: Double)
     }
     private var grab: Grab = .none
     private var mouseDownAt: CGPoint = .zero
@@ -43,6 +43,9 @@ public final class OverlayController: OverlayInputHandler {
     /// When a click elsewhere last closed the dropdown, so the same click landing on the icon doesn't reopen it.
     private var closedByClickAwayAt: Double = -1
     private static let menubarKey = "livesInMenubar"
+    /// The system volume, turned by the deck's knob.
+    private lazy var volume: OutputVolume? = platform.makeVolume()
+    private var lastVolumeRead: Double = -1
     private static let cdKey = "prefersCD"
     private static let pictureDiscKey = "pictureDisc"
 
@@ -110,6 +113,12 @@ public final class OverlayController: OverlayInputHandler {
             model.menubarIconOpacity = 0
         }
 
+        // Keep the knob where the system volume is (it changes from the keyboard too), unless a hand is on it.
+        if model.vinyl, now - lastVolumeRead > 0.3 {
+            lastVolumeRead = now
+            if case .volume = grab {} else { model.outputLevel = volume?.level }
+        }
+
         if scrollReleaseAt > 0 && now > scrollReleaseAt {
             scrollReleaseAt = 0
             model.deck.release()
@@ -135,7 +144,7 @@ public final class OverlayController: OverlayInputHandler {
         model.dark = surface.prefersDark
         model.tick(dt: dt,
                    edgeLean: edgeLean(center),
-                   cursor: model.dock.isTucked ? nil : rel,
+                   cursor: model.dock.isTucked || overDeckControls(rel) ? nil : rel,
                    pressPoint: pressPoint)
     }
 
@@ -148,6 +157,14 @@ public final class OverlayController: OverlayInputHandler {
         guard model.vinyl, model.deckPresence.x > 0.5 else { return false }
         let a = model.deckAngle.x
         return Turntable.hitsBody(rel, angle: a) || Turntable.hitsKnob(rel, angle: a) || Turntable.hitsArm(rel, angle: a, stylus: CGFloat(model.armTravel.x))
+    }
+
+    /// Over the deck's body, keys, knob or motor: hold the tilt still so they don't move under the pointer.
+    private func overDeckControls(_ rel: CGVector) -> Bool {
+        guard model.vinyl, model.dock == .free, model.deckPresence.x > 0.5 else { return false }
+        let a = model.deckAngle.x
+        return Turntable.hitsBody(rel, angle: a) || Turntable.hitsDial(rel, angle: a) || Turntable.hitsKnob(rel, angle: a)
+            || Turntable.button(at: rel, angle: a) != nil
     }
 
     private func tabItem(at p: CGPoint) -> TabLayout.Item? { TabLayout.item(atY: -(p.y - cy.x)) }
@@ -210,7 +227,13 @@ public final class OverlayController: OverlayInputHandler {
                 model.pressedDeckButton = b
                 return
             }
-            if Turntable.hitsDial(rel, angle: a) || Turntable.hitsKnob(rel, angle: a) {
+            if Turntable.hitsDial(rel, angle: a) {
+                // The volume knob: turn it. A click without turning still starts and stops, like a push knob.
+                grab = .volume(lastAngle: Turntable.dialAngle(at: rel, angle: a))
+                surface.setCursor(.grabbing)
+                return
+            }
+            if Turntable.hitsKnob(rel, angle: a) {
                 grab = .dial
                 return
             }
@@ -287,6 +310,12 @@ public final class OverlayController: OverlayInputHandler {
             // Keep the angle continuous so it never spins the long way round.
             model.deckAngleGoal = goal + 2 * .pi * ((model.deckAngleGoal - goal) / (2 * .pi)).rounded()
         case .dial: break
+        case .volume(let last):
+            let c = CGPoint(x: cx.x, y: cy.x)
+            let ang = Turntable.dialAngle(at: CGVector(dx: p.x - c.x, dy: p.y - c.y), angle: model.deckAngle.x)
+            let delta = remainder(ang - last, 2 * .pi)
+            setVolume((model.outputLevel ?? model.knob.x) + delta / Turntable.dialSweep)
+            grab = .volume(lastAngle: ang)
         case .deckButton: if moved { model.pressedDeckButton = nil }
         case .tab(let start, let sc, _):
             model.pressedButton = nil
@@ -333,6 +362,8 @@ public final class OverlayController: OverlayInputHandler {
             model.deckAngleGoal = (model.deckAngleGoal / q).rounded() * q
         case .dial:
             if !moved { model.deck.togglePlay() }
+        case .volume:
+            if !moved { model.deck.togglePlay() }
         case .deckButton(let b):
             model.pressedDeckButton = nil
             if !moved { b == 0 ? model.deck.previous() : model.deck.next() }
@@ -355,6 +386,14 @@ public final class OverlayController: OverlayInputHandler {
 
     public func scrolled(_ e: ScrollEvent) {
         guard !model.dock.isTucked else { return }
+        let mouse = platform.mouseLocation
+        if model.vinyl && model.dock == .free && model.deckPresence.x > 0.5,
+           Turntable.hitsDial(CGVector(dx: mouse.x - cx.x, dy: mouse.y - cy.x), angle: model.deckAngle.x) {
+            // Scrolling over the knob turns it.
+            let d = (e.precise ? e.dy : e.dy * 8) - (e.precise ? e.dx : e.dx * 8)
+            setVolume((model.outputLevel ?? model.knob.x) + d * 0.006)
+            return
+        }
         // Two-finger swipe nudges the record like a finger on the edge.
         let dx = e.precise ? e.dx : e.dx * 8
         let dy = e.precise ? e.dy : e.dy * 8
@@ -578,6 +617,13 @@ public final class OverlayController: OverlayInputHandler {
         } else {
             unstash()
         }
+    }
+
+    private func setVolume(_ v: Double) {
+        guard let volume else { return }
+        let level = min(1, max(0, v))
+        volume.set(level)
+        model.outputLevel = level
     }
 
     public func toggleVinyl() {

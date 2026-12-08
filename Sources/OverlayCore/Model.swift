@@ -118,6 +118,10 @@ public final class Model {
     public var armParked = false
     /// The front button being held down (0 previous, 1 next).
     public var pressedDeckButton: Int?
+    /// The system output volume (0…1), or nil when there's no volume to turn.
+    public var outputLevel: Double?
+    /// The volume knob's position, 0…1, following `outputLevel`.
+    public var knob = Spring(x: 0.5)
     /// The start dial on the deck: 0 off, 1 on.
     public var dialTurn = Spring(x: 0)
 
@@ -176,8 +180,10 @@ public final class Model {
             let k = max(near, far * (1 - near))
             let nx = max(-1.4, min(1.4, Double(c.dx) / r))
             let ny = max(-1.4, min(1.4, Double(c.dy) / r))
-            targetY += (10 + 12 * near) * nx * k
-            targetX += (10 + 12 * near) * ny * k
+            // The turntable tilts far less under the cursor than the CD, so its controls stay put to click.
+            let gain = vinyl ? 0.35 : 1.0
+            targetY += (10 + 12 * near) * nx * k * gain
+            targetX += (10 + 12 * near) * ny * k * gain
             hoverAmount.step(to: near, dt: dt, omega: 8)
         } else {
             hoverAmount.step(to: 0, dt: dt, omega: 6)
@@ -226,6 +232,7 @@ public final class Model {
             armTravel.step(to: travel, dt: dt, omega: armHeld == nil ? 7 : 30, damping: 1)
         }
         dialTurn.step(to: deck.isPlaying ? 1 : 0, dt: dt, omega: 14, damping: 1)
+        knob.step(to: outputLevel ?? 0.5, dt: dt, omega: 22, damping: 1)
         // Like a damped cue lever: the arm snaps up, then sinks slowly into the groove.
         armLift.step(to: lift, dt: dt, omega: lift > armLift.x ? 16 : 5.5, damping: 1)
     }
