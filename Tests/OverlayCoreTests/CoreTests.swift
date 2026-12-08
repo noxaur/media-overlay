@@ -127,6 +127,23 @@ import Testing
         #expect(model.discAngle > 0)    // playing, so the record turns
     }
 
+    @Test func stylusStaysInTheGrooveThroughAShortTrack() {
+        let media = FakeMedia()
+        media.duration = 15; media.elapsed = 0
+        media.info = TrackInfo(title: "Short", artist: "Band", artwork: nil)
+        let model = Model(media: media)
+        model.vinyl = true
+        model.armTravel.x = Double(Turntable.stylus(progress: 0)); model.armLift.x = 0     // already playing
+        let dt = 1.0 / 60
+        var highest = 0.0
+        for i in 0..<Int(14 / dt) {
+            media.elapsed = Double(i) * dt
+            model.tick(dt: dt, edgeLean: .zero, cursor: nil, pressPoint: nil)
+            highest = max(highest, model.armLift.x)
+        }
+        #expect(highest < 0.05)     // a fast glide isn't a jump: the arm stays down
+    }
+
     @Test func clockExtrapolatesWhilePlaying() {
         var c = PlaybackClock()
         c.duration = 100

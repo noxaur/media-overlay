@@ -230,7 +230,9 @@ public final class Model {
             travel = groove; settled = deck.isPlaying ? 0 : 1   // cued up while paused
         }
         // A cue lever's order: lift, then glide while raised, then set down within half a point of the groove.
-        let away = armHeld == nil && abs(armTravel.x - travel) > 0.5
+        // A critically damped spring trails a steady glide by 2·speed/omega, so a short track's lag isn't a jump.
+        let glide = deck.isPlaying && deck.duration > 0 ? Double(Turntable.grooveOuter - Turntable.grooveInner) / deck.duration : 0
+        let away = armHeld == nil && abs(armTravel.x - travel) > 0.5 + 2 * glide / 7
         let lift = away ? 1 : settled
         if away && armLift.x < 0.85 {
             armTravel.v = 0                                   // the carriage waits for the arm to come up

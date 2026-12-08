@@ -131,6 +131,12 @@ public enum Turntable {
         return atan2(Double(p.along - dialAlong), Double(p.out - dialOut - dialLift))
     }
 
+    /// Within a few points of the knob's centre, where the pointer's angle round it is unreliable.
+    public static func nearDialCentre(_ rel: CGVector, angle: Double) -> Bool {
+        let p = local(rel, angle: angle)
+        return hypot(p.along - dialAlong, p.out - dialOut - dialLift) < 3
+    }
+
     public static func hitsDial(_ rel: CGVector, angle: Double) -> Bool {
         let p = local(rel, angle: angle)
         return hypot(p.along - dialAlong, p.out - dialOut - dialLift) <= dialRadius + 3

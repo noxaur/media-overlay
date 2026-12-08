@@ -46,6 +46,8 @@ public final class OverlayController: OverlayInputHandler {
     /// The system volume, turned by the deck's knob.
     private lazy var volume: OutputVolume? = platform.makeVolume()
     private var lastVolumeRead: Double = -1
+    /// The level the knob was last turned to, and when: a turn goes on from there, not from a stepped device's rounding.
+    private var volumeIntent: (level: Double, at: Double)?
     private var flagWatch: AnyObject?
     /// The flags the dropdown was built from.
     private var panelFlags: [Bool] = []
@@ -244,6 +246,8 @@ public final class OverlayController: OverlayInputHandler {
                 // Keep the grab point where it is on the arm, so taking hold doesn't move the stylus.
                 grab = .arm(offset: CGFloat(model.armTravel.x) - Turntable.local(rel, angle: a).along)
                 model.armHeld = model.armTravel.x
+                // Let go of a scroll wind first, so its delayed seek can't undo the cue.
+                if scrollReleaseAt > 0 { scrollReleaseAt = 0; model.deck.release(); model.handOn = false }
                 surface.setCursor(.grabbing)
                 return
             }
@@ -315,10 +319,11 @@ public final class OverlayController: OverlayInputHandler {
             // Only a real turn changes the volume: below the drag threshold it's still a click.
             guard moved else { break }
             let c = CGPoint(x: cx.x, y: cy.x)
-            let ang = Turntable.dialAngle(at: CGVector(dx: p.x - c.x, dy: p.y - c.y), angle: model.deckAngle.x)
-            if let last {
-                setVolume((model.outputLevel ?? model.knob.x) + remainder(ang - last, 2 * .pi) / Turntable.dialSweep)
-            }
+            let rel = CGVector(dx: p.x - c.x, dy: p.y - c.y)
+            // Right over the knob's centre the angle means nothing (crossing it flips it half a turn): start afresh past it.
+            guard !Turntable.nearDialCentre(rel, angle: model.deckAngle.x) else { grab = .volume(lastAngle: nil); break }
+            let ang = Turntable.dialAngle(at: rel, angle: model.deckAngle.x)
+            if let last { turnVolume(by: remainder(ang - last, 2 * .pi) / Turntable.dialSweep) }
             grab = .volume(lastAngle: ang)
         case .deckButton: if moved { model.pressedDeckButton = nil }
         case .tab(let start, let sc, _):
@@ -397,10 +402,11 @@ public final class OverlayController: OverlayInputHandler {
            Turntable.hitsDial(CGVector(dx: mouse.x - cx.x, dy: mouse.y - cy.x), angle: model.deckAngle.x) {
             // Scrolling over the knob turns it.
             let d = (e.precise ? e.dy : e.dy * 8) - (e.precise ? e.dx : e.dx * 8)
-            setVolume((model.outputLevel ?? model.knob.x) + d * 0.006)
+            turnVolume(by: d * 0.006)
             return
         }
         guard model.flags.isOn(.scrollToWind) else { return }
+        if case .arm = grab { return }     // momentum scrolling mustn't wind the record under a held arm
         // Two-finger swipe nudges the record like a finger on the edge.
         let dx = e.precise ? e.dx : e.dx * 8
         let dy = e.precise ? e.dy : e.dy * 8
@@ -646,9 +652,13 @@ public final class OverlayController: OverlayInputHandler {
         }
     }
 
-    private func setVolume(_ v: Double) {
+    private func turnVolume(by d: Double) {
         guard let volume else { return }
-        volume.set(min(1, max(0, v)))
+        // Go on from the last turn while it's fresh; otherwise from what the output says now (it may have changed from the keyboard).
+        let base = volumeIntent.flatMap { now - $0.at < 0.4 ? $0.level : nil } ?? volume.level ?? model.knob.x
+        let v = min(1, max(0, base + d))
+        volumeIntent = (v, now)
+        volume.set(v)
         // Show what the output actually took; a fixed-volume output reports no level.
         model.outputLevel = volume.level
     }
