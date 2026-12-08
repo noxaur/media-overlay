@@ -9,9 +9,14 @@ public struct Spring {
     public var v: Double = 0
     public init(x: Double) { self.x = x }
     public mutating func step(to target: Double, dt: Double, omega: Double, damping: Double = 1) {
-        let a = omega * omega * (target - x) - 2 * damping * omega * v
-        v += a * dt
-        x += v * dt
+        // Explicit steps go unstable once omega·dt gets large (a stiff spring on a slow frame): substep.
+        let n = max(1, Int((omega * dt / 0.2).rounded(.up)))
+        let h = dt / Double(n)
+        for _ in 0..<n {
+            let a = omega * omega * (target - x) - 2 * damping * omega * v
+            v += a * h
+            x += v * h
+        }
     }
 }
 

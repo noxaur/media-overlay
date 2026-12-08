@@ -49,6 +49,8 @@ public enum Turntable {
     public static var grooveOuter: CGFloat { r * 0.955 }
     public static var grooveInner: CGFloat { r * 0.49 }
     public static var rest: CGFloat { r * 1.12 }
+    /// Set down inside this the arm lands on the record; beyond it, on its rest. Halfway from the outer groove to the rim.
+    public static var dropLimit: CGFloat { (grooveOuter + r) / 2 }
     public static var labelRadius: CGFloat { r * 0.41 }
     /// The smooth run-out between the last groove and the label.
     public static var runOut: CGFloat { r * 0.445 }

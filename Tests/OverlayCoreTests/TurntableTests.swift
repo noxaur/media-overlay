@@ -51,6 +51,24 @@ import Testing
         #expect(Turntable.dialOut + Turntable.dialRadius < Turntable.bodyOuter)
     }
 
+    @Test func stiffSpringStaysStableOnSlowFrames() {
+        // The held arm uses omega 30; frames can be 1/20 s. Explicit Euler blew up here.
+        var sp = Spring(x: 0)
+        var peak = 0.0
+        for _ in 0..<60 {
+            sp.step(to: 5, dt: 1.0 / 20, omega: 30, damping: 1)
+            peak = max(peak, abs(sp.x))
+        }
+        #expect(peak <= 5.0001)
+        #expect(abs(sp.x - 5) < 0.01)
+    }
+
+    @Test func armDropBoundarySitsBetweenOuterGrooveAndRim() {
+        #expect(Turntable.dropLimit > Turntable.grooveOuter)
+        #expect(Turntable.dropLimit < Metrics.discDiameter / 2)
+        #expect(Turntable.rest > Turntable.dropLimit)
+    }
+
     @Test func progressMapsAcrossTheGrooves() {
         #expect(abs(Turntable.progress(stylus: Turntable.stylus(progress: 0.25)) - 0.25) < 1e-9)
         #expect(Turntable.stylus(progress: 0) > Turntable.stylus(progress: 1))

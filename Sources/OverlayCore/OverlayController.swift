@@ -23,7 +23,7 @@ public final class OverlayController: OverlayInputHandler {
     private enum Grab {
         case none, window(offset: CGVector), platter(lastAngle: Double), tab(start: CGPoint, startCenter: CGPoint, item: TabLayout.Item?)
         // The vinyl turntable.
-        case arm, deckBody(offset: Double), dial, deckButton(Int), volume(lastAngle: Double)
+        case arm(offset: CGFloat), deckBody(offset: Double), dial, deckButton(Int), volume(lastAngle: Double?)
     }
     private var grab: Grab = .none
     private var mouseDownAt: CGPoint = .zero
@@ -231,7 +231,7 @@ public final class OverlayController: OverlayInputHandler {
             }
             if Turntable.hitsDial(rel, angle: a) {
                 // The volume knob: turn it. A click without turning still starts and stops, like a push knob.
-                grab = .volume(lastAngle: Turntable.dialAngle(at: rel, angle: a))
+                grab = .volume(lastAngle: nil)     // no turning until the pointer has really moved
                 surface.setCursor(.grabbing)
                 return
             }
@@ -241,7 +241,8 @@ public final class OverlayController: OverlayInputHandler {
             }
             if Turntable.hitsArm(rel, angle: a, stylus: CGFloat(model.armTravel.x)) {
                 // Lift the arm off the record to move it, like cueing by hand.
-                grab = .arm
+                // Keep the grab point where it is on the arm, so taking hold doesn't move the stylus.
+                grab = .arm(offset: CGFloat(model.armTravel.x) - Turntable.local(rel, angle: a).along)
                 model.armHeld = model.armTravel.x
                 surface.setCursor(.grabbing)
                 return
@@ -298,14 +299,12 @@ public final class OverlayController: OverlayInputHandler {
             model.deck.turn(by: -delta)
             pressPoint = rel
             grab = .platter(lastAngle: a)
-        case .arm:
+        case .arm(let offset):
+            // A lifted arm plays nothing: it only moves. Where it's set down decides what happens.
             let c = CGPoint(x: cx.x, y: cy.x)
             let rel = CGVector(dx: p.x - c.x, dy: p.y - c.y)
-            let a = min(max(Turntable.local(rel, angle: model.deckAngle.x).along, Turntable.grooveInner), Turntable.rest)
+            let a = min(max(Turntable.local(rel, angle: model.deckAngle.x).along + offset, Turntable.grooveInner), Turntable.rest)
             model.armHeld = Double(a)
-            if a <= Turntable.grooveOuter + 2, model.deck.duration > 0 {
-                model.deck.scrub(to: Turntable.progress(stylus: min(a, Turntable.grooveOuter)) * model.deck.duration)
-            }
         case .deckBody(let off):
             let c = CGPoint(x: cx.x, y: cy.x)
             let goal = atan2(Double(p.y - c.y), Double(p.x - c.x)) + off
@@ -313,10 +312,13 @@ public final class OverlayController: OverlayInputHandler {
             model.deckAngleGoal = goal + 2 * .pi * ((model.deckAngleGoal - goal) / (2 * .pi)).rounded()
         case .dial: break
         case .volume(let last):
+            // Only a real turn changes the volume: below the drag threshold it's still a click.
+            guard moved else { break }
             let c = CGPoint(x: cx.x, y: cy.x)
             let ang = Turntable.dialAngle(at: CGVector(dx: p.x - c.x, dy: p.y - c.y), angle: model.deckAngle.x)
-            let delta = remainder(ang - last, 2 * .pi)
-            setVolume((model.outputLevel ?? model.knob.x) + delta / Turntable.dialSweep)
+            if let last {
+                setVolume((model.outputLevel ?? model.knob.x) + remainder(ang - last, 2 * .pi) / Turntable.dialSweep)
+            }
             grab = .volume(lastAngle: ang)
         case .deckButton: if moved { model.pressedDeckButton = nil }
         case .tab(let start, let sc, _):
@@ -344,19 +346,21 @@ public final class OverlayController: OverlayInputHandler {
             if !moved { model.deck.togglePlay(); target = CGPoint(x: cx.x, y: cy.x); return }
             settle(afterThrowWith: velocity)
         case .arm:
-            let a = model.armHeld ?? model.armTravel.x
+            let a = CGFloat(model.armHeld ?? model.armTravel.x)
             model.armHeld = nil
-            model.deck.release()
             if !moved {
                 model.deck.togglePlay()
-            } else if a > Double(Turntable.grooveOuter) + 6 {
-                // Put back on its rest: the music stops.
+            } else if a > Turntable.dropLimit {
+                // Put back on its rest: the music stops where it was.
                 model.armParked = true
                 if model.deck.isPlaying { model.deck.togglePlay() }
-            } else if !model.deck.isPlaying {
-                // Set down in the groove: it plays from there.
+            } else {
+                // Set down on the record: it plays from that groove (anywhere past the outer groove means the start).
                 model.armParked = false
-                model.deck.togglePlay()
+                if model.deck.duration > 0 {
+                    model.deck.seek(to: Turntable.progress(stylus: min(a, Turntable.grooveOuter)) * model.deck.duration)
+                }
+                if !model.deck.isPlaying { model.deck.togglePlay() }
             }
         case .deckBody:
             // Settles square on the nearest side.
@@ -644,9 +648,9 @@ public final class OverlayController: OverlayInputHandler {
 
     private func setVolume(_ v: Double) {
         guard let volume else { return }
-        let level = min(1, max(0, v))
-        volume.set(level)
-        model.outputLevel = level
+        volume.set(min(1, max(0, v)))
+        // Show what the output actually took; a fixed-volume output reports no level.
+        model.outputLevel = volume.level
     }
 
     /// The record's look comes from flags: vinyl on its turntable (macOS draws it; elsewhere it stays a CD),
