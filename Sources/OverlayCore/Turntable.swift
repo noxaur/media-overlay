@@ -2,6 +2,7 @@ import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics
 #endif
+import PlatformInterface   // CGVector on Linux
 
 /// The vinyl turntable, laid out like a wall-mounted linear-tracking deck.
 /// The body hangs on the wall behind the record, over its back edge; the arm comes out of a slot in the
