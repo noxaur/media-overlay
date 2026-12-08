@@ -218,7 +218,8 @@ public final class Model {
         }
         armTravel.step(to: travel, dt: dt, omega: armHeld == nil ? 7 : 30, damping: 1)
         dialTurn.step(to: deck.isPlaying ? 1 : 0, dt: dt, omega: 14, damping: 1)
-        armLift.step(to: lift, dt: dt, omega: 9, damping: 1)
+        // Like a damped cue lever: the arm snaps up, then sinks slowly into the groove.
+        armLift.step(to: lift, dt: dt, omega: lift > armLift.x ? 16 : 5.5, damping: 1)
     }
 
     public func toggleDayCycle() {
