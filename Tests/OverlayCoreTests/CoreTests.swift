@@ -180,3 +180,52 @@ import Accelerate
     }
 }
 #endif
+
+@Suite struct FeatureFlagTests {
+    let mac = FeatureFlag("macOnly", title: "Mac", platforms: [.macOS], default: true)
+    let both = FeatureFlag("both", title: "Both", default: false)
+    let linux = FeatureFlag("linuxOnly", title: "Linux", platforms: [.linux], default: true)
+
+    @Test func platformSpecificFlagsAreOffElsewhere() {
+        let store = MemoryPreferences()
+        let onMac = FeatureFlags(store: store, platform: .macOS, flags: [mac, both, linux])
+        #expect(onMac.isOn(mac))
+        #expect(!onMac.isOn(linux))
+        #expect(onMac.available.map(\.id) == ["both", "macOnly"])   // agnostic first
+        #expect(onMac.elsewhere.map(\.id) == ["linuxOnly"])
+        onMac.set(linux, false)
+        #expect(store.value("flag.linuxOnly") == nil)
+
+        let onLinux = FeatureFlags(store: store, platform: .linux, flags: [mac, both, linux])
+        #expect(onLinux.isOn(linux))
+        #expect(!onLinux.isOn(mac))
+    }
+
+    @Test func onlyChangesAreStoredAndResetForgetsThem() {
+        let store = MemoryPreferences()
+        let flags = FeatureFlags(store: store, platform: .linux, flags: [both])
+        var calls = 0
+        let token = flags.observe { calls += 1 }
+        flags.set(both, false)                       // already the default
+        #expect(calls == 0 && store.value("flag.both") == nil)
+        flags.toggle(both)
+        #expect(flags.isOn(both) && flags.isChanged(both) && store.value("flag.both") == true)
+        flags.resetAll()
+        #expect(!flags.isOn(both) && !flags.anyChanged && store.value("flag.both") == nil)
+        #expect(calls == 2)
+        withExtendedLifetime(token) {}
+    }
+
+    @Test func environmentOverridesLastOneRunAndAreNotSaved() {
+        let store = MemoryPreferences()
+        let run = FeatureFlags(store: store, platform: .linux, flags: [both], environment: ["MO_FLAG_both": "1"])
+        #expect(run.isOn(both))
+        #expect(store.value("flag.both") == nil)
+        #expect(run.isLocked(both))
+        run.toggle(both)
+        run.resetAll()
+        #expect(run.isOn(both) && !run.isChanged(both))
+        #expect(store.value("flag.both") == nil)
+        #expect(!FeatureFlags(store: store, platform: .linux, flags: [both], environment: [:]).isOn(both))
+    }
+}

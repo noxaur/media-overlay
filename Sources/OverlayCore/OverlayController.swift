@@ -39,6 +39,9 @@ public final class OverlayController: OverlayInputHandler {
     /// When a click elsewhere last closed the dropdown, so the same click landing on the icon doesn't reopen it.
     private var closedByClickAwayAt: Double = -1
     private static let menubarKey = "livesInMenubar"
+    private var flagWatch: AnyObject?
+    /// The flags the dropdown was built from.
+    private var panelFlags: [Bool] = []
 
     private var r: CGFloat { Metrics.discDiameter / 2 }
 
@@ -66,6 +69,8 @@ public final class OverlayController: OverlayInputHandler {
             surface.show()
             if ProcessInfo.processInfo.environment["MO_START_STASHED"] != nil { toggleStash() }
         }
+
+        flagWatch = model.flags.observe { [weak self] in self?.flagsChanged() }
 
         // Runs while the surface is hidden too, so the menu bar icon keeps spinning.
         platform.startFrameClock { [weak self] t in self?.frame(at: t) }
@@ -275,7 +280,7 @@ public final class OverlayController: OverlayInputHandler {
     }
 
     public func scrolled(_ e: ScrollEvent) {
-        guard !model.dock.isTucked else { return }
+        guard !model.dock.isTucked, model.flags.isOn(.scrollToWind) else { return }
         // Two-finger swipe nudges the record like a finger on the edge.
         let dx = e.precise ? e.dx : e.dx * 8
         let dy = e.precise ? e.dy : e.dy * 8
@@ -296,6 +301,7 @@ public final class OverlayController: OverlayInputHandler {
         case .character("h"): toggleStash()
         case .character("m"): toggleMenubar()
         case .character("q"): platform.quit()
+        case .character(",") where platform.hasSettings: platform.openSettings()
         case .character: return false
         }
         return true
@@ -366,8 +372,7 @@ public final class OverlayController: OverlayInputHandler {
             item.onClick = { [weak self] in self?.menubarClicked() }
             item.onContextMenu = { [weak self] in self?.contextMenu() ?? [] }
             statusItem = item
-            statusPanel = platform.makeStatusPanel()
-            statusPanel?.input = self
+            makeStatusPanel()
         }
         model.dock = .menubar
         menubarOpen = false
@@ -451,6 +456,25 @@ public final class OverlayController: OverlayInputHandler {
 
     private func endClickAway() { clickAway = nil }
 
+    private var currentPanelFlags: [Bool] { [model.flags.isOn(.menubarCard), model.flags.isOn(.liquidGlass)] }
+
+    private func makeStatusPanel() {
+        panelFlags = currentPanelFlags
+        statusPanel = model.flags.isOn(.menubarCard) ? platform.makeStatusPanel() : nil
+        statusPanel?.input = self
+    }
+
+    // MARK: flags
+
+    private func flagsChanged() {
+        // The dropdown is built from flags (whether there is one, what it's made of): rebuild it closed.
+        if statusItem != nil, currentPanelFlags != panelFlags {
+            if menubarOpen { closeToMenubar() }
+            statusPanel?.hide()
+            makeStatusPanel()
+        }
+    }
+
     public func toggleMenubar() {
         if model.dock == .menubar {
             leaveMenubar()
@@ -506,6 +530,23 @@ public final class OverlayController: OverlayInputHandler {
             m.append(MenuEntry(model.dock == .menubar ? "Take out of \(home)" : "Keep in \(home)", shortcut: "m") { [weak self] in
                 self?.toggleMenubar()
             })
+        }
+        m.append(.separator)
+        if platform.hasSettings {
+            m.append(MenuEntry("Settings…", shortcut: ",") { [weak self] in self?.platform.openSettings() })
+        } else {
+            // No settings window here: the flags live in the menu.
+            let flags = model.flags
+            m.append(.label("Feature flags"))
+            for f in flags.available {
+                if flags.isLocked(f) {
+                    m.append(.label("\(f.title): \(flags.isOn(f) ? "on" : "off") (MO_FLAG_\(f.id))"))
+                } else {
+                    m.append(MenuEntry(f.title, checked: flags.isOn(f)) { flags.toggle(f) })
+                }
+            }
+            if flags.anyChanged { m.append(MenuEntry("Reset flags") { flags.resetAll() }) }
+            m.append(.separator)
         }
         m.append(MenuEntry("Quit", shortcut: "q") { [weak self] in self?.platform.quit() })
         return m

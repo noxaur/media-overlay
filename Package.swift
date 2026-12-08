@@ -21,7 +21,7 @@ let package = Package(
         // The StatusNotifierItem and dbusmenu D-Bus server for the tray icon, in C because GVariant is varargs.
         .target(name: "CLinuxShim", dependencies: [.target(name: "CGtk", condition: .when(platforms: [.linux]))]),
         .target(name: "OverlayCore", dependencies: ["PlatformInterface"], swiftSettings: swiftSettings),
-        .target(name: "OverlayUI", dependencies: ["OverlayCore", "PlatformInterface"], swiftSettings: swiftSettings),
+        .target(name: "OverlayUI", dependencies: ["OverlayCore", "PlatformInterface"], exclude: ["Resources"], swiftSettings: swiftSettings),
         .target(name: "MacAdapter", dependencies: ["PlatformInterface"], swiftSettings: swiftSettings),
         .target(name: "LinuxAdapter", dependencies: [
             "PlatformInterface",

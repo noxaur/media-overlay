@@ -62,7 +62,7 @@ public final class CairoScene {
             cairo_rotate(cr, -squashDir)
         }
 
-        let haloAlpha = stashFade * haloFade
+        let haloAlpha = stashFade * haloFade * max(0, min(1, m.scribble.x))
         if haloAlpha > 0.005 {
             cairo_save(cr)
             cairo_scale(cr, scale, scale)
