@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use base64::Engine;
 use dispatch2::DispatchQueue;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-use overlay_core::{MediaController, PlaybackClock, TrackInfo};
+use overlay_core::{MediaController, PlaybackClock, TrackInfo, Trouble};
 use serde_json::Value;
 
 use crate::util::on_main_after;
@@ -44,6 +44,8 @@ struct Inner {
     /// Bumped on every launch so a late exit notice from an old process is ignored.
     generation: Cell<u64>,
     alive: Cell<bool>,
+    /// Set when the bridge is missing or has stopped; cleared by the next line it sends.
+    trouble: Cell<Option<Trouble>>,
 }
 
 pub struct MediaRemoteMedia {
@@ -63,6 +65,7 @@ impl MediaRemoteMedia {
             stdin: RefCell::new(None),
             generation: Cell::new(0),
             alive: Cell::new(true),
+            trouble: Cell::new(None),
         });
         LIVE.with(|l| l.borrow_mut().insert(id, Rc::downgrade(&inner)));
         inner.launch();
@@ -105,6 +108,7 @@ impl Inner {
         }
         let Some(lib) = bridge_path() else {
             eprintln!("MediaRemoteBridge.dylib missing from the app bundle; run scripts/bundle.sh");
+            self.trouble.set(Some(Trouble::NoBridge));
             return;
         };
         let spawned = Command::new("/usr/bin/perl")
@@ -119,6 +123,7 @@ impl Inner {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("could not start the Now Playing bridge: {e}");
+                self.trouble.set(Some(Trouble::NoBridge));
                 return;
             }
         };
@@ -188,6 +193,8 @@ impl Inner {
 fn deliver(id: u64, line: String) {
     let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) else { return };
     let Ok(obj) = serde_json::from_str::<Value>(&line) else { return };
+    // Talking again after a restart.
+    inner.trouble.set(None);
     if obj.get("type").and_then(Value::as_str) == Some("info") {
         inner.apply(&obj);
     }
@@ -203,6 +210,7 @@ fn exited(id: u64, generation: u64) {
         let _ = c.wait();
     }
     *inner.stdin.borrow_mut() = None;
+    inner.trouble.set(Some(Trouble::Reconnecting));
     on_main_after(2.0, move || {
         if let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) {
             inner.launch();
@@ -256,6 +264,10 @@ impl MediaController for MediaRemoteMedia {
             s
         };
         self.inner.send(&format!("seek {s:.3}"));
+    }
+
+    fn trouble(&self) -> Option<Trouble> {
+        self.inner.trouble.get()
     }
 
     fn show_app(&self) {

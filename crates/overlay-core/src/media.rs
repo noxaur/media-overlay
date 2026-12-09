@@ -78,6 +78,11 @@ pub trait MediaController {
     fn has_track(&self) -> bool {
         self.info().title != NOTHING_PLAYING
     }
+
+    /// What is wrong with getting at the music right now, when the adapter knows.
+    fn trouble(&self) -> Option<crate::Trouble> {
+        None
+    }
 }
 
 /// Playback position between updates from the player: the last reported position plus time since, at the playback rate.

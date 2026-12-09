@@ -347,7 +347,8 @@ impl<'a> GpuCanvas<'a> {
                     r.k = [PaintKind::Vinyl as u32, 0, 0, 0];
                     r.c[2] = self.vinyl(&v);
                 }
-                None => return None,
+                // Drawn by `dream` in a pass of its own, never as a plain paint.
+                Some(Material::Dream(_)) | None => return None,
             },
         }
         Some(PaintSpec { rec: r, tex: None })
@@ -520,15 +521,70 @@ impl<'a> GpuCanvas<'a> {
             return;
         }
         if let Paint::Custom(c) = paint {
-            if c.0.material().is_none() {
-                self.custom_fallback(polys, rule, c.0.as_ref());
-                return;
+            match c.0.material() {
+                None => {
+                    self.custom_fallback(polys, rule, c.0.as_ref());
+                    return;
+                }
+                Some(Material::Dream(d)) => {
+                    self.dream(polys, rule, &d, b);
+                    return;
+                }
+                Some(_) => {}
             }
         }
         self.shadowed(b, |c| {
             let ctm = c.state.ctm;
             let alpha = c.state.alpha;
             let Some(spec) = c.paint_spec(paint, &ctm, alpha) else { return };
+            let blend = c.fill_blend(c.state.blend);
+            c.fill_polys(polys, rule, spec, blend);
+        });
+    }
+
+    /// A dream pressing: its shader runs over the shape's bounds into a scratch target of their size, then the
+    /// shape is filled with that like a picture. The parameters go in the words, as `load()` in the shader
+    /// reads them; positions become device pixels, and angles and y turn to the shader's y-up convention.
+    fn dream(&mut self, polys: &[Poly], rule: FillRule, d: &overlay_draw::DreamMaterial, b: IRect) {
+        if b.width() > 8192 || b.height() > 8192 {
+            return;
+        }
+        let Some(src) = self.res.image(&d.record, self.rec) else { return };
+        let Ok(t) = self.res.scratch(b.width() as u32, b.height() as u32) else { return };
+        let ctm = self.state.ctm;
+        let c = ctm.apply(pt(d.center[0] as f64, d.center[1] as f64));
+        let scale = (ctm.a * ctm.d - ctm.b * ctm.c).abs().sqrt() as f32;
+        let words = self.rec.data.words.len() as u32;
+        let floats = [
+            c.x as f32,
+            c.y as f32,
+            d.radius * scale,
+            d.time,
+            d.mix,
+            -d.spin,
+            -d.spin_velocity,
+            d.hover,
+            d.seed,
+            d.tilt[0],
+            d.tilt[1],
+            d.pointer[0],
+            d.pointer[1],
+            d.accent[0],
+            d.accent[1],
+            d.accent[2],
+        ];
+        for v in floats {
+            self.rec.data.word_f(v);
+        }
+        self.rec.data.words.push(d.transition);
+        self.rec.data.word_f(d.light_dir[0]);
+        self.rec.data.word_f(-d.light_dir[1]);
+        self.rec.data.words.push(d.atlas as u32);
+        let origin = (b.x0, b.y0);
+        self.rec.clear(&t, origin);
+        self.rec.pass(&t, origin).cmds.push(Cmd::Dream { style: d.style as u32, src, words });
+        self.shadowed(b, |c| {
+            let spec = GpuCanvas::texture_spec(&t, b.x0 as f64, b.y0 as f64, c.state.alpha, SamplerKind::Clamp);
             let blend = c.fill_blend(c.state.blend);
             c.fill_polys(polys, rule, spec, blend);
         });

@@ -10,6 +10,7 @@ use crate::geom::{Size, Vector};
 use crate::math::Spring;
 use crate::media::{epoch_now, MediaController, NullMedia, TrackInfo};
 use crate::platform::MemoryPreferences;
+use crate::trouble::{self, RecordState};
 use crate::turntable;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +167,19 @@ pub struct Model {
     pub knob: Spring,
     /// The start dial on the deck: 0 off, 1 on.
     pub dial_turn: Spring,
+
+    /// The error record shown instead of the music, if any, and the one before it (`trouble`).
+    pub record: RecordState,
+    /// Seconds the error record has been alive, for its shader's motion. It stands still on "nothing playing"
+    /// unless the pointer is over it, so an idle overlay costs nothing to show.
+    pub record_clock: f64,
+    /// The state the record is about to change to, and since when it has wanted to.
+    pending: (Option<&'static str>, f64),
+    /// Seconds of exact silence while a track plays.
+    silent_for: f64,
+    /// When the last track vanished, and whether one was showing before (for "player gone").
+    lost_track_at: f64,
+    had_track: bool,
 }
 
 impl Default for Model {
@@ -220,6 +234,12 @@ impl Model {
             output_level: None,
             knob: Spring::new(0.5),
             dial_turn: Spring::new(0.0),
+            record: RecordState::MUSIC,
+            record_clock: 0.0,
+            pending: (None, 0.0),
+            silent_for: 0.0,
+            lost_track_at: -1e9,
+            had_track: false,
         }
     }
 
@@ -311,6 +331,68 @@ impl Model {
         self.menubar.step(self.menubar_goal, dt, 10.0, 0.8);
         let scribble_on = self.flags.is_on(FeatureFlag::SCRIBBLE);
         self.scribble.step1(if scribble_on { 1.0 } else { 0.0 }, dt, 9.0);
+        self.step_record(dt);
+    }
+
+    /// Which error record to show, if any. Errors that keep the music away come first; trouble hearing it
+    /// only matters while something plays; then "nothing playing".
+    fn wanted_record(&mut self, dt: f64) -> Option<&'static str> {
+        let playing = self.deck.is_playing();
+        let has_track = self.deck.media.has_track();
+        // Exact silence: denied audio is all zeros, while even a quiet track never is.
+        let mut probe = [0f32; 256];
+        self.audio.latest_samples(&mut probe);
+        let silent = probe.iter().all(|s| *s == 0.0);
+        self.silent_for = if playing && silent { self.silent_for + dt } else { 0.0 };
+        if self.had_track && !has_track {
+            self.lost_track_at = self.t;
+        }
+        self.had_track = has_track;
+
+        if !self.flags.is_on(FeatureFlag::ERROR_RECORDS) || demo() {
+            return None;
+        }
+        if let Some(state) = trouble::forced() {
+            return Some(state);
+        }
+        if let Some(t) = self.deck.media.trouble() {
+            return Some(t.state());
+        }
+        if playing {
+            if let Some(t) = self.audio.trouble() {
+                return Some(t.state());
+            }
+            if self.audio.silence_may_mean_deaf() && self.silent_for > trouble::DEAF_SECONDS {
+                return Some(crate::Trouble::Deaf.state());
+            }
+        }
+        if !has_track {
+            return Some(if self.t - self.lost_track_at < trouble::GONE_SECONDS { "gone" } else { "idle" });
+        }
+        None
+    }
+
+    fn step_record(&mut self, dt: f64) {
+        let still = self.record.now == Some("idle") && self.hover_amount.x < 0.01 && self.record.progress(self.t) >= 1.0;
+        if !still {
+            self.record_clock += dt;
+        }
+        let want = self.wanted_record(dt);
+        if let Some(forced) = trouble::forced().filter(|_| want.is_some()) {
+            // Shown from the first frame, with nothing to change from.
+            self.record = RecordState { now: Some(forced), before: None, since: -1e9, before_since: -1e9 };
+            return;
+        }
+        if want == self.record.now {
+            self.pending = (want, self.t);
+            return;
+        }
+        if self.pending.0 != want {
+            self.pending = (want, self.t);
+        }
+        if self.t - self.pending.1 >= trouble::SETTLE_SECONDS {
+            self.record = RecordState { now: want, before: self.record.now, since: self.t, before_since: self.record.since };
+        }
     }
 
     fn step_deck(&mut self, dt: f64) {

@@ -123,6 +123,7 @@ pub trait SpanShader {
 #[derive(Clone, Debug)]
 pub enum Material {
     Vinyl(VinylMaterial),
+    Dream(DreamMaterial),
 }
 
 /// The record's vinyl (`scene::vinyl::surface`): grooves from a table over the radius, lit by the sky.
@@ -154,6 +155,39 @@ pub struct VinylMaterial {
 
 /// Channels per sample of `VinylMaterial::sums`: grooved, rings, sheen, gap, bead, lead-in.
 pub const VINYL_CHANNELS: usize = 6;
+
+/// A dream pressing (`scene::dream`): a record's raster run through its style's own shader. The renderer
+/// draws the whole disc in a pass of its own and fills the shape with the result.
+/// Positions are in the coordinates the shape is drawn in (y down); `pointer` is in disc units, y up.
+#[derive(Clone, Debug)]
+pub struct DreamMaterial {
+    /// Which shader: the style's place in `scene::dream::STYLES`.
+    pub style: usize,
+    /// The record's raster; with `atlas`, the record being changed to sits beside it (twice as wide).
+    pub record: crate::canvas::Image,
+    pub atlas: bool,
+    pub center: [f32; 2],
+    pub radius: f32,
+    /// Seconds, for the shader's own motion.
+    pub time: f32,
+    /// How far a transition to the second record has got (0...1), and which transition.
+    pub mix: f32,
+    pub transition: u32,
+    /// How far the record has turned and how fast it turns: radians, clockwise on screen.
+    pub spin: f32,
+    pub spin_velocity: f32,
+    /// The disc's tilt in radians (about y, about x), so the shader can aim its view ray.
+    pub tilt: [f32; 2],
+    /// Toward the light across the record (screen x, y), unit length.
+    pub light_dir: [f32; 2],
+    /// The state's colour, straight RGB.
+    pub accent: [f32; 3],
+    /// How much the pointer is over the record (0...1), and where.
+    pub hover: f32,
+    pub pointer: [f32; 2],
+    /// A per-style constant some shaders vary by.
+    pub seed: f32,
+}
 
 /// A `SpanShader` as a paint.
 #[derive(Clone)]

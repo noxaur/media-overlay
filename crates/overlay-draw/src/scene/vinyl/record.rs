@@ -45,7 +45,14 @@ impl Part {
 }
 
 pub fn draw_record(c: &mut dyn Canvas, m: &Model, n: Vec3) {
+    let (shown, opaque) = crate::scene::dream::shown(m);
     for part in Part::ALL {
+        if opaque && matches!(part, Part::Print | Part::Surface | Part::Label) {
+            continue;
+        }
+        if part == Part::Top {
+            crate::scene::dream::draw_shown(c, &shown, pt(0.0, 0.0), t::R);
+        }
         let spin = part.spins();
         if spin {
             c.save();
@@ -65,7 +72,8 @@ pub fn part_key(m: &Model, n: Vec3, part: Part) -> u64 {
     let mut h = 0x84222325CBF29CE4u64 ^ (part as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut f = |v: f64| h = (h ^ ((v * 4096.0).round() as i64 as u64)).wrapping_mul(0x0100_0000_01B3).rotate_left(5);
     let (d, col) = (light.direction, light.color);
-    for v in [d.x, d.y, d.z, col.x, col.y, col.z, light.intensity, light.ambient, m.picture_disc as u8 as f64] {
+    let dream = (part == Part::Top && crate::scene::dream::shown(m).1) as u8 as f64;
+    for v in [d.x, d.y, d.z, col.x, col.y, col.z, light.intensity, light.ambient, m.picture_disc as u8 as f64, dream] {
         f(v);
     }
     match part {
@@ -161,6 +169,10 @@ pub fn draw_part(c: &mut dyn Canvas, m: &Model, n: Vec3, part: Part) {
             draw_printed_label(c, &m.info, label_d, m.picture_disc.then_some(D), tint);
             draw_dust(c, r);
         }
+        Part::Top if crate::scene::dream::shown(m).1 => {
+            // Over an error record there is no paper label: just the spindle.
+            draw_spindle(c, lc, ls, i);
+        }
         Part::Top => {
             // Paper sits a touch below the vinyl: a soft inner shadow round its edge, and a matte sheen.
             c.save();
@@ -176,13 +188,17 @@ pub fn draw_part(c: &mut dyn Canvas, m: &Model, n: Vec3, part: Part) {
             );
             c.restore();
 
-            // The spindle: a satin steel pin, its shadow tucked close on the side away from the light.
-            c.fill_blurred(&circle(-lc * 0.5, -ls * 0.5, 2.4), black(0.5), 0.6);
-            fill(c, &circle(0.0, 0.0, 2.25), radial(pt(lc * 0.9, ls * 0.9), 2.6, &[gray(0.78), gray(0.6), gray(0.42)]));
-            stroke(c, &circle(0.0, 0.0, 2.25 - 0.15), 0.3, black(0.35));
-            fill(c, &circle(lc * 1.4, ls * 1.4, 0.3), white(0.55 + 0.35 * i));
+            draw_spindle(c, lc, ls, i);
         }
     }
+}
+
+/// The spindle: a satin steel pin, its shadow tucked close on the side away from the light.
+fn draw_spindle(c: &mut dyn Canvas, lc: f64, ls: f64, i: f64) {
+    c.fill_blurred(&circle(-lc * 0.5, -ls * 0.5, 2.4), black(0.5), 0.6);
+    fill(c, &circle(0.0, 0.0, 2.25), radial(pt(lc * 0.9, ls * 0.9), 2.6, &[gray(0.78), gray(0.6), gray(0.42)]));
+    stroke(c, &circle(0.0, 0.0, 2.25 - 0.15), 0.3, black(0.35));
+    fill(c, &circle(lc * 1.4, ls * 1.4, 0.3), white(0.55 + 0.35 * i));
 }
 
 /// Polished aluminium: bright arcs facing the light and opposite it, darker between.

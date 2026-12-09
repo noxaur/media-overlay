@@ -42,7 +42,10 @@ struct Follower {
 impl MprisMedia {
     /// Follows whatever playerctl can see. Needs the GLib main loop running to hear anything.
     pub fn new() -> Rc<MprisMedia> {
-        MprisMedia::following(which("playerctl"))
+        let playerctl = which("playerctl");
+        let media = MprisMedia::following(playerctl.clone());
+        media.missing.set(playerctl.is_none());
+        media
     }
 
     /// `playerctl` is the program to run (a stand-in, in tests); None builds one that never listens.
@@ -255,9 +258,12 @@ impl MonitorAudio {
             if recorder.is_some() {
                 *self.recorder.borrow_mut() = recorder;
                 *self.backend.borrow_mut() = Some(name.to_string());
+                self.unheard.set(false);
                 return;
             }
         }
+        // Neither parec nor pw-record is installed, or neither would start.
+        self.unheard.set(true);
     }
 }
 

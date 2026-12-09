@@ -22,18 +22,37 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=shaders");
     let glslc = Command::new("glslc").arg("--version").output().is_ok_and(|o| o.status.success());
-    let mut stale = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
     for (src, defines, name) in SHADERS {
         let dst = out.join(name);
         let checked_in = dir.join("spv").join(name);
         if glslc && compile(&dir, src, defines, &dst) {
             if std::fs::read(&dst).ok() != std::fs::read(&checked_in).ok() {
-                stale.push(*name);
+                stale.push(name.to_string());
             }
             continue;
         }
         std::fs::copy(&checked_in, &dst).unwrap_or_else(|e| panic!("{}: {e}", checked_in.display()));
     }
+    // The dream pressings: one fragment shader each, in the order `shaders/dream/ORDER` gives (which is
+    // the order of overlay-draw's `scene::dream::STYLES`), handed to `pipes` as a list.
+    let order = std::fs::read_to_string(dir.join("dream/ORDER")).expect("shaders/dream/ORDER");
+    let mut list = String::from("pub const DREAMS: &[&[u8]] = &[\n");
+    for id in order.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (src, name) = (format!("dream/{id}.frag"), format!("dream_{id}.frag.spv"));
+        let dst = out.join(&name);
+        let checked_in = dir.join("spv").join(&name);
+        if glslc && compile(&dir, &src, &[], &dst) {
+            if std::fs::read(&dst).ok() != std::fs::read(&checked_in).ok() {
+                stale.push(name.clone());
+            }
+        } else {
+            std::fs::copy(&checked_in, &dst).unwrap_or_else(|e| panic!("{}: {e}", checked_in.display()));
+        }
+        list += &format!("    include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}\")),\n");
+    }
+    list += "];\n";
+    std::fs::write(out.join("dreams.rs"), list).unwrap();
     if !stale.is_empty() {
         println!("cargo:warning=overlay-gpu: checked-in SPIR-V is out of date ({}); run scripts/shaders.sh", stale.join(", "));
     }

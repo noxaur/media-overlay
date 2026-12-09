@@ -50,12 +50,16 @@ impl FeatureFlag {
     pub const VINYL: FeatureFlag = FeatureFlag::new("vinyl", "Vinyl turntable", &[], true);
     /// The cover printed across the whole vinyl, not just its label.
     pub const PICTURE_DISC: FeatureFlag = FeatureFlag::new("pictureDisc", "Picture disc", &[], false);
+    /// When something keeps the music from the record (no player, no bridge, can't hear), it says so with an
+    /// error record of its own instead.
+    pub const ERROR_RECORDS: FeatureFlag = FeatureFlag::new("errorRecords", "Error records", &[], true);
 
     pub const ALL: &'static [FeatureFlag] = &[
         Self::SCRIBBLE,
         Self::SCROLL_TO_WIND,
         Self::VINYL,
         Self::PICTURE_DISC,
+        Self::ERROR_RECORDS,
         Self::MENUBAR_CARD,
         Self::LIQUID_GLASS,
         Self::HYPRLAND_RULES,

@@ -6,6 +6,17 @@ pub trait AudioSource {
     fn sample_rate(&self) -> f64;
     /// Fills `dst` with the most recent `dst.len()` samples (mono).
     fn latest_samples(&self, dst: &mut [f32]);
+
+    /// What is wrong with listening right now, when the adapter knows.
+    fn trouble(&self) -> Option<crate::Trouble> {
+        None
+    }
+
+    /// Whether the system can withhold the audio by delivering silence (macOS does, until System Audio
+    /// Recording is allowed): then exact silence while a track plays means the app can't hear.
+    fn silence_may_mean_deaf(&self) -> bool {
+        false
+    }
 }
 
 /// A lock-free ring of the latest mono samples: one writer (the audio thread), one reader (the frame loop).

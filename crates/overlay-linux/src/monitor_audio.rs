@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use overlay_core::{AudioSource, SampleRing};
+use overlay_core::{AudioSource, SampleRing, Trouble};
 
 use crate::process::StreamingProcess;
 
@@ -23,6 +23,8 @@ pub struct MonitorAudio {
     pub(crate) backend: RefCell<Option<String>>,
     /// Which candidate to try first; moves on when one runs but never delivers audio.
     pub(crate) first: Cell<usize>,
+    /// No recorder could be started last time listening began.
+    pub(crate) unheard: Cell<bool>,
 }
 
 impl MonitorAudio {
@@ -33,6 +35,7 @@ impl MonitorAudio {
             recorder: RefCell::new(None),
             backend: RefCell::new(None),
             first: Cell::new(0),
+            unheard: Cell::new(false),
         })
     }
 
@@ -52,6 +55,10 @@ impl AudioSource for MonitorAudio {
 
     fn latest_samples(&self, dst: &mut [f32]) {
         self.ring.latest(dst);
+    }
+
+    fn trouble(&self) -> Option<Trouble> {
+        self.unheard.get().then_some(Trouble::TapFailed)
     }
 }
 

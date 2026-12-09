@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use block2::{DynBlock, RcBlock};
@@ -29,7 +29,7 @@ use objc2_core_audio_types::{
 };
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
-use overlay_core::{AudioSource, SampleRing};
+use overlay_core::{AudioSource, SampleRing, Trouble};
 
 struct TapState {
     tap: AudioObjectID,
@@ -42,6 +42,8 @@ struct Shared {
     ring: SampleRing,
     sample_rate: AtomicU64,
     state: Mutex<TapState>,
+    /// What went wrong last time listening started (`TROUBLE_*`), written on the control queue.
+    trouble: AtomicU8,
     /// Where the IOProc block runs.
     io_queue: DispatchRetained<DispatchQueue>,
 }
@@ -64,6 +66,7 @@ impl ProcessTapAudio {
             ring: SampleRing::new(),
             sample_rate: AtomicU64::new(48_000f64.to_bits()),
             state: Mutex::new(TapState { tap: kAudioObjectUnknown, aggregate: kAudioObjectUnknown, proc_id: None }),
+            trouble: AtomicU8::new(TROUBLE_NONE),
             io_queue: DispatchQueue::new("media-overlay.tap", Some(&io_attr)),
         });
         let _ = GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility);
@@ -124,7 +127,24 @@ impl AudioSource for ProcessTapAudio {
     fn latest_samples(&self, dst: &mut [f32]) {
         self.shared.ring.latest(dst);
     }
+
+    fn trouble(&self) -> Option<Trouble> {
+        match self.shared.trouble.load(Ordering::Relaxed) {
+            TROUBLE_TAP => Some(Trouble::TapFailed),
+            TROUBLE_NO_OUTPUT => Some(Trouble::NoOutput),
+            _ => None,
+        }
+    }
+
+    /// Until System Audio Recording is allowed, the tap runs but hands over only zeros.
+    fn silence_may_mean_deaf(&self) -> bool {
+        true
+    }
 }
+
+const TROUBLE_NONE: u8 = 0;
+const TROUBLE_TAP: u8 = 1;
+const TROUBLE_NO_OUTPUT: u8 = 2;
 
 fn global_address(selector: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
@@ -137,6 +157,7 @@ fn global_address(selector: u32) -> AudioObjectPropertyAddress {
 impl Shared {
     fn start(self: &Arc<Self>) {
         let mut st = self.state.lock().unwrap();
+        self.trouble.store(TROUBLE_NONE, Ordering::Relaxed);
 
         // A stereo global tap that excludes nothing: all system audio, still played, private to us.
         let description = unsafe {
@@ -152,6 +173,7 @@ impl Shared {
         // SAFETY: valid description, live out pointer.
         if unsafe { AudioHardwareCreateProcessTap(Some(&description), &mut st.tap) } != 0 {
             eprintln!("system audio tap unavailable");
+            self.trouble.store(TROUBLE_TAP, Ordering::Relaxed);
             st.tap = kAudioObjectUnknown;
             return;
         }
@@ -185,12 +207,16 @@ impl Shared {
         let channels = (asbd.mChannelsPerFrame as usize).max(1);
         let interleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0;
 
-        let Some(output_uid) = default_output_uid() else { return };
+        let Some(output_uid) = default_output_uid() else {
+            self.trouble.store(TROUBLE_NO_OUTPUT, Ordering::Relaxed);
+            return;
+        };
         let aggregate = aggregate_description(&output_uid, &uuid.UUIDString().to_string());
         // SAFETY: NSDictionary and CFDictionary are toll-free bridged.
         let cf: &CFDictionary = unsafe { &*(Retained::as_ptr(&aggregate) as *const CFDictionary) };
         if unsafe { AudioHardwareCreateAggregateDevice(cf, NonNull::from(&mut st.aggregate)) } != 0 {
             eprintln!("could not create the tap's aggregate device");
+            self.trouble.store(TROUBLE_TAP, Ordering::Relaxed);
             st.aggregate = kAudioObjectUnknown;
             return;
         }
@@ -217,6 +243,7 @@ impl Shared {
         };
         if status != 0 || unsafe { AudioDeviceStart(st.aggregate, st.proc_id) } != 0 {
             eprintln!("could not start listening to system audio");
+            self.trouble.store(TROUBLE_TAP, Ordering::Relaxed);
         }
     }
 

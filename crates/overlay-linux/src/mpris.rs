@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use overlay_core::media::epoch_now;
-use overlay_core::{MediaController, PlaybackClock, TrackInfo};
+use overlay_core::{MediaController, PlaybackClock, TrackInfo, Trouble};
 
 use crate::process::run_detached;
 
@@ -216,6 +216,8 @@ pub struct MprisMedia {
     pub(crate) state: RefCell<State>,
     /// None when playerctl isn't installed (or, in tests, when it must not run).
     pub(crate) playerctl: Option<PathBuf>,
+    /// Looked for playerctl and it isn't installed (not set for the idle stand-in tests use).
+    pub(crate) missing: std::cell::Cell<bool>,
 }
 
 impl MprisMedia {
@@ -236,6 +238,7 @@ impl MprisMedia {
                 syncing: false,
             }),
             playerctl,
+            missing: std::cell::Cell::new(false),
         }
     }
 
@@ -302,6 +305,10 @@ impl MprisMedia {
 impl MediaController for MprisMedia {
     fn info(&self) -> TrackInfo {
         self.state.borrow().info.clone()
+    }
+
+    fn trouble(&self) -> Option<Trouble> {
+        self.missing.get().then_some(Trouble::NoPlayerctl)
     }
     fn app_name(&self) -> Option<String> {
         self.state.borrow().app_name.clone()

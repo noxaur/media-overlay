@@ -58,9 +58,21 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
         .then(&Transform3D::rotate(m.disc_angle, 0.0, 0.0, 1.0))
         .then(&Transform3D::translate(center.x, center.y, 0.0))
         .then(pose);
+    // An error record, when something keeps the music away: it covers the print, grooves and label, and
+    // turns itself (its shader knows how far), so its layer only follows the pose.
+    let (shown, opaque) = crate::scene::dream::shown(m);
     for part in record::Part::ALL {
         if part == record::Part::Print && !m.picture_disc {
             continue;
+        }
+        if opaque && matches!(part, record::Part::Print | record::Part::Surface | record::Part::Label) {
+            continue;
+        }
+        if part == record::Part::Top && !shown.is_empty() {
+            let reach = overlay_core::turntable::PLATTER_RADIUS + 1.0;
+            let own = Rect::new(center.x - reach, center.y - reach, 2.0 * reach, 2.0 * reach);
+            let spec = LayerSpec { id: "record-dream", bounds: own, transform: *pose, opacity, content_key: None };
+            comp.layer(&spec, &mut |c| crate::scene::dream::draw_shown(c, &shown, center, overlay_core::turntable::R));
         }
         let id = match part {
             record::Part::Base => "record-base",

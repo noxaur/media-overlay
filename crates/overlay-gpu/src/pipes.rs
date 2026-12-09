@@ -1,6 +1,8 @@
 //! The pipelines: fills under each blend mode the GPU does in fixed function, blurs, the compositor's
-//! layer quads, and the 8-bit resolve. All draw without vertex buffers; everything comes from set 0.
+//! layer quads, the 8-bit resolve, and the dream pressings. All draw without vertex buffers; everything
+//! comes from set 0.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use ash::vk;
@@ -12,6 +14,9 @@ macro_rules! spv {
         include_bytes!(concat!(env!("OUT_DIR"), "/", $name))
     };
 }
+
+// `DREAMS`: each dream pressing's fragment shader, in the order of overlay-draw's `scene::dream::STYLES`.
+include!(concat!(env!("OUT_DIR"), "/dreams.rs"));
 
 /// How a fill lands on what is underneath (all premultiplied).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -91,6 +96,9 @@ pub struct Pipes {
     pub composite: vk::Pipeline,
     pub resolve: vk::Pipeline,
     modules: Vec<vk::ShaderModule>,
+    full_v: vk::ShaderModule,
+    /// Made the first time each is drawn: most frames show none, and none shows more than a couple.
+    dreams: RefCell<Vec<Option<vk::Pipeline>>>,
 }
 
 impl Pipes {
@@ -102,6 +110,8 @@ impl Pipes {
             composite: vk::Pipeline::null(),
             resolve: vk::Pipeline::null(),
             modules: Vec::new(),
+            full_v: vk::ShaderModule::null(),
+            dreams: RefCell::new(vec![None; DREAMS.len()]),
         };
         let fill_v = p.module(spv!("fill.vert.spv"))?;
         let fill_f = p.module(spv!("fill.frag.spv"))?;
@@ -129,7 +139,24 @@ impl Pipes {
         p.blur = p.pipeline(full_v, blur_f, target, None)?;
         p.composite = p.pipeline(comp_v, comp_f, target, Some(over))?;
         p.resolve = p.pipeline(full_v, resolve_f, vk::Format::R8G8B8A8_UNORM, None)?;
+        p.full_v = full_v;
         Ok(p)
+    }
+
+    /// The pipeline for dream pressing `style` (overlay-draw's `scene::dream::STYLES` index), made on first
+    /// use; None when there is no such style or it would not build.
+    pub fn dream(&self, style: usize) -> Option<vk::Pipeline> {
+        if let Some(p) = self.dreams.borrow().get(style).copied().flatten() {
+            return Some(p);
+        }
+        let bytes = DREAMS.get(style)?;
+        let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+        let module = unsafe { self.gpu.device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }.ok()?;
+        let pipe = self.pipeline(self.full_v, module, vk::Format::R16G16B16A16_SFLOAT, None);
+        unsafe { self.gpu.device.destroy_shader_module(module, None) };
+        let pipe = pipe.map_err(|e| eprintln!("overlay-gpu: dream pressing {style}: {e}")).ok()?;
+        self.dreams.borrow_mut()[style] = Some(pipe);
+        Some(pipe)
     }
 
     pub fn fill(&self, b: FillBlend) -> vk::Pipeline {
@@ -207,6 +234,9 @@ impl Drop for Pipes {
             }
             for p in [self.blur, self.composite, self.resolve] {
                 d.destroy_pipeline(p, None);
+            }
+            for p in self.dreams.borrow().iter().flatten() {
+                d.destroy_pipeline(*p, None);
             }
             for m in &self.modules {
                 d.destroy_shader_module(*m, None);
