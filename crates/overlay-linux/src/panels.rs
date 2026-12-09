@@ -32,14 +32,19 @@ fn layer_window(namespace: &str, layer: Layer) -> gtk4::Window {
 }
 
 /// Puts a top-left anchored window with its top-left corner at `top_left` (global layout, y down), on the
-/// monitor that holds the middle of `size` there.
-fn place(platform: &LinuxPlatform, window: &gtk4::Window, current: &RefCell<Option<String>>, top_left: Point, size: Size) {
-    window.set_anchor(Edge::Top, true);
-    window.set_anchor(Edge::Left, true);
+/// monitor that holds the middle of `size` there (`margin`: how far over an edge it must be to move to the next).
+pub(crate) fn place(
+    platform: &LinuxPlatform,
+    window: &gtk4::Window,
+    current: &RefCell<Option<String>>,
+    top_left: Point,
+    size: Size,
+    margin: f64,
+) {
     let space = platform.screen_space();
     let center = pt(top_left.x + size.width / 2.0, top_left.y + size.height / 2.0);
     let cur = current.borrow().clone();
-    let Some(mon) = space.monitor_for(center, cur.as_deref(), 0.0) else {
+    let Some(mon) = space.monitor_for(center, cur.as_deref(), margin) else {
         window.set_margin(Edge::Left, top_left.x as i32);
         window.set_margin(Edge::Top, top_left.y as i32);
         return;
@@ -74,10 +79,12 @@ impl CardPanel {
     pub fn new(platform: &Rc<LinuxPlatform>, content: ContentRef) -> Rc<CardPanel> {
         let size = content.size();
         let window = layer_window(CARD_NAMESPACE, Layer::Top);
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Left, true);
         let area = ViewArea::new(platform, content);
         window.set_child(Some(&area.widget));
         window.set_default_size(size.width as i32, size.height as i32);
-        let card = Rc::new(CardPanel {
+        Rc::new(CardPanel {
             platform: Rc::downgrade(platform),
             window,
             area,
@@ -87,8 +94,7 @@ impl CardPanel {
             hiding: Cell::new(false),
             last_draw: Cell::new(None),
             catcher: RefCell::new(None),
-        });
-        card
+        })
     }
 
     /// Redraws the card if it is on screen, at most thirty times a second: its text and bars change slowly.
@@ -151,7 +157,7 @@ impl StatusPanel for SharedCard {
             let bar = platform.main_bar_inset(top_left);
             *card.catcher.borrow_mut() = Some(ClickCatcher::new(&platform, top_left, bar));
         }
-        place(&platform, &card.window, &card.monitor, top_left, card.size);
+        place(&platform, &card.window, &card.monitor, top_left, card.size, 0.0);
         card.window.set_visible(true);
         card.window.present();
         card.area.redraw();
@@ -297,19 +303,17 @@ impl SettingsWindow {
             false
         });
         // The page animates (the marker, the knob): redraw it with the display, up to thirty times a second.
-        {
-            let (a, last) = (Rc::downgrade(&area), Cell::new(0i64));
-            window.add_tick_callback(move |_, clock| {
-                let t = clock.frame_time();
-                if t - last.get() >= 33_000 {
-                    last.set(t);
-                    if let Some(a) = a.upgrade() {
-                        a.redraw();
-                    }
+        let (a, last) = (Rc::downgrade(&area), Cell::new(0i64));
+        window.add_tick_callback(move |_, clock| {
+            let t = clock.frame_time();
+            if t - last.get() >= 33_000 {
+                last.set(t);
+                if let Some(a) = a.upgrade() {
+                    a.redraw();
                 }
-                glib::ControlFlow::Continue
-            });
-        }
+            }
+            glib::ControlFlow::Continue
+        });
         Rc::new(SettingsWindow { window, area })
     }
 
@@ -324,9 +328,5 @@ impl SettingsWindow {
         if self.window.is_visible() {
             self.area.redraw();
         }
-    }
-
-    pub fn is_visible(&self) -> bool {
-        self.window.is_visible()
     }
 }

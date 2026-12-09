@@ -81,20 +81,10 @@ impl ViewArea {
         let view: Rc<dyn crate::gpu::GpuView> = area.clone();
         area.id.set(crate::gpu::register(Rc::downgrade(&view)));
         // Drawn once it is on screen, and again when the screen's density changes.
-        {
-            let a = Rc::downgrade(&area);
-            area.widget.connect_map(move |_| {
-                if let Some(a) = a.upgrade() {
-                    a.redraw();
-                }
-            });
-            let a = Rc::downgrade(&area);
-            area.widget.connect_scale_factor_notify(move |_| {
-                if let Some(a) = a.upgrade() {
-                    a.redraw();
-                }
-            });
-        }
+        let a = Rc::downgrade(&area);
+        area.widget.connect_map(move |_| with(&a, |a| a.redraw()));
+        let a = Rc::downgrade(&area);
+        area.widget.connect_scale_factor_notify(move |_| with(&a, |a| a.redraw()));
         install_input(&area);
         area
     }
@@ -142,78 +132,52 @@ impl ViewArea {
     }
 }
 
+/// Runs `f` on the area unless it is already gone: every handler holds it weakly.
+fn with(area: &Weak<ViewArea>, f: impl FnOnce(&Rc<ViewArea>)) {
+    if let Some(a) = area.upgrade() {
+        f(&a);
+    }
+}
+
 fn install_input(area: &Rc<ViewArea>) {
+    let weak = || Rc::downgrade(area);
     let drag = gtk4::GestureDrag::new();
     drag.set_button(1);
     let start = Rc::new(Cell::new(pt(0.0, 0.0)));
-    {
-        let (a, start) = (Rc::downgrade(area), start.clone());
-        drag.connect_drag_begin(move |_, x, y| {
-            if let Some(a) = a.upgrade() {
-                start.set(pt(x, y));
-                a.send(ViewEvent::Down(pt(x, y)));
-            }
-        });
-    }
-    {
-        let (a, start) = (Rc::downgrade(area), start.clone());
-        drag.connect_drag_update(move |_, dx, dy| {
-            if let Some(a) = a.upgrade() {
-                let s = start.get();
-                a.send(ViewEvent::Drag(pt(s.x + dx, s.y + dy)));
-            }
-        });
-    }
-    {
-        let (a, start) = (Rc::downgrade(area), start.clone());
-        drag.connect_drag_end(move |_, dx, dy| {
-            if let Some(a) = a.upgrade() {
-                let s = start.get();
-                a.send(ViewEvent::Up(pt(s.x + dx, s.y + dy)));
-            }
-        });
-    }
+    let (a, s) = (weak(), start.clone());
+    drag.connect_drag_begin(move |_, x, y| {
+        with(&a, |a| {
+            s.set(pt(x, y));
+            a.send(ViewEvent::Down(pt(x, y)));
+        })
+    });
+    let (a, s) = (weak(), start.clone());
+    drag.connect_drag_update(move |_, dx, dy| with(&a, |a| a.send(ViewEvent::Drag(pt(s.get().x + dx, s.get().y + dy)))));
+    let a = weak();
+    drag.connect_drag_end(move |_, dx, dy| with(&a, |a| a.send(ViewEvent::Up(pt(start.get().x + dx, start.get().y + dy)))));
     area.widget.add_controller(drag);
 
     let motion = gtk4::EventControllerMotion::new();
-    {
-        let a = Rc::downgrade(area);
-        motion.connect_motion(move |_, x, y| {
-            if let Some(a) = a.upgrade() {
-                a.send(ViewEvent::Hover(Some(pt(x, y))));
-            }
-        });
-    }
-    {
-        let a = Rc::downgrade(area);
-        motion.connect_leave(move |_| {
-            if let Some(a) = a.upgrade() {
-                a.send(ViewEvent::Hover(None));
-            }
-        });
-    }
+    let a = weak();
+    motion.connect_motion(move |_, x, y| with(&a, |a| a.send(ViewEvent::Hover(Some(pt(x, y))))));
+    let a = weak();
+    motion.connect_leave(move |_| with(&a, |a| a.send(ViewEvent::Hover(None))));
     area.widget.add_controller(motion);
 
     let keys = gtk4::EventControllerKey::new();
-    {
-        let a = Rc::downgrade(area);
-        keys.connect_key_pressed(move |_, keyval, _, _| {
-            let Some(a) = a.upgrade() else { return glib::Propagation::Proceed };
-            // The card's keys are the record's (space plays, arrows skip): the core takes them first.
-            let input = a.input.borrow().clone();
-            if let Some(k) = crate::surface::key(keyval) {
-                if with_input(&input, |h| h.key(k)).unwrap_or(false) {
-                    return glib::Propagation::Stop;
-                }
+    let a = weak();
+    keys.connect_key_pressed(move |_, keyval, _, _| {
+        let Some(a) = a.upgrade() else { return glib::Propagation::Proceed };
+        // The card's keys are the record's (space plays, arrows skip): the core takes them first.
+        let input = a.input.borrow().clone();
+        if let Some(k) = crate::surface::key(keyval) {
+            if with_input(&input, |h| h.key(k)).unwrap_or(false) {
+                return glib::Propagation::Stop;
             }
-            let taken = a.on_key.borrow().as_ref().is_some_and(|f| f(&keyval));
-            if taken {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-    }
+        }
+        let taken = a.on_key.borrow().as_ref().is_some_and(|f| f(&keyval));
+        glib::Propagation::from(taken)
+    });
     area.widget.add_controller(keys);
 }
 
