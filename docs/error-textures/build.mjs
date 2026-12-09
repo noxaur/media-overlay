@@ -1,4 +1,4 @@
-// Builds the galleries, the texture files and the shaders:
+// Builds the galleries, the texture files and the shaders (the galleries and svg/ aren't checked in):
 //   index.html      the gallery, one self-contained page (open it straight from disk)
 //   dream.html      Dream pressings: the best record of each style as a live shader, to keep or cut
 //   svg/            every record as a standalone SVG, named err-<code>-<state>-<style>.svg
