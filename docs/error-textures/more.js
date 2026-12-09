@@ -1,5 +1,5 @@
 // More static styles: fifteen more pressings, same contract as STYLES in textures.js.
-import { C, R, F, ACC, rad, n, pt, esc, fit, pick, mix, circle, arcText, ringText, vinyl, wrap } from './textures.js';
+import { C, R, F, ACC, rad, n, pt, esc, fit, pick, playing, mix, circle, arcText, ringText, vinyl, wrap } from './textures.js';
 
 const MORSE = { A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....', I: '..', J: '.---', K: '-.-', L: '.-..', M: '--',
   N: '-.', O: '---', P: '.--.', Q: '--.-', R: '.-.', S: '...', T: '-', U: '..-', V: '...-', W: '.--', X: '-..-', Y: '-.--', Z: '--..',
@@ -45,7 +45,7 @@ export const MORE_STYLES = [
         <g transform="rotate(-8 200 200)" font-family="${F.black}" text-anchor="middle" fill="${mix(tint, '#000000', 0.55)}">
           <text x="200" y="${n(150 + fs * 0.36)}" font-size="${fs}">${esc(s.word)}</text>
           <text x="200" y="${n(150 + fs * 0.36 + fs * 0.95)}" font-size="${fs}" opacity=".5">${esc(s.word)}</text>
-          <text x="200" y="104" font-family="${F.mono}" font-size="10" letter-spacing="4">ERR ${esc(s.code)}</text></g>
+          <text x="200" y="104" font-family="${F.mono}" font-size="10" letter-spacing="4">${playing(s) ? 'SIDE A' : `ERR ${esc(s.code)}`}</text></g>
         ${circle(R, `fill="${tint}" opacity=".62"`)}
         <defs><radialGradient id="${u}f" cx="200" cy="200" r="1.8" gradientUnits="userSpaceOnUse" spreadMethod="repeat"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".22"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>
         ${circle(186, `fill="url(#${u}f)"`)}${circle(186, `fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="1"`)}${circle(40, `fill="none" stroke="#fff" stroke-opacity=".5"`)}
@@ -66,7 +66,7 @@ export const MORE_STYLES = [
       return `<defs><clipPath id="${u}c">${circle(R)}</clipPath><radialGradient id="${u}g" cx="200" cy="200" r="2.2" gradientUnits="userSpaceOnUse" spreadMethod="repeat"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset=".5" stop-color="#000" stop-opacity=".12"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient></defs>
         ${circle(R, `fill="${base}"`)}<g clip-path="url(#${u}c)">${dots}</g>${circle(R, `fill="url(#${u}g)"`)}
         ${circle(52, `fill="#fbfaf6"`)}${lines(w, 200, w.length > 1 ? 194 : 202, 13, `text-anchor="middle" font-family="${F.archivo}" font-weight="800" font-size="${Math.min(...w.map(l => fit(l, 76, 12, 0.7)))}" fill="${b}"`)}
-        <text x="200" y="226" text-anchor="middle" font-family="${F.mono}" font-size="6.5" fill="${b}" letter-spacing="2">ERR ${esc(s.code)}</text>`;
+        <text x="200" y="226" text-anchor="middle" font-family="${F.mono}" font-size="6.5" fill="${b}" letter-spacing="2">${playing(s) ? '33⅓ RPM' : `ERR ${esc(s.code)}`}</text>`;
     },
   },
   {
@@ -163,10 +163,10 @@ export const MORE_STYLES = [
         <g transform="rotate(-9 200 200)"><path d="M60 150H340V174A12 12 0 0 0 340 198V202A12 12 0 0 0 340 226V250H60V226A12 12 0 0 0 60 202V198A12 12 0 0 0 60 174Z" fill="#f1e9d6"/>
           <rect x="66" y="156" width="268" height="88" fill="none" stroke="${acc}" stroke-width="1"/>
           <path d="M276 152V248" stroke="#1a1a1a" stroke-dasharray="2 3" stroke-width="1"/>
-          <text x="76" y="172" font-family="${F.mono}" font-size="7" letter-spacing="2" fill="${acc}">ADMIT NONE · ONE NIGHT ONLY</text>
+          <text x="76" y="172" font-family="${F.mono}" font-size="7" letter-spacing="2" fill="${acc}">${playing(s) ? 'ADMIT ONE · TONIGHT ONLY' : 'ADMIT NONE · ONE NIGHT ONLY'}</text>
           <text x="76" y="${n(196 + 8)}" font-family="${F.anton}" font-size="${fit(s.title, 190, 34, 0.5)}" fill="#1a1a1a">${esc(s.title)}</text>
-          <text x="76" y="236" font-family="${F.mono}" font-size="7" fill="#1a1a1a">ROW ERR · SEAT ${esc(s.code)} · ${esc(s.hint.toUpperCase().slice(0, 24))}</text>
-          <text x="306" y="200" transform="rotate(-90 306 200)" text-anchor="middle" font-family="${F.mono}" font-weight="700" font-size="9" letter-spacing="2" fill="${acc}">No. 00${esc(s.code.replace('??', '99'))}</text></g>`;
+          <text x="76" y="236" font-family="${F.mono}" font-size="7" fill="#1a1a1a">${playing(s) ? 'ROW A · SEAT 1' : `ROW ERR · SEAT ${esc(s.code)}`} · ${esc(s.hint.toUpperCase().slice(0, 24))}</text>
+          <text x="306" y="200" transform="rotate(-90 306 200)" text-anchor="middle" font-family="${F.mono}" font-weight="700" font-size="9" letter-spacing="2" fill="${acc}">No. ${playing(s) ? '0001' : '00' + esc(s.code.replace('??', '99'))}</text></g>`;
     },
   },
   {
@@ -178,7 +178,7 @@ export const MORE_STYLES = [
         ${circle(R, `fill="url(#${u}t)"`)}${circle(184, `fill="none" stroke="${thread}" stroke-width="14" stroke-dasharray="1.2 1.2"`)}${circle(174, `fill="none" stroke="${thread}" stroke-width="1" stroke-dasharray="3 3" opacity=".7"`)}
         <text x="200" y="${n(170 + fs * 0.36)}" text-anchor="middle" font-family="${F.black}" font-size="${fs}" fill="${thread}" stroke="${mix(thread, '#000000', 0.35)}" stroke-width="1.2" stroke-dasharray="2 1.4">${esc(s.word)}</text>
         ${circle(32, `fill="${thread}"`)}${circle(26, `fill="none" stroke="${bg}" stroke-dasharray="2 2"`)}
-        ${arcText(u + 'b', 150, `ERR ${s.code} · ${s.title}`, { at: 'bottom', size: fit(s.title, 220, 11, 0.8), font: F.black, fill: thread, ls: 2 })}
+        ${arcText(u + 'b', 150, playing(s) ? `▶ · ${s.title}` : `ERR ${s.code} · ${s.title}`, { at: 'bottom', size: fit(s.title, 220, 11, 0.8), font: F.black, fill: thread, ls: 2 })}
         <path d="M200 92l4 9 10 1-8 6 3 10-9-6-9 6 3-10-8-6 10-1z" fill="${thread}"/>`;
     },
   },
@@ -219,9 +219,9 @@ export const MORE_STYLES = [
       return `<defs><clipPath id="${u}c">${circle(R)}</clipPath></defs>${vinyl(u, { base: '#111', rng })}
         ${circle(64, `fill="#f4efe4"`)}
         ${lines(wrap(s.title, 10), 200, 188, 14, `text-anchor="middle" font-family="${F.archivo}" font-weight="800" font-size="11" fill="#151515"`)}
-        <text x="200" y="232" text-anchor="middle" font-family="${F.mono}" font-size="6" fill="#666" letter-spacing="2">ERR ${esc(s.code)} · 33⅓</text>
+        <text x="200" y="232" text-anchor="middle" font-family="${F.mono}" font-size="6" fill="#666" letter-spacing="2">${playing(s) ? 'SIDE A' : `ERR ${esc(s.code)}`} · 33⅓</text>
         <g clip-path="url(#${u}c)"><rect x="296" y="0" width="58" height="400" fill="${acc}"/><rect x="296" y="0" width="58" height="400" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="1" transform="translate(4 0) scale(.98 1)"/>
-          <text x="325" y="70" writing-mode="tb" font-family="'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Noto Sans JP', sans-serif" font-weight="700" font-size="26" fill="#fff" letter-spacing="4">エラー</text>
+          <text x="325" y="70" writing-mode="tb" font-family="'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Noto Sans JP', sans-serif" font-weight="700" font-size="26" fill="#fff" letter-spacing="4">${playing(s) ? '再生中' : 'エラー'}</text>
           <text x="325" y="200" writing-mode="tb" font-family="${F.mono}" font-weight="700" font-size="9" fill="#fff" letter-spacing="3">${esc(s.word)}</text>
           <rect x="304" y="302" width="42" height="22" fill="#fff"/><text x="325" y="317" text-anchor="middle" font-family="${F.black}" font-size="12" fill="${acc}">${esc(s.code)}</text></g>`;
     },
@@ -253,7 +253,7 @@ export const MORE_STYLES = [
       const st = [
         put(130, r0, -12, `<circle r="34" fill="${acc}" stroke="#fff" stroke-width="4"/><text y="10" text-anchor="middle" font-family="${F.black}" font-size="28" fill="#111">${esc(s.code)}</text>`),
         put(120, r0 + 95, 8, `<rect x="-62" y="-18" width="124" height="36" rx="18" fill="#fff" stroke="#fff" stroke-width="4"/><text y="6" text-anchor="middle" font-family="${F.black}" font-size="${fit(s.word, 104, 16, 0.82)}" fill="#111">${esc(s.word)}</text>`),
-        put(132, r0 + 190, 16, `<path d="${Array.from({ length: 24 }, (_, i) => { const rr = i % 2 ? 22 : 36, a = i * 15; return (i ? 'L' : 'M') + n(rr * Math.cos(rad(a))) + ' ' + n(rr * Math.sin(rad(a))); }).join('')}Z" fill="#ff4fa3" stroke="#fff" stroke-width="3"/><text y="9" text-anchor="middle" font-family="${F.black}" font-size="26" fill="#fff">!</text>`),
+        put(132, r0 + 190, 16, `<path d="${Array.from({ length: 24 }, (_, i) => { const rr = i % 2 ? 22 : 36, a = i * 15; return (i ? 'L' : 'M') + n(rr * Math.cos(rad(a))) + ' ' + n(rr * Math.sin(rad(a))); }).join('')}Z" fill="#ff4fa3" stroke="#fff" stroke-width="3"/><text y="9" text-anchor="middle" font-family="${F.black}" font-size="26" fill="#fff">${playing(s) ? '♪' : '!'}</text>`),
         put(122, r0 + 275, -6, `<rect x="-50" y="-22" width="100" height="44" rx="4" fill="#ffe14d" stroke="#fff" stroke-width="3"/>${wrap(s.hint, 15).slice(0, 2).map((l, i, a) => `<text y="${a.length > 1 ? -4 + i * 15 : 4}" text-anchor="middle" font-family="${F.marker}" font-size="${fit(l, 86, 10, 0.6)}" fill="#111">${esc(l)}</text>`).join('')}`),
       ].join('');
       return `<defs><filter id="${u}b"><feGaussianBlur stdDeviation="1.5"/></filter></defs>${vinyl(u, { base: '#141414', rng })}${circle(46, `fill="#f4efe4"`)}
@@ -275,7 +275,7 @@ export const MORE_STYLES = [
         <text x="200" y="116" text-anchor="middle" font-family="${F.sketch}" font-size="${fit(s.title, 220, 24, 0.56)}" fill="#1e1e1e">${esc(s.title.toLowerCase())}</text>
         <text x="200" y="300" text-anchor="middle" font-family="${F.sketch}" font-size="${fit(s.line, 230, 13, 0.5)}" fill="#1e1e1e">${esc(s.line.toLowerCase())}</text>
         <path d="M${ax} ${ay}Q ${ax + 10} ${ay - 30} ${ax - 40} ${ay - 40}" fill="none" stroke="${acc}" stroke-width="1.8" stroke-linecap="round"/><path d="M${ax - 2} ${ay - 9}L${ax} ${ay}L${ax + 8} ${ay - 6}" fill="none" stroke="${acc}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-        <text x="${ax - 46}" y="${ay - 44}" text-anchor="middle" font-family="${F.sketch}" font-size="15" fill="${acc}">err ${esc(s.code)}</text>`;
+        <text x="${ax - 46}" y="${ay - 44}" text-anchor="middle" font-family="${F.sketch}" font-size="15" fill="${acc}">${playing(s) ? 'spinning!' : `err ${esc(s.code)}`}</text>`;
     },
   },
   {

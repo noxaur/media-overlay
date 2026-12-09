@@ -5,7 +5,7 @@
 export const FONTS_URL = 'https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Archivo:wght@400;600;800&family=Big+Shoulders+Display:wght@900&family=Fredoka:wght@700&family=Instrument+Serif:ital@0;1&family=Monoton&family=Permanent+Marker&family=Saira+Stencil+One&family=Silkscreen:wght@400;700&family=Space+Mono:wght@400;700&family=Unbounded:wght@800&family=Pacifico&display=swap';
 
 /** Not a failure: the record while music plays, so transitions can run into and out of an error. */
-export const PLAYING = { id: 'playing', code: '▶', sev: 'ok', title: 'NOW PLAYING', word: 'PLAYING', line: 'Paper Moon Motel by The Late Arrivals', hint: 'side A, track three',
+export const PLAYING = { id: 'playing', code: '▶', sev: 'ok', title: 'NOW PLAYING', word: 'PLAYING', line: 'The music is on and the needle is down', hint: 'turn it up',
   where: 'OverlayCore/Model.swift', trigger: 'Music is playing and everything works.' };
 
 // The app's real failure paths, each traced to where it happens in the code.
@@ -51,6 +51,8 @@ export const pt = (r, deg) => [n(C + r * Math.cos(rad(deg))), n(C + r * Math.sin
 export const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const fit = (txt, avail, max, k) => n(Math.min(max, avail / (Math.max(1, txt.length) * k)));
 export const pick = (s, m) => m[s.sev] ?? m.info;
+/** The playing record: no error codes or error words on it, only what a real record would print. */
+export const playing = s => s.sev === 'ok';
 
 export function mix(a, b, t) {
   // Accepts #rgb as well as #rrggbb.
@@ -139,7 +141,7 @@ export const STYLES = [
       return `${vinyl(u, { base: '#0d0d0d', rng })}
         <defs><radialGradient id="${u}n" cx="200" cy="200" r="3" gradientUnits="userSpaceOnUse" spreadMethod="repeat"><stop offset="0" stop-color="${ink}"/><stop offset=".5" stop-color="${mix(ink, '#000000', 0.22)}"/><stop offset="1" stop-color="${ink}"/></radialGradient></defs>
         <text x="200" y="291" text-anchor="middle" font-family="${F.anton}" font-size="250" fill="url(#${u}n)" textLength="300" lengthAdjust="spacingAndGlyphs">${esc(s.code)}</text>
-        ${arcText(u + 't', 174, `ERROR ${s.code} OF 12`, { size: 11, font: F.mono, fill: '#d8d2c4', ls: 3.5, weight: 700 })}
+        ${arcText(u + 't', 174, playing(s) ? '33⅓ RPM · STEREO' : `ERROR ${s.code} OF 12`, { size: 11, font: F.mono, fill: '#d8d2c4', ls: 3.5, weight: 700 })}
         ${arcText(u + 'b', 174, s.title, { at: 'bottom', size: fit(s.title, 260, 11, 0.75), font: F.mono, fill: '#d8d2c4', ls: 3.5, weight: 700 })}`;
     },
   },
@@ -150,7 +152,7 @@ export const STYLES = [
       const ink = '#1b1a17';
       const w = s.title.split(' ');
       let lines = w.length === 1 ? ['ERR', w[0], s.word] : [w[0], w.slice(1).join(' '), s.word];
-      if (lines.slice(0, 2).includes(lines[2])) lines[2] = 'ERR ' + s.code;
+      if (lines.slice(0, 2).includes(lines[2])) lines[2] = playing(s) ? 'STEREO' : 'ERR ' + s.code;
       const ys = [139, 217, 295], max = [290, 340, 300];
       const t = lines.map((l, i) => {
         const nat = l.length * 84 * 0.5;
@@ -160,7 +162,7 @@ export const STYLES = [
       const sub = s.line.toUpperCase();
       return `${vinyl(u, { base: '#ebe4d4', hi: '#dcd4c2', bands: false, rng })}${t}
         <text x="200" y="324" text-anchor="middle" font-family="${F.archivo}" font-weight="800" font-size="${fit(sub, 230, 13, 0.7)}" fill="${ink}" letter-spacing="1.5">${esc(sub)}</text>
-        <text x="200" y="348" text-anchor="middle" font-family="${F.mono}" font-weight="700" font-size="9" fill="${acc}" letter-spacing="3">SIDE B — ERR ${esc(s.code)}</text>`;
+        <text x="200" y="348" text-anchor="middle" font-family="${F.mono}" font-weight="700" font-size="9" fill="${acc}" letter-spacing="3">${playing(s) ? 'SIDE A — 33⅓ RPM' : `SIDE B — ERR ${esc(s.code)}`}</text>`;
     },
   },
   {
@@ -204,8 +206,8 @@ export const STYLES = [
       return `${vinyl(u, { base: '#151515', rng })}
         ${ringText(u + 'r', 164, `${s.title} • `, { size: 38, font: F.fredoka, fill: txt, k: 0.64, weight: 700 })}
         ${circle(56, `fill="${lab}"`)}
-        <text x="204" y="190" transform="rotate(-14 200 200)" text-anchor="middle" font-family="${F.marker}" font-size="15" fill="#2a1630">err ${esc(s.code)}</text>
-        <text x="200" y="226" transform="rotate(-14 200 200)" text-anchor="middle" font-family="${F.marker}" font-size="9" fill="#2a1630" opacity=".8">side B</text>`;
+        <text x="204" y="190" transform="rotate(-14 200 200)" text-anchor="middle" font-family="${F.marker}" font-size="15" fill="#2a1630">${playing(s) ? '▶ play' : `err ${esc(s.code)}`}</text>
+        <text x="200" y="226" transform="rotate(-14 200 200)" text-anchor="middle" font-family="${F.marker}" font-size="9" fill="#2a1630" opacity=".8">side ${playing(s) ? 'A' : 'B'}</text>`;
     },
   },
   {
@@ -215,13 +217,13 @@ export const STYLES = [
       const fsT = fit(s.title, 104, 14, 0.6);
       return `${vinyl(u, { base: '#0f0f0f', rng })}${circle(80, `fill="#f4f1ea"`)}
         ${arcText(u + 't', 70, 'TEST PRESSING · NOT FOR SALE', { size: 6.5, font: F.mono, fill: '#2b2b2b', ls: 1.2, weight: 700 })}
-        <g font-family="${F.mono}" font-size="5.5" fill="#555"><text x="142" y="178">STATE</text><text x="142" y="236">ERR</text><text x="226" y="236">OK?</text></g>
+        <g font-family="${F.mono}" font-size="5.5" fill="#555"><text x="142" y="178">STATE</text><text x="142" y="236">${playing(s) ? 'PLAY' : 'ERR'}</text><text x="226" y="236">OK?</text></g>
         <path d="M164 179H260M158 237H214M244 237H262" stroke="#999" stroke-width=".6"/>
         <text x="212" y="175" transform="rotate(-3 212 175)" text-anchor="middle" font-family="${F.marker}" font-size="${fsT}" fill="${pen}">${esc(s.title.toLowerCase())}</text>
         <text x="186" y="234" text-anchor="middle" font-family="${F.marker}" font-size="24" fill="${red}">${esc(s.code)}</text>
         <ellipse cx="186" cy="226" rx="22" ry="15" fill="none" stroke="${red}" stroke-width="1.4" transform="rotate(-8 186 226)"/>
-        <path d="M246 226l12 9M258 225l-11 11" stroke="${red}" stroke-width="2" stroke-linecap="round"/>
-        ${arcText(u + 'm', 88, `MO-ERR-${s.code}-A1   ${s.hint}`, { at: 'bottom', size: 6, font: F.mono, fill: '#8a8a8a', ls: 1 })}`;
+        ${playing(s) ? `<path d="M245 229l5 6 10-13" fill="none" stroke="${red}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>` : `<path d="M246 226l12 9M258 225l-11 11" stroke="${red}" stroke-width="2" stroke-linecap="round"/>`}
+        ${arcText(u + 'm', 88, `MO-${playing(s) ? 'PLAY' : 'ERR-' + s.code}-A1   ${s.hint}`, { at: 'bottom', size: 6, font: F.mono, fill: '#8a8a8a', ls: 1 })}`;
     },
   },
   {
@@ -249,8 +251,8 @@ export const STYLES = [
       const art = `<g id="${u}a">${vinyl(u, { base: '#0b0b0b', rng })}${circle(46, `fill="${lab}"`)}
         <g font-family="${F.black}" font-size="${fs}" text-anchor="middle" style="mix-blend-mode:screen">
           <text x="196" y="${y}" fill="#00f0ff">${esc(s.word)}</text><text x="204" y="${n(y + 2)}" fill="#ff2bd6">${esc(s.word)}</text><text x="200" y="${y}" fill="#f4f4f4">${esc(s.word)}</text></g>
-        <text x="70" y="96" font-family="${F.mono}" font-size="9" fill="#f4f4f4" opacity=".8">NO SIGNAL</text>
-        <text x="70" y="108" font-family="${F.mono}" font-size="9" fill="${lab}">ERR_${esc(s.code)}</text>
+        <text x="70" y="96" font-family="${F.mono}" font-size="9" fill="#f4f4f4" opacity=".8">${playing(s) ? 'SIGNAL OK' : 'NO SIGNAL'}</text>
+        <text x="70" y="108" font-family="${F.mono}" font-size="9" fill="${lab}">${playing(s) ? 'PLAY_▶' : `ERR_${esc(s.code)}`}</text>
         ${arcText(u + 'b', 172, s.line.toUpperCase(), { at: 'bottom', size: fit(s.line, 300, 9, 0.66), font: F.mono, fill: '#cfcfcf', ls: 1.2 })}</g>`;
       let slices = '';
       for (let i = 0; i < 7; i++) {
@@ -323,7 +325,7 @@ export const STYLES = [
         <text x="200" y="290" text-anchor="middle" font-family="${F.anton}" font-size="240" fill="url(#${u}h)" textLength="290" lengthAdjust="spacingAndGlyphs">${esc(s.code)}</text>
         <g style="mix-blend-mode:multiply"><text x="203" y="${n(203 + fs * 0.36)}" text-anchor="middle" font-family="${F.black}" font-size="${fs}" fill="${blue}">${esc(s.word)}</text>
           ${circle(46, `fill="none" stroke="${blue}" stroke-width="3" transform="translate(3 -2)"`)}${circle(188, `fill="none" stroke="${blue}" stroke-width="2" transform="translate(-2 2)"`)}</g>
-        ${arcText(u + 'b', 170, `RISO · 2 INKS · ERR ${s.code}`, { at: 'bottom', size: 9, font: F.mono, fill: blue, ls: 3, weight: 700 })}`;
+        ${arcText(u + 'b', 170, `RISO · 2 INKS · ${playing(s) ? '33⅓ RPM' : 'ERR ' + s.code}`, { at: 'bottom', size: 9, font: F.mono, fill: blue, ls: 3, weight: 700 })}`;
     },
   },
   {
@@ -432,13 +434,13 @@ export const STYLES = [
         const [x, y] = [n(C + r * Math.cos(t - Math.PI / 2)), n(C + r * Math.sin(t - Math.PI / 2))];
         d += (d ? 'L' : 'M') + x + ' ' + y;
       }
-      const log = `[err ${s.code}] ${s.id}: ${s.line.toLowerCase()} — ${s.hint} — retrying… `;
+      const log = playing(s) ? `[ok] playing: ${s.line.toLowerCase()} — ${s.hint} — ` : `[err ${s.code}] ${s.id}: ${s.line.toLowerCase()} — ${s.hint} — retrying… `;
       return `<defs><path id="${u}sp" d="${d}" fill="none"/>
           <radialGradient id="${u}fd" cx="200" cy="200" r="196" gradientUnits="userSpaceOnUse"><stop offset=".3" stop-color="${ink}" stop-opacity=".45"/><stop offset="1" stop-color="${ink}"/></radialGradient></defs>
         ${circle(R, `fill="#050806"`)}
         <text font-family="${F.mono}" font-size="7.2" fill="url(#${u}fd)"><textPath href="#${u}sp">${esc(log.repeat(40))}</textPath></text>
         ${circle(50, `fill="#050806" stroke="${ink}" stroke-opacity=".4"`)}
-        <text x="176" y="186" font-family="${F.mono}" font-size="10" fill="${ink}">&gt; err</text>
+        <text x="176" y="186" font-family="${F.mono}" font-size="10" fill="${ink}">&gt; ${playing(s) ? 'play' : 'err'}</text>
         <text x="176" y="224" font-family="${F.mono}" font-size="10" fill="${ink}">${esc(s.code)}<tspan opacity=".8">_</tspan></text>`;
     },
   },
@@ -489,7 +491,7 @@ export const STYLES = [
       const ring = s.sev === 'info' || s.sev === 'ok' ? circle(176, 'fill="none" stroke="#fff" stroke-width="5"') : s.sev === 'warn' ? circle(180, 'fill="none" stroke="#111" stroke-width="2"') : circle(178, `fill="none" stroke="${ink}" stroke-width="3"`);
       return `${g}${circle(R, `fill="${bg}"`)}${circle(R, `fill="url(#${u}g)"`)}${ring}${mark}
         ${arcText(u + 't', 160, s.title, { size: fit(s.title, 300, 24, 0.5), font: F.shoulders, fill: ink, ls: 3, weight: 900 })}
-        ${arcText(u + 'b', 160, `ERR ${s.code}`, { at: 'bottom', size: 20, font: F.shoulders, fill: ink, ls: 5, weight: 900 })}`;
+        ${arcText(u + 'b', 160, playing(s) ? 'ON AIR' : `ERR ${s.code}`, { at: 'bottom', size: 20, font: F.shoulders, fill: ink, ls: 5, weight: 900 })}`;
     },
   },
   {
@@ -515,7 +517,7 @@ export const STYLES = [
       return `${vinyl(u, { base: bg, hi: mix(bg, '#000000', 0.05), bands: false, rng })}
         ${w.map((l, i) => `<text x="200" y="${[118, 214, 310][i]}" text-anchor="middle" font-family="${F.unb}" font-weight="800" font-size="56" fill="${ink}" opacity="${[0.25, 1, 0.25][i]}" textLength="${[300, 360, 300][i]}" lengthAdjust="spacingAndGlyphs">${esc(l)}</text>`).join('')}
         ${circle(30, `fill="${lab}"`)}
-        ${arcText(u + 'b', 178, `ERR ${s.code} — ${s.title}`, { at: 'bottom', size: 8, font: F.mono, fill: ink, ls: 3, weight: 700 })}`;
+        ${arcText(u + 'b', 178, playing(s) ? `33⅓ RPM — ${s.title}` : `ERR ${s.code} — ${s.title}`, { at: 'bottom', size: 8, font: F.mono, fill: ink, ls: 3, weight: 700 })}`;
     },
   },
 ];
