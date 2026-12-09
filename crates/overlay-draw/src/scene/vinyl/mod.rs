@@ -9,8 +9,6 @@ mod surface;
 mod util;
 mod wood;
 
-pub mod snapshot;
-
 use overlay_core::geom::{Point, Rect};
 use overlay_core::{Model, Vec3};
 

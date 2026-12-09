@@ -6,15 +6,7 @@ use std::f64::consts::PI;
 use overlay_core::geom::{pt, Point};
 use overlay_core::Model;
 
-use crate::canvas::Canvas;
-use crate::paint::{Color, FillRule, Paint, Path};
-
-/// Draws both strokes round `center`; `radius` is the disc's.
-pub fn draw_halo(c: &mut dyn Canvas, m: &Model, center: Point, radius: f64) {
-    for (path, color) in halo_shapes(m, center, radius) {
-        c.fill(&path, FillRule::NonZero, &Paint::Solid(color));
-    }
-}
+use crate::paint::{Color, Path};
 
 /// Both strokes round `center` as filled outlines, back to front; `radius` is the disc's.
 pub fn halo_shapes(m: &Model, center: Point, radius: f64) -> [(Path, Color); 2] {
