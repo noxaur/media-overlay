@@ -215,6 +215,7 @@ impl MonitorAudio {
                     // A recorder that ran but never made a sound isn't the right one for this system.
                     if !heard {
                         a.first.set((index + 1) % CANDIDATES.len());
+                        a.failed.set(true);
                     }
                     *a.recorder.borrow_mut() = None;
                     let tx = sender.clone();
@@ -242,6 +243,7 @@ impl MonitorAudio {
             let ring = self.ring.clone();
             let heard = Arc::new(AtomicBool::new(false));
             let heard_in = heard.clone();
+            let heard_here = heard.clone();
             let mut decoder = Decoder::default();
             let tx = tx.clone();
             let recorder = StreamingProcess::spawn(
@@ -258,6 +260,7 @@ impl MonitorAudio {
             if recorder.is_some() {
                 *self.recorder.borrow_mut() = recorder;
                 *self.backend.borrow_mut() = Some(name.to_string());
+                *self.heard.borrow_mut() = Some(heard_here);
                 self.unheard.set(false);
                 return;
             }

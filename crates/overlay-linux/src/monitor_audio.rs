@@ -25,6 +25,10 @@ pub struct MonitorAudio {
     pub(crate) first: Cell<usize>,
     /// No recorder could be started last time listening began.
     pub(crate) unheard: Cell<bool>,
+    /// The last recorder quit without a sound; cleared once the current one is heard.
+    pub(crate) failed: Cell<bool>,
+    /// Whether the current recorder has delivered anything (set on its reader thread).
+    pub(crate) heard: RefCell<Option<Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 impl MonitorAudio {
@@ -36,6 +40,8 @@ impl MonitorAudio {
             backend: RefCell::new(None),
             first: Cell::new(0),
             unheard: Cell::new(false),
+            failed: Cell::new(false),
+            heard: RefCell::new(None),
         })
     }
 
@@ -58,7 +64,13 @@ impl AudioSource for MonitorAudio {
     }
 
     fn trouble(&self) -> Option<Trouble> {
-        self.unheard.get().then_some(Trouble::TapFailed)
+        if self.failed.get() {
+            let heard = self.heard.borrow().as_ref().is_some_and(|h| h.load(std::sync::atomic::Ordering::Relaxed));
+            if heard {
+                self.failed.set(false);
+            }
+        }
+        (self.unheard.get() || self.failed.get()).then_some(Trouble::TapFailed)
     }
 }
 

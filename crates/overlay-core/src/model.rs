@@ -180,6 +180,8 @@ pub struct Model {
     /// When the last track vanished, and whether one was showing before (for "player gone").
     lost_track_at: f64,
     had_track: bool,
+    /// Whether a player was named alongside the last track.
+    had_player: bool,
 }
 
 impl Default for Model {
@@ -240,6 +242,7 @@ impl Model {
             silent_for: 0.0,
             lost_track_at: -1e9,
             had_track: false,
+            had_player: false,
         }
     }
 
@@ -344,8 +347,13 @@ impl Model {
         self.audio.latest_samples(&mut probe);
         let silent = probe.iter().all(|s| *s == 0.0);
         self.silent_for = if playing && silent { self.silent_for + dt } else { 0.0 };
-        if self.had_track && !has_track {
+        // Gone means the player itself went away; one that's still there and cleared its track is just quiet.
+        let player = self.deck.media.app_name().is_some();
+        if self.had_track && !has_track && !(self.had_player && player) {
             self.lost_track_at = self.t;
+        }
+        if has_track {
+            self.had_player = player;
         }
         self.had_track = has_track;
 
@@ -372,9 +380,13 @@ impl Model {
         None
     }
 
+    /// Whether the error record has nothing to animate: "nothing playing", settled, no pointer over it.
+    pub fn record_still(&self) -> bool {
+        self.record.now == Some("idle") && self.hover_amount.x < 0.01 && self.record.progress(self.t) >= 1.0
+    }
+
     fn step_record(&mut self, dt: f64) {
-        let still = self.record.now == Some("idle") && self.hover_amount.x < 0.01 && self.record.progress(self.t) >= 1.0;
-        if !still {
+        if !self.record_still() {
             self.record_clock += dt;
         }
         let want = self.wanted_record(dt);
@@ -390,7 +402,8 @@ impl Model {
         if self.pending.0 != want {
             self.pending = (want, self.t);
         }
-        if self.t - self.pending.1 >= trouble::SETTLE_SECONDS {
+        // A change waits for the one under way to finish, so a fade is never cut short.
+        if self.t - self.pending.1 >= trouble::SETTLE_SECONDS && self.record.progress(self.t) >= 1.0 {
             self.record = RecordState { now: want, before: self.record.now, since: self.t, before_since: self.record.since };
         }
     }

@@ -98,6 +98,7 @@ mod tests {
         track: RefCell<Option<TrackInfo>>,
         playing: Cell<bool>,
         trouble: Cell<Option<Trouble>>,
+        app: RefCell<Option<String>>,
     }
 
     impl MediaController for Player {
@@ -105,7 +106,7 @@ mod tests {
             self.track.borrow().clone().unwrap_or_else(TrackInfo::nothing)
         }
         fn app_name(&self) -> Option<String> {
-            None
+            self.app.borrow().clone()
         }
         fn is_playing(&self) -> bool {
             self.playing.get()
@@ -214,6 +215,35 @@ mod tests {
         run(&mut m, 2.0);
         assert_eq!(m.record.now, None);
         assert_eq!(m.record.before, None, "it never changed");
+    }
+
+    #[test]
+    fn a_player_that_stays_is_quiet_not_gone() {
+        let (p, _, mut m) = setup();
+        *p.app.borrow_mut() = Some("Music".into());
+        *p.track.borrow_mut() = Some(TrackInfo::new("Song", "Band", None));
+        run(&mut m, 2.0);
+        *p.track.borrow_mut() = None;
+        run(&mut m, 2.0);
+        assert_eq!(m.record.now, Some("idle"));
+    }
+
+    #[test]
+    fn a_change_waits_for_the_one_under_way() {
+        let (p, e, mut m) = setup();
+        *p.track.borrow_mut() = Some(TrackInfo::new("Song", "Band", None));
+        p.playing.set(true);
+        run(&mut m, 3.0);
+        e.trouble.set(Some(Trouble::TapFailed));
+        run(&mut m, SETTLE_SECONDS + 0.05);
+        assert_eq!(m.record.now, Some("tap"));
+        let started = m.record.since;
+        p.trouble.set(Some(Trouble::NoBridge));
+        run(&mut m, SETTLE_SECONDS + 0.05);
+        assert_eq!(m.record.now, Some("tap"), "the fade to tap isn't done yet");
+        run(&mut m, CHANGE_SECONDS);
+        assert_eq!(m.record.now, Some("bridge"));
+        assert!(m.record.since >= started + CHANGE_SECONDS - 0.02, "it started once the first one finished");
     }
 
     #[test]

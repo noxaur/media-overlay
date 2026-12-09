@@ -132,7 +132,8 @@ impl Pressing {
 pub fn draw_pressing(c: &mut dyn Canvas, p: &Pressing, center: Point, radius: f64) {
     let Some(index) = STYLES.iter().position(|s| s.id == p.style.id) else { return };
     let Some(to) = record(p.style.id, p.state.id) else { return };
-    let changing = p.from.filter(|f| f.id != p.state.id && p.mix > 0.0 && p.mix < 1.0);
+    // From the very first frame of a change (mix 0 shows the old record), until it's done.
+    let changing = p.from.filter(|f| f.id != p.state.id && p.mix < 1.0);
     let (image, atlas) = match changing.and_then(|f| record(p.style.id, f.id)) {
         // The shader runs from its first record to its second, so the old state goes first.
         Some(from) => (pair(&from, &to), true),
@@ -146,7 +147,7 @@ pub fn draw_pressing(c: &mut dyn Canvas, p: &Pressing, center: Point, radius: f6
         center: [f(center.x), f(center.y)],
         radius: f(radius),
         time: f(p.time),
-        mix: if atlas { f(p.mix) } else { 0.0 },
+        mix: if atlas { f(p.mix.max(0.0)) } else { 0.0 },
         transition: p.style.transition,
         spin: f(p.spin),
         spin_velocity: f(p.spin_velocity),
@@ -247,6 +248,8 @@ pub struct Shown {
 pub fn shown(m: &overlay_core::Model) -> (Vec<Shown>, bool) {
     let rs = m.record;
     let p = rs.progress(m.t);
+    // Standing still, the record mustn't follow the drift either, or it would be drawn again every frame.
+    let still = m.record_still();
     let light = m.light.direction;
     let angle = (-light.y).atan2(light.x);
     let pressing = |id: &str, since: f64| -> Option<Pressing> {
@@ -262,9 +265,9 @@ pub fn shown(m: &overlay_core::Model) -> (Vec<Shown>, bool) {
             time: m.record_clock,
             spin: m.disc_angle + rate * m.record_clock,
             spin_velocity: rate,
-            tilt: (m.tilt_y.x.to_radians(), m.tilt_x.x.to_radians()),
+            tilt: if still { (0.0, 0.0) } else { (m.tilt_y.x.to_radians(), m.tilt_x.x.to_radians()) },
             light_dir: (angle.cos(), angle.sin()),
-            hover: m.hover_amount.x,
+            hover: if still { 0.0 } else { m.hover_amount.x },
             pointer: (0.0, 0.0),
         })
     };

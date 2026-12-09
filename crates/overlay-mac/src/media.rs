@@ -46,6 +46,8 @@ struct Inner {
     alive: Cell<bool>,
     /// Set when the bridge is missing or has stopped; cleared by the next line it sends.
     trouble: Cell<Option<Trouble>>,
+    /// Whether the running bridge has sent anything yet.
+    spoke: Cell<bool>,
 }
 
 pub struct MediaRemoteMedia {
@@ -66,6 +68,7 @@ impl MediaRemoteMedia {
             generation: Cell::new(0),
             alive: Cell::new(true),
             trouble: Cell::new(None),
+            spoke: Cell::new(false),
         });
         LIVE.with(|l| l.borrow_mut().insert(id, Rc::downgrade(&inner)));
         inner.launch();
@@ -127,6 +130,7 @@ impl Inner {
                 return;
             }
         };
+        self.spoke.set(false);
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         *self.stdin.borrow_mut() = child.stdin.take();
@@ -195,6 +199,7 @@ fn deliver(id: u64, line: String) {
     let Ok(obj) = serde_json::from_str::<Value>(&line) else { return };
     // Talking again after a restart.
     inner.trouble.set(None);
+    inner.spoke.set(true);
     if obj.get("type").and_then(Value::as_str) == Some("info") {
         inner.apply(&obj);
     }
@@ -210,7 +215,8 @@ fn exited(id: u64, generation: u64) {
         let _ = c.wait();
     }
     *inner.stdin.borrow_mut() = None;
-    inner.trouble.set(Some(Trouble::Reconnecting));
+    // Quitting before a word means the library never loaded: retrying won't help, but keep trying anyway.
+    inner.trouble.set(Some(if inner.spoke.get() { Trouble::Reconnecting } else { Trouble::NoBridge }));
     on_main_after(2.0, move || {
         if let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) {
             inner.launch();
