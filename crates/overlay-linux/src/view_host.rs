@@ -83,6 +83,8 @@ impl ViewArea {
         // Drawn once it is on screen, and again when the screen's density changes.
         let a = Rc::downgrade(&area);
         area.widget.connect_map(move |_| with(&a, |a| a.redraw()));
+        // Off screen it keeps no picture, so it never comes back showing an old one.
+        area.widget.connect_unmap(|w| w.clear());
         let a = Rc::downgrade(&area);
         area.widget.connect_scale_factor_notify(move |_| with(&a, |a| a.redraw()));
         install_input(&area);

@@ -308,6 +308,12 @@ impl Renderer {
         Ok(Some(PendingFrame { out, readback, w, h }))
     }
 
+    /// Makes the next frame come back as a picture even when it draws exactly what the last one did: for a
+    /// consumer that let go of the last picture (a window that was hidden and cleared).
+    pub fn show_next_frame(&mut self) {
+        self.last_print = 0;
+    }
+
     /// The picture of the last frame `submit_frame` (or a batch's `frame`) sent, once the GPU has finished it (waiting for it with
     /// `wait`). None while it is still being drawn, or when there is nothing new to show.
     pub fn presented(&mut self, wait: bool) -> Result<Option<Presented>, String> {

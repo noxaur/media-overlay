@@ -12,7 +12,7 @@ use overlay_core::{KeyPress, OverlaySurface};
 
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer, LayerShell};
 use crate::menu;
-use crate::panels::place;
+use crate::panels::{place, OwnedWindow};
 use crate::platform::LinuxPlatform;
 use crate::region::{self, Cell as Rect};
 use crate::scene::SceneWidget;
@@ -45,7 +45,7 @@ struct State {
     /// The region last handed to GDK, so an unchanged one isn't sent again.
     applied: RefCell<Option<Vec<Rect>>>,
     frames: Cell<u32>,
-    window: gtk4::Window,
+    window: OwnedWindow,
     area: SceneWidget,
     scene: SceneFn,
 }
@@ -70,7 +70,7 @@ impl LayerSurface {
         if !crate::runtime::started() || !layer_shell::is_supported() {
             return None;
         }
-        let window = gtk4::Window::new();
+        let window = OwnedWindow::new();
         let area = SceneWidget::new(size.width as i32, size.height as i32);
         window.init_layer_shell();
         window.set_namespace(Some(LinuxPlatform::LAYER_NAMESPACE));
@@ -113,11 +113,11 @@ impl LayerSurface {
             scene,
         });
         install_input(&st);
-        // Pictures the GPU finishes between frames go straight to the window.
-        let area = st.area.downgrade();
+        // Pictures the GPU finishes between frames go straight to the window, while it is shown.
+        let weak = Rc::downgrade(&st);
         crate::gpu::set_overlay(move |t, s| {
-            if let Some(a) = area.upgrade() {
-                a.show_texture(t, s);
+            if let Some(st) = weak.upgrade() {
+                st.show_picture(t, s);
             }
         });
         let weak = Rc::downgrade(&st);
@@ -126,6 +126,7 @@ impl LayerSurface {
                 st.apply_region(true);
             }
         });
+        watch_monitors(&st);
         Some(Rc::new(LayerSurface { st }))
     }
 
@@ -197,10 +198,7 @@ impl OverlaySurface for LayerSurface {
             return;
         }
         st.origin.set(p);
-        let Some(platform) = st.platform.upgrade() else { return };
-        // Top-left corner in the y-down layout.
-        let top_left = platform.screen_space().from_core(pt(p.x, p.y + st.size.height));
-        place(&platform, &st.window, &st.monitor, top_left, st.size, MONITOR_MARGIN);
+        st.place();
     }
 
     fn show(&self) {
@@ -209,9 +207,19 @@ impl OverlaySurface for LayerSurface {
         self.st.apply_region(true);
     }
 
+    /// Hidden with nothing kept: no picture (one still on the GPU is thrown away when it finishes) and no
+    /// menu, so the next `show` starts from a fresh frame rather than flashing the last one.
     fn hide(&self) {
-        self.st.visible.set(false);
-        self.st.window.set_visible(false);
+        let st = &self.st;
+        st.visible.set(false);
+        if let Some(pop) = st.popover.borrow_mut().take() {
+            pop.popdown();
+            pop.unparent();
+        }
+        st.menu_open.set(false);
+        st.area.clear();
+        crate::gpu::forget_overlay();
+        st.window.set_visible(false);
     }
 
     fn set_cursor(&self, c: PointerCursor) {
@@ -228,8 +236,48 @@ impl State {
     fn paint(&self) {
         let scale = self.window.surface().map(|s| s.scale()).unwrap_or(1.0);
         if let Some((t, s)) = crate::gpu::frame(self.size, scale, |comp| (self.scene)(comp)) {
-            self.area.show_texture(&t, s);
+            self.show_picture(&t, s);
         }
+    }
+
+    /// Shows a finished frame, unless the window was hidden since it was asked for.
+    fn show_picture(&self, texture: &gdk::Texture, scale: f64) {
+        if self.visible.get() {
+            self.area.show_texture(texture, scale);
+        }
+    }
+
+    /// Puts the window where `origin` says, on the monitor that holds it.
+    fn place(&self) {
+        let Some(platform) = self.platform.upgrade() else { return };
+        // Top-left corner in the y-down layout.
+        let top_left = platform.screen_space().from_core(self.top_left_core());
+        place(&platform, &self.window, &self.monitor, top_left, self.size, MONITOR_MARGIN);
+    }
+
+    /// Maps the window afresh on a monitor that is still there. The compositor closes a layer surface whose
+    /// monitor went away (unplugged, switched off, rearranged), and nothing brings it back by itself: the
+    /// record would be gone (or, with gtk4-layer-shell 1.3+, GTK would go on drawing into a surface no one shows).
+    /// `closed`: the compositor closed it; otherwise a monitor went, and it is reopened only if it was on it.
+    fn reopen(&self, closed: bool) {
+        let Some(platform) = self.platform.upgrade() else { return };
+        let on_screen = self.monitor.borrow().as_deref().is_some_and(|m| platform.gdk_monitor(m).is_some());
+        if !closed && on_screen {
+            return;
+        }
+        platform.forget_screens();
+        self.monitor.borrow_mut().take();
+        self.window.set_visible(false);
+        self.area.clear();
+        crate::gpu::forget_overlay();
+        self.window.set_monitor(None);
+        if !self.visible.get() {
+            return;
+        }
+        log(|| "the overlay's monitor went away: showing it again".into());
+        self.place();
+        self.window.set_visible(true);
+        self.apply_region(true);
     }
 
     /// Top-left of the window in core coordinates.
@@ -292,6 +340,35 @@ impl State {
 
     fn input(&self) -> Option<InputRef> {
         self.input.borrow().clone()
+    }
+}
+
+// MARK: monitors
+
+/// Keeps the overlay on screen when monitors go away: when the compositor closes its surface, and when GDK
+/// loses a monitor (gtk4-layer-shell 1.3+ no longer reports the close), the window is mapped again a moment
+/// later, once the new layout has settled.
+fn watch_monitors(st: &Rc<State>) {
+    let later = |weak: Weak<State>, closed: bool| {
+        glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+            if let Some(st) = weak.upgrade() {
+                st.reopen(closed);
+            }
+        });
+    };
+    let weak = Rc::downgrade(st);
+    st.window.connect_close_request(move |w| {
+        w.set_visible(false);
+        later(weak.clone(), true);
+        glib::Propagation::Stop
+    });
+    if let Some(display) = gdk::Display::default() {
+        let weak = Rc::downgrade(st);
+        display.monitors().connect_items_changed(move |_, _, removed, _| {
+            if removed > 0 {
+                later(weak.clone(), false);
+            }
+        });
     }
 }
 

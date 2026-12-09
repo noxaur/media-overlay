@@ -19,8 +19,39 @@ pub const CARD_NAMESPACE: &str = "media-overlay-card";
 const SETTINGS_NAMESPACE: &str = "media-overlay-settings";
 const CATCHER_NAMESPACE: &str = "media-overlay-catcher";
 
-fn layer_window(namespace: &str, layer: Layer) -> gtk4::Window {
-    let window = gtk4::Window::new();
+/// A window the app owns, destroyed when its owner lets go of it.
+///
+/// GTK keeps every toplevel it made alive until it is destroyed, whoever else holds it: a `gtk4::Window`
+/// that is simply dropped stays on screen, showing its last picture, for the rest of the run (a card dropped
+/// in the middle of its fade did exactly that). So every window here is one of these, and goes with its owner.
+pub(crate) struct OwnedWindow(gtk4::Window);
+
+impl OwnedWindow {
+    pub(crate) fn new() -> OwnedWindow {
+        let window = gtk4::Window::new();
+        // Only the owner destroys it. The compositor closes a layer surface whose monitor went away, which
+        // gtk4-layer-shell before 1.3 passes on as a close request; that hides it instead.
+        window.set_hide_on_close(true);
+        OwnedWindow(window)
+    }
+}
+
+impl std::ops::Deref for OwnedWindow {
+    type Target = gtk4::Window;
+    fn deref(&self) -> &gtk4::Window {
+        &self.0
+    }
+}
+
+impl Drop for OwnedWindow {
+    fn drop(&mut self) {
+        self.0.set_visible(false);
+        self.0.destroy();
+    }
+}
+
+fn layer_window(namespace: &str, layer: Layer) -> OwnedWindow {
+    let window = OwnedWindow::new();
     window.init_layer_shell();
     window.set_namespace(Some(namespace));
     window.set_layer(layer);
@@ -64,7 +95,7 @@ pub(crate) fn place(
 
 pub struct CardPanel {
     platform: Weak<LinuxPlatform>,
-    window: gtk4::Window,
+    window: OwnedWindow,
     area: Rc<ViewArea>,
     size: Size,
     monitor: RefCell<Option<String>>,
@@ -195,12 +226,14 @@ impl StatusPanel for SharedCard {
 /// A transparent surface over the monitor (below the bar, so the tray icon still gets its clicks) that
 /// reports a click anywhere on it.
 struct ClickCatcher {
-    window: gtk4::Window,
+    _window: OwnedWindow,
 }
+
+type ClickHandler = Rc<dyn Fn()>;
 
 thread_local! {
     /// Who hears about the click: set by `monitor_clicks_elsewhere`, cleared when its token goes.
-    static ON_CLICK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static ON_CLICK: RefCell<Option<(u64, ClickHandler)>> = const { RefCell::new(None) };
 }
 
 impl ClickCatcher {
@@ -227,7 +260,7 @@ impl ClickCatcher {
         let click = gtk4::GestureClick::new();
         click.set_button(0);
         click.connect_pressed(|_, _, _, _| {
-            let handler = ON_CLICK.with(|h| h.borrow().clone());
+            let handler = ON_CLICK.with(|h| h.borrow().as_ref().map(|(_, f)| f.clone()));
             if let Some(f) = handler {
                 f();
             }
@@ -238,30 +271,34 @@ impl ClickCatcher {
             window.connect_map(|_| eprintln!("media-overlay: click catcher mapped"));
         }
         window.set_visible(true);
-        ClickCatcher { window }
-    }
-}
-
-impl Drop for ClickCatcher {
-    fn drop(&mut self) {
-        self.window.set_visible(false);
-        self.window.destroy();
+        ClickCatcher { _window: window }
     }
 }
 
 /// Keeps the click handler until dropped.
-pub struct ClickAwayToken;
+pub struct ClickAwayToken(u64);
+
+thread_local! {
+    static NEXT_TOKEN: Cell<u64> = const { Cell::new(0) };
+}
 
 impl ClickAwayToken {
     pub fn set(handler: Box<dyn Fn()>) -> ClickAwayToken {
-        ON_CLICK.with(|h| *h.borrow_mut() = Some(Rc::from(handler)));
-        ClickAwayToken
+        let id = NEXT_TOKEN.with(|n| n.replace(n.get() + 1));
+        ON_CLICK.with(|h| *h.borrow_mut() = Some((id, Rc::from(handler))));
+        ClickAwayToken(id)
     }
 }
 
 impl Drop for ClickAwayToken {
+    /// Clears the handler only if it is still this token's: a newer token's stays.
     fn drop(&mut self) {
-        ON_CLICK.with(|h| *h.borrow_mut() = None);
+        ON_CLICK.with(|h| {
+            let mut h = h.borrow_mut();
+            if h.as_ref().is_some_and(|(id, _)| *id == self.0) {
+                *h = None;
+            }
+        });
     }
 }
 
@@ -269,7 +306,7 @@ impl Drop for ClickAwayToken {
 
 /// The settings page: centred on the screen that has focus, above everything, closed with Esc or its corner button.
 pub struct SettingsWindow {
-    window: gtk4::Window,
+    window: OwnedWindow,
     area: Rc<ViewArea>,
 }
 
@@ -292,12 +329,13 @@ impl SettingsWindow {
         overlay.add_overlay(&close);
         window.set_child(Some(&overlay));
 
-        let w = window.clone();
-        close.connect_clicked(move |_| w.set_visible(false));
-        let w = window.clone();
+        // Weak: a strong one in its own handlers would keep the window alive.
+        let w = window.downgrade();
+        close.connect_clicked(move |_| w.upgrade().into_iter().for_each(|w| w.set_visible(false)));
+        let w = window.downgrade();
         area.set_on_key(move |k| {
             if *k == gtk4::gdk::Key::Escape {
-                w.set_visible(false);
+                w.upgrade().into_iter().for_each(|w| w.set_visible(false));
                 return true;
             }
             false
@@ -328,5 +366,27 @@ impl SettingsWindow {
         if self.window.is_visible() {
             self.area.redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handler() -> Option<ClickHandler> {
+        ON_CLICK.with(|h| h.borrow().as_ref().map(|(_, f)| f.clone()))
+    }
+
+    #[test]
+    fn an_old_click_away_token_leaves_a_newer_handler_alone() {
+        let heard = Rc::new(Cell::new(0));
+        let old = ClickAwayToken::set(Box::new(|| {}));
+        let h = heard.clone();
+        let new = ClickAwayToken::set(Box::new(move || h.set(h.get() + 1)));
+        drop(old);
+        handler().expect("the newer handler is still set")();
+        assert_eq!(heard.get(), 1);
+        drop(new);
+        assert!(handler().is_none());
     }
 }

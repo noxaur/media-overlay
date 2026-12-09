@@ -110,6 +110,8 @@ MO_FRAME_STATS=1 build/MediaOverlay.app/Contents/MacOS/MediaOverlay   # frames p
 
 ### Linux
 
+Every window on Linux is an `OwnedWindow`, which GTK destroys when its owner drops it: GTK keeps a toplevel alive (and on screen) until it is destroyed, whoever still holds it. A window keeps no picture while it is hidden, and a picture the GPU finishes after its window was hidden is thrown away, so nothing comes back on screen showing an old frame. If the compositor closes the overlay because its monitor went away, the overlay is mapped again on a monitor that is still there.
+
 On Linux the record floats in a wlr-layer-shell overlay (GTK 4 and gtk4-layer-shell), drawn by `overlay-gpu` on Vulkan, and lives in the tray through a StatusNotifierItem. The card, the settings page and the tray icon are drawn by the same renderer. It is built and tested on Omarchy 4.6 (Hyprland 0.57, the Omarchy shell's tray):
 
 ```sh
