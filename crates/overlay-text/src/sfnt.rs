@@ -1,14 +1,22 @@
-//! One OpenType face: the table directory (inside a `.ttc` collection or a lone `.ttf`/`.otf`), the
-//! fixed-size tables read up front (`head`, `hhea`, `maxp`, `OS/2`, `post`, `fvar`, `avar`), and
-//! accessors for the rest.
+//! One OpenType face (inside a `.ttc` collection or a lone `.ttf`/`.otf`), read with fontations'
+//! `read-fonts`: outlines (`glyf`, `CFF `, `CFF2`), variations (`fvar`, `avar`, `gvar`, `HVAR`,
+//! `MVAR`), metrics, names and colour bitmaps (`sbix`, `CBDT`). The bytes stay in the (usually
+//! memory-mapped) blob; a malformed font fails quietly instead of panicking.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use harfrust::{Direction, Feature, Script, ShapePlan};
+use overlay_core::geom::pt;
+use overlay_draw::Path;
+use read_fonts::model::glyph::bitmap::{Origin, Pixels};
+use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathSink};
+use read_fonts::model::{self, NormalizedCoord, Variation};
+use read_fonts::types::{GlyphId, NameId};
+use read_fonts::{FileRef, FontRef, TableProvider};
 
 use crate::blob::Blob;
-use crate::cmap::Cmap;
-use crate::reader::{i16_at, slice, u16_at, u32_at, Reader};
-use crate::var::{self, Axis};
 
 pub type Tag = [u8; 4];
 
@@ -21,53 +29,40 @@ pub enum Outlines {
     None,
 }
 
-/// The parts of `OS/2` the layout uses.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Os2 {
-    pub weight_class: u16,
-    pub fs_selection: u16,
-    pub typo_ascender: i16,
-    pub typo_descender: i16,
-    pub typo_line_gap: i16,
-    pub win_ascent: u16,
-    pub win_descent: u16,
-}
-
-impl Os2 {
-    pub fn use_typo_metrics(&self) -> bool {
-        self.fs_selection & 0x80 != 0
-    }
-    pub fn italic(&self) -> bool {
-        self.fs_selection & 0x01 != 0
-    }
+/// A variation axis, in user-space values.
+#[derive(Clone, Copy, Debug)]
+pub struct Axis {
+    pub tag: Tag,
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
 }
 
 static NEXT_FACE_ID: AtomicU32 = AtomicU32::new(1);
 
-/// A parsed font face. Cheap to share: the bytes stay in the (usually memory-mapped) blob.
+/// A parsed font face. Cheap to share: the bytes stay in the blob.
 pub struct Face {
     /// Unique per loaded face, for cache keys.
     pub id: u32,
+    /// The face at its default location, made on first use (indexing installed fonts never needs it).
+    model: OnceLock<model::Font>,
     blob: Arc<Blob>,
-    tables: Vec<(Tag, usize, usize)>,
+    index: u32,
+    tables: Vec<Tag>,
     pub units_per_em: u16,
-    pub loca_long: bool,
     pub num_glyphs: u16,
-    pub num_h_metrics: u16,
-    pub ascender: i16,
-    pub descender: i16,
-    pub line_gap: i16,
-    pub mac_style: u16,
-    pub os2: Option<Os2>,
-    pub italic_angle: f32,
     pub outlines: Outlines,
     pub axes: Vec<Axis>,
-    avar: Vec<Vec<(f32, f32)>>,
-    cmap: Option<Cmap>,
+    weight: u16,
+    italic: bool,
     ps_name: OnceLock<Option<String>>,
-    pub(crate) layout: OnceLock<crate::layout::Layout>,
-    pub(crate) cff: OnceLock<Option<crate::cff::Cff>>,
+    /// Varied instances by normalized coordinates, kept for the caches each one builds.
+    instances: Mutex<HashMap<Vec<i16>, model::Font>>,
+    /// HarfRust's shape plans, which are costly to make, by everything they depend on.
+    plans: Mutex<HashMap<PlanKey, Arc<ShapePlan>>>,
 }
+
+type PlanKey = (Vec<i16>, Direction, Option<Script>, Vec<(u32, u32)>);
 
 impl std::fmt::Debug for Face {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -77,102 +72,63 @@ impl std::fmt::Debug for Face {
 
 /// How many faces `data` holds: the collection's count, 1 for a single font, 0 when unrecognised.
 pub fn face_count(data: &[u8]) -> u32 {
-    match u32_at(data, 0) {
-        Some(0x74746366) => u32_at(data, 8).unwrap_or(0).min(4096),
-        Some(0x00010000 | 0x4F54544F | 0x74727565) => 1,
-        _ => 0,
+    match FileRef::new(data) {
+        Ok(FileRef::Font(_)) => 1,
+        Ok(FileRef::Collection(c)) => c.len().min(4096),
+        Err(_) => 0,
     }
 }
 
 impl Face {
     /// Parses face `index` of `blob`. None when the data isn't a usable font.
     pub fn parse(blob: Arc<Blob>, index: u32) -> Option<Face> {
-        let data = blob.bytes();
-        let offset = match u32_at(data, 0)? {
-            0x74746366 => {
-                if index >= u32_at(data, 8)? {
-                    return None;
-                }
-                u32_at(data, 12 + index as usize * 4)? as usize
-            }
-            _ if index == 0 => 0,
-            _ => return None,
-        };
-        let mut r = Reader::at(data, offset)?;
-        let version = r.u32()?;
-        if !matches!(version, 0x00010000 | 0x4F54544F | 0x74727565) {
+        let raw = FontRef::from_index(blob.bytes(), index).ok()?;
+        let head = raw.head().ok()?;
+        let units_per_em = head.units_per_em();
+        if !(16..=16384).contains(&units_per_em) || raw.hhea().is_err() {
             return None;
         }
-        let n = r.u16()? as usize;
-        r.skip(6)?;
-        let mut tables = Vec::with_capacity(n);
-        for _ in 0..n {
-            let tag = r.tag()?;
-            r.skip(4)?;
-            let off = r.u32()? as usize;
-            let len = r.u32()? as usize;
-            if slice(data, off, len).is_some() {
-                tables.push((tag, off, len));
-            }
-        }
-        let find = |tag: &Tag| tables.iter().find(|t| &t.0 == tag).and_then(|&(_, o, l)| slice(data, o, l));
-
-        let head = find(b"head")?;
-        let units_per_em = u16_at(head, 18)?;
-        if !(16..=16384).contains(&units_per_em) {
-            return None;
-        }
-        let mac_style = u16_at(head, 44).unwrap_or(0);
-        let loca_long = i16_at(head, 50).unwrap_or(0) == 1;
-        let num_glyphs = find(b"maxp").and_then(|m| u16_at(m, 4)).unwrap_or(0);
-        let hhea = find(b"hhea")?;
-        let (ascender, descender, line_gap) = (i16_at(hhea, 4)?, i16_at(hhea, 6)?, i16_at(hhea, 8)?);
-        let num_h_metrics = u16_at(hhea, 34)?;
-        let os2 = find(b"OS/2").and_then(|t| {
-            Some(Os2 {
-                weight_class: u16_at(t, 4)?,
-                fs_selection: u16_at(t, 62)?,
-                typo_ascender: i16_at(t, 68)?,
-                typo_descender: i16_at(t, 70)?,
-                typo_line_gap: i16_at(t, 72)?,
-                win_ascent: u16_at(t, 74).unwrap_or(0),
-                win_descent: u16_at(t, 76).unwrap_or(0),
-            })
-        });
-        let italic_angle = find(b"post").and_then(|p| Reader::at(p, 4)?.fixed()).unwrap_or(0.0);
-        let outlines = if find(b"glyf").is_some() && find(b"loca").is_some() {
+        let tables: Vec<Tag> = raw.table_directory().table_records().iter().map(|r| r.tag().into_bytes()).collect();
+        let os2 = raw.os2().ok();
+        let mac_style = head.mac_style().bits();
+        let weight = os2.as_ref().map(|o| o.us_weight_class()).filter(|&w| w > 0).unwrap_or(if mac_style & 1 != 0 { 700 } else { 400 });
+        let italic = os2.as_ref().is_some_and(|o| o.fs_selection().bits() & 1 != 0)
+            || mac_style & 2 != 0
+            || raw.post().is_ok_and(|p| p.italic_angle().to_f32() != 0.0);
+        let num_glyphs = raw.maxp().map(|m| m.num_glyphs()).unwrap_or(0);
+        let has = |t: &Tag| tables.contains(t);
+        let outlines = if has(b"glyf") && has(b"loca") {
             Outlines::Glyf
-        } else if find(b"CFF ").is_some() {
+        } else if has(b"CFF ") {
             Outlines::Cff
-        } else if find(b"CFF2").is_some() {
+        } else if has(b"CFF2") {
             Outlines::Cff2
         } else {
             Outlines::None
         };
-        let axes = find(b"fvar").map(var::parse_fvar).unwrap_or_default();
-        let avar = find(b"avar").map(|a| var::parse_avar(a, axes.len())).unwrap_or_default();
-        let cmap = find(b"cmap").and_then(Cmap::parse);
+        let fvar_axes = raw.fvar().ok().and_then(|f| f.axes().ok());
+        let axis = |a: &read_fonts::tables::fvar::VariationAxisRecord| Axis {
+            tag: a.axis_tag().into_bytes(),
+            min: a.min_value().to_f32(),
+            default: a.default_value().to_f32(),
+            max: a.max_value().to_f32(),
+        };
+        let axes = fvar_axes.map(|a| a.iter().map(axis).collect()).unwrap_or_default();
         Some(Face {
             id: NEXT_FACE_ID.fetch_add(1, Ordering::Relaxed),
-            blob: blob.clone(),
+            model: OnceLock::new(),
+            blob,
+            index,
             tables,
             units_per_em,
-            loca_long,
             num_glyphs,
-            num_h_metrics,
-            ascender,
-            descender,
-            line_gap,
-            mac_style,
-            os2,
-            italic_angle,
             outlines,
             axes,
-            avar,
-            cmap,
+            weight,
+            italic,
             ps_name: OnceLock::new(),
-            layout: OnceLock::new(),
-            cff: OnceLock::new(),
+            instances: Mutex::default(),
+            plans: Mutex::default(),
         })
     }
 
@@ -180,75 +136,66 @@ impl Face {
         Face::parse(Arc::new(Blob::Static(bytes)), index)
     }
 
-    pub fn table(&self, tag: &Tag) -> Option<&[u8]> {
-        let &(_, off, len) = self.tables.iter().find(|t| &t.0 == tag)?;
-        slice(self.blob.bytes(), off, len)
+    /// The face at its default location; HarfRust shapes with the same model.
+    pub(crate) fn font(&self) -> &model::Font {
+        self.model.get_or_init(|| {
+            let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = self.blob.clone();
+            // The model fails only where `FontRef::from_index` does, which `parse` already passed.
+            model::Font::new(model::Blob::Shared(shared), self.index).expect("a face parse accepted")
+        })
+    }
+
+    /// The raw tables, for the few `read-fonts` has no model for.
+    fn raw(&self) -> Option<FontRef<'_>> {
+        FontRef::from_index(self.blob.bytes(), self.index).ok()
     }
 
     pub fn has_table(&self, tag: &Tag) -> bool {
-        self.tables.iter().any(|t| &t.0 == tag)
+        self.tables.contains(tag)
     }
 
     /// The glyph for `c`, or None (glyph 0 counts as missing).
     pub fn glyph_index(&self, c: char) -> Option<u16> {
-        let cmap = self.cmap.as_ref()?;
-        let g = cmap.lookup(self.table(b"cmap")?, c as u32)?;
-        (g != 0 && g < self.num_glyphs.max(1)).then_some(g)
+        let g = self.font().charmap().map_unicode(c)?.to_u32();
+        (g != 0 && g < self.num_glyphs.max(1) as u32).then_some(g as u16)
     }
 
     pub fn has_glyph(&self, c: char) -> bool {
         self.glyph_index(c).is_some()
     }
 
-    /// Default advance in font units, from `hmtx`.
-    pub fn advance(&self, gid: u16) -> u16 {
-        let Some(hmtx) = self.table(b"hmtx") else { return 0 };
-        let n = self.num_h_metrics.max(1);
-        let i = gid.min(n - 1) as usize;
-        u16_at(hmtx, i * 4).unwrap_or(0)
-    }
-
-    /// Left side bearing in font units, from `hmtx`.
-    pub fn lsb(&self, gid: u16) -> i16 {
-        let Some(hmtx) = self.table(b"hmtx") else { return 0 };
-        let n = self.num_h_metrics as usize;
-        if (gid as usize) < n {
-            i16_at(hmtx, gid as usize * 4 + 2).unwrap_or(0)
-        } else {
-            i16_at(hmtx, n * 4 + (gid as usize - n) * 2).unwrap_or(0)
-        }
-    }
-
-    /// Advance at a variation instance, in font units: `HVAR` when present, else `gvar`'s phantom points.
-    pub fn varied_advance(&self, gid: u16, coords: &[i16]) -> f32 {
-        let base = self.advance(gid) as f32;
+    /// The face at a variation instance (normalized 2.14 coordinates; empty or all zero is the default).
+    pub(crate) fn at(&self, coords: &[i16]) -> model::Font {
         if coords.iter().all(|&c| c == 0) {
-            return base;
+            return self.font().clone();
         }
-        if let Some(d) = self.table(b"HVAR").and_then(|h| var::hvar_advance_delta(h, gid, coords)) {
-            return base + d;
+        let mut map = self.instances.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= 64 {
+            map.clear();
         }
-        if self.outlines == Outlines::Glyf && self.has_table(b"gvar") {
-            if let Some(a) = crate::glyf::varied_advance(self, gid, coords) {
-                return a;
-            }
+        let build = || self.font().instance_builder().normalized_coords(coords.iter().map(|&c| NormalizedCoord::from_bits(c))).build();
+        map.entry(coords.to_vec()).or_insert_with(build).clone()
+    }
+
+    /// The shape plan for text in `direction` and `script` with `features`, on `font` (this face at `coords`).
+    pub(crate) fn plan(&self, font: &model::Font, coords: &[i16], direction: Direction, script: Option<Script>, features: &[Feature]) -> Arc<ShapePlan> {
+        let key: PlanKey = (coords.to_vec(), direction, script, features.iter().map(|f| (u32::from_be_bytes(f.tag.to_be_bytes()), f.value)).collect());
+        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        if plans.len() >= 64 {
+            plans.clear();
         }
-        base
+        plans.entry(key).or_insert_with(|| Arc::new(ShapePlan::new(font, direction, script, None, features))).clone()
+    }
+
+    /// Advance at a variation instance, in font units (`HVAR`, else `gvar`'s phantom points).
+    pub fn varied_advance(&self, gid: u16, coords: &[i16]) -> f32 {
+        self.at(coords).glyph_metrics().h_advance(GlyphId::new(gid as u32))
     }
 
     /// Normalized coordinates for user-space axis values (axes not listed stay at their default).
     pub fn coords_for(&self, values: &[(Tag, f32)]) -> Vec<i16> {
-        if self.axes.is_empty() {
-            return Vec::new();
-        }
-        self.axes
-            .iter()
-            .enumerate()
-            .map(|(i, a)| match values.iter().find(|(t, _)| *t == a.tag) {
-                Some(&(_, v)) => var::normalize(a, v, self.avar.get(i)),
-                None => 0,
-            })
-            .collect()
+        let vars = values.iter().map(|&(t, v)| Variation::new(read_fonts::types::Tag::new(&t), v));
+        self.font().instance_builder().variations(vars).build().normalized_coords().iter().map(|c| c.to_bits()).collect()
     }
 
     pub fn axis(&self, tag: &Tag) -> Option<&Axis> {
@@ -258,96 +205,176 @@ impl Face {
     /// (ascent, descent) in font units, both positive: `hhea`, or the typo metrics when
     /// `USE_TYPO_METRICS` is set, adjusted by `MVAR` at `coords`.
     pub fn line_metrics(&self, coords: &[i16]) -> (f32, f32) {
-        let typo = self.os2.filter(|o| o.use_typo_metrics());
-        let (mut asc, mut desc, tags) = match typo {
-            Some(o) => (o.typo_ascender as f32, o.typo_descender as f32, (b"tasc", b"tdsc")),
-            None => (self.ascender as f32, self.descender as f32, (b"hasc", b"hdsc")),
-        };
-        if let Some(mvar) = self.table(b"MVAR").filter(|_| coords.iter().any(|&c| c != 0)) {
-            asc += var::mvar_delta(mvar, tags.0, coords);
-            desc += var::mvar_delta(mvar, tags.1, coords);
-        }
-        (asc, -desc)
+        self.at(coords).metrics().h_line().map(|l| (l.ascender.to_f32(), -l.descender.to_f32())).unwrap_or_default()
     }
 
     pub fn weight_class(&self) -> u16 {
-        self.os2.map(|o| o.weight_class).filter(|&w| w > 0).unwrap_or(if self.mac_style & 1 != 0 { 700 } else { 400 })
+        self.weight
     }
 
     pub fn is_italic(&self) -> bool {
-        self.os2.map(|o| o.italic()).unwrap_or(false) || self.mac_style & 2 != 0 || self.italic_angle != 0.0
+        self.italic
     }
 
-    /// Family names from the `name` table (typographic family first, then legacy family), all
-    /// languages, deduplicated.
+    /// Family names (typographic family first, then legacy family), all languages, deduplicated.
     pub fn family_names(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for id in [16u16, 1] {
-            for n in self.names(id) {
-                if !n.is_empty() && !out.contains(&n) {
-                    out.push(n);
-                }
-            }
-        }
-        out
+        self.names(&[16, 1])
     }
 
     /// The PostScript name, when present.
     pub fn postscript_name(&self) -> Option<&str> {
-        self.ps_name.get_or_init(|| self.names(6).into_iter().next()).as_deref()
+        self.ps_name.get_or_init(|| self.names(&[6]).into_iter().next()).as_deref()
     }
 
-    /// Every string for `name_id`, English (US) first.
-    pub fn names(&self, name_id: u16) -> Vec<String> {
-        let Some(t) = self.table(b"name") else { return Vec::new() };
-        let mut found: Vec<(u8, String)> = Vec::new();
-        (|| {
-            let mut r = Reader::new(t);
-            r.skip(2)?;
-            let count = r.u16()?;
-            let storage = r.u16()? as usize;
-            for _ in 0..count {
-                let (platform, encoding, lang, id) = (r.u16()?, r.u16()?, r.u16()?, r.u16()?);
-                let (len, off) = (r.u16()? as usize, r.u16()? as usize);
-                if id != name_id {
-                    continue;
-                }
-                let Some(bytes) = slice(t, storage + off, len) else { continue };
-                let s = match (platform, encoding) {
-                    (0, _) | (3, 0) | (3, 1) | (3, 10) => {
-                        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-                        String::from_utf16_lossy(&units)
-                    }
-                    (1, 0) => bytes.iter().map(|&b| if b < 128 { b as char } else { mac_roman(b) }).collect(),
-                    _ => continue,
-                };
-                let rank = match (platform, lang) {
-                    (3, 0x409) => 0,
-                    (1, 0) => 1,
-                    (0, _) => 2,
-                    _ => 3,
-                };
-                found.push((rank, s));
-            }
-            Some(())
-        })();
-        found.sort_by_key(|f| f.0);
+    /// Every non-empty string for each of `ids` in turn, English first, deduplicated.
+    pub fn names(&self, ids: &[u16]) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for (_, s) in found {
-            if !out.contains(&s) {
-                out.push(s);
+        let Some(raw) = self.raw() else { return out };
+        let table = model::name::Names::from_sfnt(&raw);
+        for name in ids.iter().filter_map(|&id| table.get(NameId::new(id))) {
+            for l in name.english_or_first().into_iter().chain(name.iter()) {
+                let s: String = l.name().chars().collect();
+                if !s.is_empty() && !out.contains(&s) {
+                    out.push(s);
+                }
             }
         }
         out
     }
 
-    pub(crate) fn layout(&self) -> &crate::layout::Layout {
-        self.layout.get_or_init(|| crate::layout::Layout::parse(self))
+    /// The glyph outline at 1 unit = 1 em, y down.
+    pub(crate) fn outline(&self, gid: u16, coords: &[i16]) -> Option<Path> {
+        let font = self.at(coords);
+        let glyph = font.outline_glyphs().get(GlyphId::new(gid as u32))?;
+        let mut sink = Sink { path: Path::new(), scale: 1.0 / self.units_per_em as f64 };
+        glyph.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink).ok()?;
+        Some(sink.path)
+    }
+
+    /// Whether `gid` is a TrueType composite glyph.
+    pub fn is_composite(&self, gid: u16) -> bool {
+        (|| {
+            let raw = self.raw()?;
+            let glyph = raw.loca(None).ok()?.get_glyf(GlyphId::new(gid as u32), &raw.glyf().ok()?).ok()??;
+            Some(matches!(glyph, read_fonts::tables::glyf::Glyph::Composite(_)))
+        })()
+        .unwrap_or(false)
+    }
+
+    /// Whether the face has colour bitmap glyphs (sbix or CBDT).
+    pub fn has_bitmaps(&self) -> bool {
+        self.has_table(b"sbix") || (self.has_table(b"CBDT") && self.has_table(b"CBLC"))
+    }
+
+    /// The colour bitmap for `gid` from the strike closest to `want` pixels per em (preferring
+    /// larger strikes), falling back to other strikes that have the glyph.
+    pub(crate) fn bitmap(&self, gid: u16, want: f64) -> Option<RawBitmap<'_>> {
+        let score = |p: u16| if p as f64 >= want { p as f64 - want } else { (want - p as f64) * 4.0 };
+        if self.has_table(b"sbix") {
+            return self.sbix(gid, score);
+        }
+        let strikes = self.font().bitmap_strikes();
+        let mut order: Vec<_> = strikes.iter().collect();
+        order.sort_by(|a, b| score(a.ppem()).total_cmp(&score(b.ppem())));
+        let g = order.into_iter().find_map(|s| s.get(GlyphId::new(gid as u32)))?;
+        let Pixels::Png(data) = g.pixels() else { return None };
+        // CBDT: the bearings are pixels to the image's top left corner.
+        let (w, h) = (g.width() as f32, g.height() as f32);
+        let bottom = g.inner_y_bearing() as f32 - if g.origin() == Origin::TopLeft { h } else { 0.0 };
+        Some(RawBitmap { data, ppem: g.ppem(), left: g.inner_x_bearing() as f32, bottom, size: Some((w, h)) })
+    }
+
+    /// An `sbix` image, read from the table itself: the model leaves out JPEG and TIFF, and adds
+    /// outline bearings that Core Text doesn't. A `dupe` record points at another glyph's image.
+    fn sbix(&self, gid: u16, score: impl Fn(u16) -> f64) -> Option<RawBitmap<'_>> {
+        let raw = FontRef::from_index(self.blob.bytes(), self.index).ok()?;
+        let mut strikes: Vec<_> = raw.sbix().ok()?.strikes().iter().filter_map(Result::ok).collect();
+        strikes.sort_by(|a, b| score(a.ppem()).total_cmp(&score(b.ppem())));
+        strikes.into_iter().find_map(|strike| {
+            let mut g = gid;
+            for _ in 0..8 {
+                let rec = strike.glyph_data(GlyphId::new(g as u32)).ok()??;
+                match &rec.graphic_type().into_bytes() {
+                    b"dupe" => g = u16::from_be_bytes(rec.data().get(..2)?.try_into().ok()?),
+                    b"png " | b"jpg " | b"tiff" => {
+                        let (left, bottom) = (rec.origin_offset_x() as f32, rec.origin_offset_y() as f32);
+                        return Some(RawBitmap { data: rec.data(), ppem: strike.ppem(), left, bottom, size: None });
+                    }
+                    _ => return None,
+                }
+            }
+            None
+        })
+    }
+
+    /// The `trak` table's normal-track adjustment at `size` points, in font units per glyph.
+    /// Sizes between entries interpolate linearly; sizes outside the table take the end values.
+    pub fn tracking(&self, size: f64) -> f32 {
+        (|| {
+            let trak = self.raw()?.trak().ok()?;
+            let data = trak.offset_data();
+            let horiz = trak.horiz()?.ok()?;
+            let n = horiz.n_sizes();
+            // The normal track is 0; fonts without one use the track nearest to it (as Core Text does).
+            let track = horiz.track_table().iter().min_by(|a, b| a.track().abs().cmp(&b.track().abs()))?;
+            let sizes: Vec<f64> = horiz.size_table(data)?.iter().map(|s| s.get().to_f32() as f64).collect();
+            let values: Vec<f64> = track.per_size_values(data, n)?.iter().map(|v| v.get() as f64).collect();
+            let (first, last) = (*values.first()?, *values.last()?);
+            if values.len() == 1 || size <= sizes[0] {
+                return Some(first as f32);
+            }
+            if size >= sizes[sizes.len() - 1] {
+                return Some(last as f32);
+            }
+            let i = (0..sizes.len() - 1).find(|&i| size <= sizes[i + 1])?;
+            let (s0, s1, v0, v1) = (sizes[i], sizes[i + 1], values[i], values[i + 1]);
+            Some(if s1 <= s0 { v0 } else { v0 + (v1 - v0) * (size - s0) / (s1 - s0) } as f32)
+        })()
+        .unwrap_or(0.0)
     }
 }
 
-/// The upper half of Mac OS Roman, enough for family names.
-fn mac_roman(b: u8) -> char {
-    const HI: &str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»… ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
-    HI.chars().nth(b as usize - 128).unwrap_or('?')
+/// A bitmap glyph's encoded image and where it sits, in pixels at `ppem` (y up from the baseline).
+pub struct RawBitmap<'a> {
+    pub data: &'a [u8],
+    pub ppem: u16,
+    /// Left edge and bottom edge relative to the pen on the baseline, pixels.
+    pub left: f32,
+    pub bottom: f32,
+    /// Size in pixels when the format records it (CBDT); sbix takes it from the decoded image.
+    pub size: Option<(f32, f32)>,
+}
+
+/// Builds an outline in ems, y down.
+struct Sink {
+    path: Path,
+    scale: f64,
+}
+
+impl Sink {
+    fn p(&self, x: f32, y: f32) -> overlay_core::geom::Point {
+        pt(x as f64 * self.scale, -(y as f64) * self.scale)
+    }
+}
+
+impl PathSink for Sink {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let p = self.p(x, y);
+        self.path.move_to(p);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        let p = self.p(x, y);
+        self.path.line_to(p);
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let (c, p) = (self.p(cx, cy), self.p(x, y));
+        self.path.quad_to(c, p);
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        let (a, b, p) = (self.p(ax, ay), self.p(bx, by), self.p(x, y));
+        self.path.curve_to(a, b, p);
+    }
+    fn close(&mut self) {
+        self.path.close();
+    }
 }

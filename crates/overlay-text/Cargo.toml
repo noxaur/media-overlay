@@ -1,6 +1,6 @@
 [package]
 name = "overlay-text"
-description = "Media Overlay's text engine in pure Rust: reads OpenType fonts, lays out a line, and hands back glyph outlines and emoji bitmaps."
+description = "Media Overlay's text engine in pure Rust: finds fonts, lays out a line with HarfRust, and hands back glyph outlines and emoji bitmaps."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,11 @@ license.workspace = true
 overlay-core.workspace = true
 overlay-draw.workspace = true
 libc.workspace = true
+# fontations: reads fonts (outlines, variations, metrics, names, bitmaps); HarfRust shapes with it.
+read-fonts = "0.47"
+harfrust = "0.16"
+
+[dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

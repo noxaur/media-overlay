@@ -52,7 +52,7 @@ pub fn glyph_outline(face: &Face, gid: u16, coords: &[i16]) -> Option<Arc<Outlin
 
 /// Whether `gid` is a TrueType composite glyph.
 pub fn is_composite(face: &Face, gid: u16) -> bool {
-    face.outlines == Outlines::Glyf && crate::glyf::is_composite(face, gid)
+    face.is_composite(gid)
 }
 
 /// The advance in font units at `coords`.
@@ -60,33 +60,28 @@ pub fn advance(face: &Face, gid: u16, coords: &[i16]) -> f32 {
     face.varied_advance(gid, coords)
 }
 
-/// The `kern` adjustment to the first glyph's advance for text in `script`, in font units.
-pub fn kerning(face: &Face, script: [u8; 4], left: u16, right: u16, coords: &[i16]) -> f32 {
-    let plan = face.layout().plan(face, script, false);
-    face.layout().kern(face, &plan, left, right, coords).advance1
-}
-
-/// Glyphs after the default Latin substitutions (and `tnum` when `tabular`).
-pub fn substitute(face: &Face, gids: &[u16], tabular: bool) -> Vec<u16> {
-    let plan = face.layout().plan(face, *b"latn", tabular);
-    let mut buf: Vec<crate::gsub::GlyphInfo> = gids.iter().enumerate().map(|(k, &gid)| crate::gsub::GlyphInfo { gid, cluster: k, mask: crate::layout::MASK_GLOBAL }).collect();
-    crate::gsub::apply(face, &plan.gsub, &mut buf);
-    buf.iter().map(|g| g.gid).collect()
-}
-
-/// Whether GDEF classes `gid` as a combining mark.
-pub fn is_mark(face: &Face, gid: u16) -> bool {
-    face.layout().is_mark(face, gid)
+/// `text` shaped in `face` by HarfRust at its default instance, with tabular digits when
+/// `tabular`: each glyph and its advance in font units.
+pub fn shape_in(face: &Face, text: &str, tabular: bool) -> Vec<(u16, i32)> {
+    let mut buf = harfrust::Buffer::new();
+    buf.push_str(text);
+    buf.guess_segment_properties();
+    let tnum = [harfrust::Feature::new(harfrust::Tag::new(b"tnum"), 1, ..)];
+    let options = harfrust::ShapeOptions::new().features(if tabular { &tnum } else { &[] });
+    if harfrust::shape(&harfrust::ShaperFont::new(face.font()), &mut buf, options).is_err() {
+        return Vec::new();
+    }
+    buf.glyph_infos().iter().zip(buf.glyph_positions()).map(|(i, p)| (i.glyph_id as u16, p.x_advance)).collect()
 }
 
 /// The `trak` tracking at `size` points, in font units per glyph.
 pub fn tracking(face: &Face, size: f64) -> f32 {
-    crate::layout::tracking(face, size)
+    face.tracking(size)
 }
 
 /// Whether the face has colour bitmap glyphs (sbix or CBDT).
 pub fn has_bitmaps(face: &Face) -> bool {
-    crate::bitmap::has_bitmaps(face)
+    face.has_bitmaps()
 }
 
 /// Where a bitmap glyph's image sits, in pixels at the strike's size.
@@ -102,7 +97,7 @@ pub struct BitmapPlacement {
 
 /// The placement of the bitmap for `gid` in the strike nearest `ppem`.
 pub fn bitmap_placement(face: &Face, gid: u16, ppem: f64) -> Option<BitmapPlacement> {
-    let raw = crate::bitmap::raw(face, gid, ppem)?;
+    let raw = face.bitmap(gid, ppem)?;
     Some(BitmapPlacement { ppem: raw.ppem, left: raw.left, bottom: raw.bottom, size: raw.size })
 }
 

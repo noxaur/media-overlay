@@ -39,14 +39,13 @@ fn info(path: &str, c: Option<char>) {
     for i in 0..inspect::face_count(&bytes) {
         let Some(face) = inspect::load_face(Path::new(path), i) else { continue };
         println!(
-            "face {i}: {:?} ps {:?} upem {} hhea {}/{}/{} os2 {:?} outlines {:?} glyphs {}",
+            "face {i}: {:?} ps {:?} upem {} ascent/descent {:?} weight {} italic {} outlines {:?} glyphs {}",
             face.family_names(),
             face.postscript_name(),
             face.units_per_em,
-            face.ascender,
-            face.descender,
-            face.line_gap,
-            face.os2,
+            face.line_metrics(&[]),
+            face.weight_class(),
+            face.is_italic(),
             face.outlines,
             face.num_glyphs
         );

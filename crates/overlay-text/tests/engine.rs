@@ -77,19 +77,11 @@ fn accented_letters_stack_above_their_base() {
 #[test]
 fn kerning_tightens_pairs_when_the_font_kerns() {
     let font = Font::hand(40.0);
-    let face = hand_face();
-    let pairs = ["AV", "To", "VA", "Ty", "LT", "Yo"];
-    let kerned = pairs.iter().any(|p| {
-        let mut cs = p.chars();
-        let (a, b) = (face.glyph_index(cs.next().unwrap()).unwrap(), face.glyph_index(cs.next().unwrap()).unwrap());
-        inspect::kerning(&face, *b"latn", a, b, &[]) != 0.0
-    });
-    for p in pairs {
+    for p in ["AV", "To", "VA", "Ty", "LT", "Yo"] {
         let whole = measure(p, &font).width;
         let parts: f64 = p.chars().map(|c| measure(&c.to_string(), &font).width).sum();
         assert!(whole <= parts + 1e-9, "{p}: {whole} > {parts}");
     }
-    let _ = kerned;
 }
 
 #[test]
@@ -120,9 +112,8 @@ fn corrupt_fonts_never_panic() {
         for gid in (0..n).step_by(7) {
             let _ = inspect::glyph_outline(&face, gid, &[]);
             let _ = inspect::advance(&face, gid, &[]);
-            let _ = inspect::kerning(&face, *b"latn", gid, gid.wrapping_add(1), &[]);
         }
-        let _ = inspect::substitute(&face, &[1, 2, 3, 4], true);
+        let _ = inspect::shape_in(&face, "AVfi 1234 é", true);
         for c in ['A', 'é', '1', 'ﬁ'] {
             let _ = face.glyph_index(c);
         }

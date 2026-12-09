@@ -1,5 +1,6 @@
-//! The Unicode properties layout needs, kept small: ignorable and emoji characters, scripts,
-//! a simplified bidirectional algorithm, bracket mirroring, and Arabic joining types.
+//! The Unicode properties choosing faces and ordering runs needs, kept small: ignorable, emoji and
+//! combining characters, and a simplified bidirectional algorithm. (HarfRust does scripts, mirroring
+//! and joining within a run.)
 
 /// Characters that never draw on their own: variation selectors, joiners, bidi controls, tags.
 pub fn is_ignorable(c: char) -> bool {
@@ -47,32 +48,6 @@ pub fn is_combining(c: char) -> bool {
         | 0x0981..=0x0983 | 0x09BC | 0x09BE..=0x09CD | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E
         | 0x0EB1 | 0x0EB4..=0x0EBC | 0x0EC8..=0x0ECD | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF
         | 0x20D0..=0x20FF | 0x302A..=0x302F | 0x3099..=0x309A | 0xFE20..=0xFE2F)
-}
-
-/// The OpenType script tag for a run, from its first character with a definite script.
-pub fn script_of(chars: impl Iterator<Item = char>) -> [u8; 4] {
-    for c in chars {
-        let tag: &[u8; 4] = match c as u32 {
-            0x41..=0x5A | 0x61..=0x7A | 0xC0..=0x24F | 0x1E00..=0x1EFF | 0x2C60..=0x2C7F | 0xA720..=0xA7FF => b"latn",
-            0x370..=0x3FF | 0x1F00..=0x1FFF => b"grek",
-            0x400..=0x52F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => b"cyrl",
-            0x530..=0x58F => b"armn",
-            0x590..=0x5FF | 0xFB1D..=0xFB4F => b"hebr",
-            0x600..=0x6FF | 0x750..=0x77F | 0x8A0..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => b"arab",
-            0x700..=0x74F => b"syrc",
-            0x7C0..=0x7FF => b"nko ",
-            0x900..=0x97F => b"dev2",
-            0x980..=0x9FF => b"bng2",
-            0xE00..=0xE7F => b"thai",
-            0x10A0..=0x10FF => b"geor",
-            0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => b"hang",
-            0x3040..=0x30FF | 0x31F0..=0x31FF => b"kana",
-            0x2E80..=0x2FDF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF => b"hani",
-            _ => continue,
-        };
-        return *tag;
-    }
-    *b"DFLT"
 }
 
 // MARK: bidi
@@ -199,86 +174,6 @@ pub fn visual_order(levels: &[u8]) -> Vec<usize> {
     order
 }
 
-/// The mirrored bracket for right-to-left text.
-pub fn mirror(c: char) -> char {
-    match c {
-        '(' => ')',
-        ')' => '(',
-        '[' => ']',
-        ']' => '[',
-        '{' => '}',
-        '}' => '{',
-        '<' => '>',
-        '>' => '<',
-        '«' => '»',
-        '»' => '«',
-        '‹' => '›',
-        '›' => '‹',
-        _ => c,
-    }
-}
-
-// MARK: Arabic joining
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Joining {
-    /// Doesn't join.
-    U,
-    /// Joins to the character before it only (alef, dal, reh, waw…).
-    R,
-    /// Joins on both sides.
-    D,
-    /// Causes joining (tatweel, ZWJ).
-    C,
-    /// Transparent (marks).
-    T,
-}
-
-pub fn joining(c: char) -> Joining {
-    let u = c as u32;
-    if is_combining(c) {
-        return Joining::T;
-    }
-    match u {
-        0x200D | 0x0640 | 0x07FA => Joining::C,
-        0x0622..=0x0625 | 0x0627 | 0x0629 | 0x062F..=0x0632 | 0x0648 | 0x0671..=0x0673 | 0x0675..=0x0677
-        | 0x0688..=0x0699 | 0x06C0 | 0x06C3..=0x06CB | 0x06CD | 0x06CF | 0x06D2..=0x06D3 | 0x06D5
-        | 0x06EE..=0x06EF | 0x0759..=0x075B | 0x076B..=0x076C | 0x0771 | 0x0773..=0x0774 | 0x0778..=0x0779
-        | 0x08AA..=0x08AC | 0x08AE | 0x08B1..=0x08B2 | 0x08B9 => Joining::R,
-        0x0710 | 0x0715..=0x0719 | 0x071E | 0x0728 | 0x072A | 0x072C | 0x072F | 0x074D => Joining::R,
-        0x0620 | 0x0626 | 0x0628 | 0x062A..=0x062E | 0x0633..=0x063F | 0x0641..=0x0647 | 0x0649..=0x064A
-        | 0x066E..=0x066F | 0x0678..=0x0687 | 0x069A..=0x06BF | 0x06C1..=0x06C2 | 0x06CC | 0x06CE
-        | 0x06D0..=0x06D1 | 0x06FA..=0x06FC | 0x06FF | 0x0750..=0x077F | 0x08A0..=0x08C7 => Joining::D,
-        0x0712..=0x072F | 0x074E..=0x074F => Joining::D,
-        0x07CA..=0x07EA => Joining::D,
-        _ => Joining::U,
-    }
-}
-
-/// Positional form masks (`layout::MASK_*`) for each character of a run in logical order.
-pub fn joining_forms(chars: &[char]) -> Vec<u32> {
-    use crate::layout::{MASK_FINA, MASK_INIT, MASK_ISOL, MASK_MEDI};
-    let types: Vec<Joining> = chars.iter().map(|&c| joining(c)).collect();
-    let mut out = vec![0u32; chars.len()];
-    for i in 0..chars.len() {
-        let t = types[i];
-        if matches!(t, Joining::U | Joining::T) {
-            continue;
-        }
-        let prev = (0..i).rev().find(|&j| types[j] != Joining::T).map(|j| types[j]);
-        let next = (i + 1..chars.len()).find(|&j| types[j] != Joining::T).map(|j| types[j]);
-        let joins_prev = matches!(t, Joining::R | Joining::D | Joining::C) && matches!(prev, Some(Joining::D | Joining::C));
-        let joins_next = matches!(t, Joining::D | Joining::C) && matches!(next, Some(Joining::R | Joining::D | Joining::C));
-        out[i] = match (joins_prev, joins_next) {
-            (true, true) => MASK_MEDI,
-            (true, false) => MASK_FINA,
-            (false, true) => MASK_INIT,
-            (false, false) => MASK_ISOL,
-        };
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,16 +199,5 @@ mod tests {
         let levels = bidi_levels(&s);
         let visual: String = visual_order(&levels).iter().map(|&i| s[i]).collect();
         assert_eq!(visual, "2024 ماع");
-    }
-
-    #[test]
-    fn arabic_forms() {
-        use crate::layout::{MASK_FINA, MASK_INIT, MASK_ISOL, MASK_MEDI};
-        // beh beh beh: init medi fina; alef alone: isol; beh alef: init fina.
-        let s: Vec<char> = "ببب ا با".chars().collect();
-        let f = joining_forms(&s);
-        assert_eq!(&f[..3], &[MASK_INIT, MASK_MEDI, MASK_FINA]);
-        assert_eq!(f[4], MASK_ISOL);
-        assert_eq!(&f[6..8], &[MASK_INIT, MASK_FINA]);
     }
 }
