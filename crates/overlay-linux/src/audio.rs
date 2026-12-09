@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use overlay_core::{AudioSource, SampleRing, Trouble};
@@ -58,9 +58,25 @@ impl MonitorAudio {
     }
 }
 
+/// The process groups of the recorders running, ended when we quit.
+static RUNNING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// Ends a recorder's whole process group, a wrapper's children with it. SIGKILL: recorders have nothing to clean up.
+fn kill_group(pid: i32) {
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+}
+
 /// Starts a recorder leading a process group of its own, so ending it ends anything it started too (a wrapper's child
-/// would hold the output open). The kernel kills it when this thread ends, as it does when we quit or crash.
+/// would hold the output open). The group is ended when we quit; the kernel kills the recorder itself when this thread
+/// ends, as it does when we crash.
 fn spawn((exe, args): Recorder) -> std::io::Result<std::process::Child> {
+    static AT_EXIT: Once = Once::new();
+    extern "C" fn end_all() {
+        RUNNING.lock().map(|g| g.iter().copied().for_each(kill_group)).ok();
+    }
+    AT_EXIT.call_once(|| unsafe {
+        libc::atexit(end_all);
+    });
     let mut command = Command::new(exe);
     command.args(args).process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     unsafe {
@@ -78,12 +94,14 @@ fn listen(recorders: &[Recorder], ring: &SampleRing, status: &Status) {
         let started = (0..n).map(|k| (first + k) % n).find_map(|i| spawn(recorders[i]).ok().map(|c| (i, c)));
         status.unheard.store(started.is_none(), Relaxed);
         if let Some((i, mut child)) = started {
-            status.pid.store(child.id() as i32, Relaxed);
+            let pid = child.id() as i32;
+            status.pid.store(pid, Relaxed);
+            RUNNING.lock().map(|mut g| g.push(pid)).ok();
             let heard = !status.stop.load(Relaxed) && child.stdout.take().is_some_and(|out| pump(out, ring, || status.failed.store(false, Relaxed)));
             status.pid.store(0, Relaxed);
-            // SIGKILL to the group: recorders have nothing to clean up.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            kill_group(pid);
             let _ = child.wait();
+            RUNNING.lock().map(|mut g| g.retain(|&p| p != pid)).ok();
             // A recorder that ran but never made a sound isn't the right one for this system.
             if !heard {
                 first = (i + 1) % n;
@@ -125,7 +143,7 @@ impl Drop for MonitorAudio {
         self.status.stop.store(true, Relaxed);
         let pid = self.status.pid.load(Relaxed);
         if pid > 0 {
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
+            kill_group(pid);
         }
     }
 }
@@ -191,10 +209,11 @@ mod tests {
             out == [1.0, 2.0, 3.0, 4.0]
         }));
         assert_eq!(audio.trouble(), None);
-        let pid = audio.status.pid.load(Relaxed);
+        let status = audio.status.clone();
         drop(audio);
-        // The recorder and its sleep are gone.
-        assert!(wait_for(|| unsafe { libc::kill(-pid, 0) } == -1));
+        // The recorder thread ends only once the output closed, so its sleep (holding it open) is gone too.
+        assert!(wait_for(|| Arc::strong_count(&status) == 1));
+        assert!(RUNNING.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -10,7 +10,6 @@ use futures_lite::StreamExt;
 use overlay_core::media::epoch_now;
 use overlay_core::{Artwork, MediaController, PlaybackClock, TrackInfo, Trouble};
 use zbus::fdo::{DBusProxy, PropertiesProxy};
-use zbus::names::InterfaceName;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 use zbus::Connection;
 
@@ -30,6 +29,8 @@ pub struct Player {
     pub artist: String,
     pub duration: f64,
     pub position: f64,
+    /// Playback speed (`Rate`); 0 when the player doesn't say, which the clock takes as normal speed.
+    pub rate: f64,
     pub art_url: String,
     /// `mpris:trackid`, which `SetPosition` names.
     pub track_id: String,
@@ -85,6 +86,7 @@ impl Player {
             artist: meta_text("xesam:artist"),
             duration: meta.get("mpris:length").map_or(0.0, |v| seconds(v)),
             position: prop("Position").map_or(0.0, seconds),
+            rate: if let Some(Value::F64(r)) = prop("Rate") { *r } else { 0.0 },
             art_url: meta_text("mpris:artUrl"),
             track_id: meta_text("mpris:trackid"),
             ..Player::default()
@@ -156,8 +158,14 @@ impl MprisMedia {
             m.no_bus.set(bus.is_err());
             *m.bus.borrow_mut() = bus.as_ref().ok().cloned();
             drop(m);
-            if let Err(e) = follow(me, bus?).await {
+            if let Err(e) = follow(me.clone(), bus?).await {
                 eprintln!("media-overlay: stopped following MPRIS players: {e}");
+            }
+            // The bus went away (the session is ending): nothing can be followed or driven any more.
+            if let Some(m) = me.upgrade() {
+                m.no_bus.set(true);
+                let players: Vec<String> = m.state.borrow().players.keys().cloned().collect();
+                players.iter().for_each(|p| m.update(p, None));
             }
             Ok::<(), zbus::Error>(())
         });
@@ -187,6 +195,7 @@ impl MprisMedia {
         };
         s.clock.playing = p.playing;
         s.clock.duration = p.duration;
+        s.clock.set_rate(p.rate);
         s.clock.report(p.position, Some(p.at));
         if p.art_url != s.art.0 {
             s.art = (p.art_url.clone(), None);
@@ -229,12 +238,19 @@ impl MprisMedia {
         });
     }
 
-    /// Calls `method` on the followed player, without waiting for the answer.
+    /// Calls `method` on the followed player (or, with none, on any running one, as a stopped player has no track),
+    /// without waiting for the answer. When the player refuses, it is read again, so the record shows what it does.
     fn call<B: serde::Serialize + zbus::zvariant::DynamicType + 'static>(&self, iface: &'static str, method: &'static str, body: B) {
-        let (Some(bus), Some(instance)) = (self.bus.borrow().clone(), self.state.borrow().current.clone()) else { return };
+        let instance = { self.state.borrow().current.clone().or_else(|| self.state.borrow().players.keys().min().cloned()) };
+        let (Some(bus), Some(instance)) = (self.bus.borrow().clone(), instance) else { return };
+        let me = self.me.clone();
         spawn(async move {
-            if let Err(e) = bus.call_method(Some(format!("{PREFIX}{instance}").as_str()), PATH, Some(iface), method, &body).await {
+            let name = format!("{PREFIX}{instance}");
+            if let Err(e) = bus.call_method(Some(name.as_str()), PATH, Some(iface), method, &body).await {
                 eprintln!("media-overlay: {method} on {instance}: {e}");
+                if let (Ok(all), Some(m)) = (read_player(&bus, &name).await, me.upgrade()) {
+                    m.update(&instance, Some(Player::read(&instance, &all)));
+                }
             }
         });
     }
@@ -261,7 +277,14 @@ async fn follow(media: Weak<MprisMedia>, bus: Connection) -> zbus::Result<()> {
     Ok(())
 }
 
-/// Reads one player whenever it says something changed (its properties, or a jump in position).
+/// A player's `Player` properties, all at once.
+async fn read_player(bus: &Connection, name: &str) -> zbus::Result<HashMap<String, OwnedValue>> {
+    let reply = bus.call_method(Some(name), PATH, Some("org.freedesktop.DBus.Properties"), "GetAll", &(PLAYER,)).await?;
+    reply.body().deserialize()
+}
+
+/// Reads one player whenever it says something changed (its properties, or a jump in position). A read that fails (a
+/// player that took its name before it put up its `Player` interface) is tried again with the next change.
 async fn watch(media: Weak<MprisMedia>, bus: Connection, instance: String) {
     let name = format!("{PREFIX}{instance}");
     let run = async {
@@ -269,9 +292,10 @@ async fn watch(media: Weak<MprisMedia>, bus: Connection, instance: String) {
         let player = zbus::Proxy::new(&bus, name.as_str(), PATH, PLAYER).await?;
         let mut news = props.receive_properties_changed().await?.map(drop).or(player.receive_signal("Seeked").await?.map(drop));
         loop {
-            let all = props.get_all(InterfaceName::from_static_str_unchecked(PLAYER)).await?;
             let Some(m) = media.upgrade() else { return Ok(()) };
-            m.update(&instance, Some(Player::read(&instance, &all)));
+            if let Ok(all) = read_player(&bus, &name).await {
+                m.update(&instance, Some(Player::read(&instance, &all)));
+            }
             drop(m);
             if news.next().await.is_none() {
                 return Ok::<(), zbus::Error>(());
@@ -390,11 +414,12 @@ mod tests {
         let props = HashMap::from([
             ("PlaybackStatus".to_string(), owned("Playing".into())),
             ("Position".to_string(), owned(61_500_000u64.into())),
+            ("Rate".to_string(), owned(2.0f64.into())),
             ("Metadata".to_string(), owned(metadata("https://i.scdn.co/x").into())),
         ]);
         let got = Player::read("firefox.instance_1_42", &props);
         assert_eq!((got.title.as_str(), got.artist.as_str(), got.name.as_str()), ("Song", "Band, Guest", "firefox"));
-        assert_eq!((got.duration, got.position, got.playing), (200.0, 61.5, true));
+        assert_eq!((got.duration, got.position, got.rate, got.playing), (200.0, 61.5, 2.0, true));
         assert_eq!((got.art_url.as_str(), got.track_id.as_str()), ("https://i.scdn.co/x", "/track/1"));
         assert_eq!(Player::read("x", &HashMap::new()), Player { name: "x".into(), ..Player::default() });
     }

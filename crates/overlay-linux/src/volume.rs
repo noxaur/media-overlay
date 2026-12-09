@@ -7,6 +7,9 @@
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+
+/// The level shown, and how many times the knob has set it (a read started before a turn mustn't undo it).
+type Level = Arc<Mutex<(Option<f64>, u64)>>;
 use std::time::Duration;
 
 use overlay_core::OutputVolume;
@@ -40,7 +43,7 @@ fn write(wpctl: bool, level: f64) {
 }
 
 pub struct SystemVolume {
-    level: Arc<Mutex<Option<f64>>>,
+    level: Level,
     writer: Option<Sender<f64>>,
 }
 
@@ -48,7 +51,7 @@ impl SystemVolume {
     /// Without a tool to ask, the knob is drawn without a level.
     pub fn new() -> SystemVolume {
         let first = [true, false].into_iter().find_map(|wpctl| read(wpctl).map(|v| (wpctl, v)));
-        let level = Arc::new(Mutex::new(first.map(|f| f.1)));
+        let level: Level = Arc::new(Mutex::new((first.map(|f| f.1), 0)));
         let Some((wpctl, _)) = first else { return SystemVolume { level, writer: None } };
         let (tx, rx) = channel::<f64>();
         let shared = level.clone();
@@ -63,8 +66,11 @@ impl SystemVolume {
                     std::thread::sleep(Duration::from_millis(25));
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if let Some(v) = read(wpctl) {
-                        *shared.lock().unwrap() = Some(v);
+                    let turns = shared.lock().unwrap().1;
+                    let v = read(wpctl);
+                    let mut l = shared.lock().unwrap();
+                    if v.is_some() && l.1 == turns {
+                        l.0 = v;
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -82,12 +88,14 @@ impl Default for SystemVolume {
 
 impl OutputVolume for SystemVolume {
     fn level(&self) -> Option<f64> {
-        *self.level.lock().unwrap()
+        self.level.lock().unwrap().0
     }
 
     fn set(&self, level: f64) {
         let level = level.clamp(0.0, 1.0);
-        *self.level.lock().unwrap() = Some(level);
+        let mut l = self.level.lock().unwrap();
+        *l = (Some(level), l.1 + 1);
+        drop(l);
         if let Some(w) = &self.writer {
             let _ = w.send(level);
         }
