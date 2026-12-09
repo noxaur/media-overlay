@@ -53,6 +53,8 @@ impl FeatureFlag {
     /// When something keeps the music from the record (no player, no bridge, can't hear), it says so with an
     /// error record of its own instead.
     pub const ERROR_RECORDS: FeatureFlag = FeatureFlag::new("errorRecords", "Error records", &[], true);
+    /// The music plays on our own "now playing" record (`assets/records`) instead of the track's cover art.
+    pub const BUILTIN_TEXTURES: FeatureFlag = FeatureFlag::new("builtinTextures", "Built-in record art only", &[], false);
 
     pub const ALL: &'static [FeatureFlag] = &[
         Self::SCRIBBLE,
@@ -60,6 +62,7 @@ impl FeatureFlag {
         Self::VINYL,
         Self::PICTURE_DISC,
         Self::ERROR_RECORDS,
+        Self::BUILTIN_TEXTURES,
         Self::MENUBAR_CARD,
         Self::LIQUID_GLASS,
         Self::HYPRLAND_RULES,

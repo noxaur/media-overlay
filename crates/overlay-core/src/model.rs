@@ -359,8 +359,13 @@ impl Model {
         }
         self.had_track = has_track;
 
-        if !self.flags.is_on(FeatureFlag::ERROR_RECORDS) || demo() {
+        if demo() {
             return None;
+        }
+        // With built-in art only, the music plays on our own record rather than the track's cover.
+        let music = if has_track && self.flags.is_on(FeatureFlag::BUILTIN_TEXTURES) { Some("playing") } else { None };
+        if !self.flags.is_on(FeatureFlag::ERROR_RECORDS) {
+            return music;
         }
         if let Some(state) = trouble::forced() {
             return Some(state);
@@ -379,7 +384,7 @@ impl Model {
         if !has_track {
             return Some(if self.t - self.lost_track_at < trouble::GONE_SECONDS { "gone" } else { "idle" });
         }
-        None
+        music
     }
 
     /// Whether the error record has nothing to animate: "nothing playing", settled, no pointer over it.

@@ -255,6 +255,26 @@ mod tests {
     }
 
     #[test]
+    fn built_in_art_plays_the_music_on_our_own_record() {
+        let (p, e, mut m) = setup();
+        m.flags.set(FeatureFlag::BUILTIN_TEXTURES, true);
+        *p.track.borrow_mut() = Some(TrackInfo::new("Song", "Band", None));
+        p.playing.set(true);
+        run(&mut m, 2.0);
+        assert_eq!(m.record.now, Some("playing"));
+        e.trouble.set(Some(Trouble::TapFailed));
+        run(&mut m, 2.0);
+        assert_eq!(m.record.now, Some("tap"), "errors still come first");
+        e.trouble.set(None);
+        m.flags.set(FeatureFlag::ERROR_RECORDS, false);
+        run(&mut m, 2.0);
+        assert_eq!(m.record.now, Some("playing"), "without error records too");
+        m.flags.set(FeatureFlag::BUILTIN_TEXTURES, false);
+        run(&mut m, 2.0);
+        assert_eq!(m.record.now, None, "off, the cover is back");
+    }
+
+    #[test]
     fn the_idle_record_holds_still() {
         let (_, _, mut m) = setup();
         run(&mut m, 4.0);

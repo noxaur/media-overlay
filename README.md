@@ -36,6 +36,7 @@ The record is vinyl on a small wall-mounted teak turntable (the **Vinyl turntabl
 - The two keys on the right skip back and forward.
 - Drag the body to swing the turntable to another side. Drop the record against a screen edge and the turntable mounts on that edge, like a wall.
 - `p` (the **Picture disc** flag) prints the cover across the whole record.
+- The **Built-in record art only** flag (off by default) plays the music on our own "now playing" record instead of the track's cover art (`MO_FLAG_builtinTextures=1`).
 
 <p align="center">
   <img src="docs/tab.png" width="380" alt="The tucked-away tab on the screen edge with play controls">
