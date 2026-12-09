@@ -46,8 +46,6 @@ pub mod tray;
 pub mod view_host;
 #[cfg(target_os = "linux")]
 pub mod volume;
-#[cfg(target_os = "linux")]
-mod tray_item;
 
 #[cfg(target_os = "linux")]
 pub use platform::{LinuxPlatform, TrayContent};

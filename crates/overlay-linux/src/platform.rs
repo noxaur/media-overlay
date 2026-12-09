@@ -23,7 +23,7 @@ use crate::panels::{CardPanel, ClickAwayToken, SettingsWindow, SharedCard};
 use crate::view_host::ContentRef;
 use crate::preferences::FilePreferences;
 use crate::process::which;
-use crate::tray_item::{TrayHandle, TrayItem};
+use crate::tray::{TrayHandle, TrayItem};
 
 /// What the tray icon shows: the record, drawn by the app from its model.
 pub trait TrayContent {
