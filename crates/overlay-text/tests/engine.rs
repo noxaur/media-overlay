@@ -4,6 +4,16 @@ use overlay_core::geom::{pt, Point, Rect};
 use overlay_draw::{Font, Path, PathEl};
 use overlay_text::{inspect, measure, shape, PlacedGlyph};
 
+/// Appends 33 points along a cubic Bezier.
+fn sample_cubic(pts: &mut Vec<Point>, p0: Point, a: Point, b: Point, p3: Point) {
+    for i in 0..=32 {
+        let t = i as f64 / 32.0;
+        let m = 1.0 - t;
+        let f = |q0: f64, q1: f64, q2: f64, q3: f64| m * m * m * q0 + 3.0 * m * m * t * q1 + 3.0 * m * t * t * q2 + t * t * t * q3;
+        pts.push(pt(f(p0.x, a.x, b.x, p3.x), f(p0.y, a.y, b.y, p3.y)));
+    }
+}
+
 /// Tight bounds of a path, sampling its curves.
 fn tight_bounds(path: &Path) -> Rect {
     let mut pts: Vec<Point> = Vec::new();
@@ -15,20 +25,13 @@ fn tight_bounds(path: &Path) -> Rect {
                 cur = p;
             }
             PathEl::QuadTo(c, p) => {
-                for i in 0..=32 {
-                    let t = i as f64 / 32.0;
-                    let m = 1.0 - t;
-                    pts.push(pt(m * m * cur.x + 2.0 * m * t * c.x + t * t * p.x, m * m * cur.y + 2.0 * m * t * c.y + t * t * p.y));
-                }
+                // The equivalent cubic, so one sampler serves both.
+                let third = |a: Point, b: Point| pt(a.x + (b.x - a.x) * 2.0 / 3.0, a.y + (b.y - a.y) * 2.0 / 3.0);
+                sample_cubic(&mut pts, cur, third(cur, c), third(p, c), p);
                 cur = p;
             }
             PathEl::CubicTo(a, b, p) => {
-                for i in 0..=32 {
-                    let t = i as f64 / 32.0;
-                    let m = 1.0 - t;
-                    let f = |p0: f64, p1: f64, p2: f64, p3: f64| m * m * m * p0 + 3.0 * m * m * t * p1 + 3.0 * m * t * t * p2 + t * t * t * p3;
-                    pts.push(pt(f(cur.x, a.x, b.x, p.x), f(cur.y, a.y, b.y, p.y)));
-                }
+                sample_cubic(&mut pts, cur, a, b, p);
                 cur = p;
             }
             PathEl::Close => {}
