@@ -30,10 +30,7 @@ out vec4 fragColor;
 // overlay-gpu runs each one as a pass of its own over a scratch target (see crates/overlay-gpu/src/canvas.rs,
 // `dream`): the parameters come from the frame's words at pc.arg.x, and the record's raster is the one
 // sampler, with the record being changed to beside it when a transition runs.
-export const GPU_HEAD = `#version 450
-#extension GL_GOOGLE_include_directive : require
-#include "../common.glsl"
-// Generated from docs/error-textures/dream.js by build.mjs. Edit that, then run it.
+export const GPU_HEAD = `#include "../common.glsl"
 
 layout(set = 1, binding = 0) uniform sampler2D tex;
 layout(location = 0) out vec4 fragColor;
@@ -255,8 +252,12 @@ export function shaderFor(dream, target = 'gl') {
   const code = dream.glsl || '';
   const fill = Object.entries(DEFAULTS).filter(([k]) => !new RegExp(`\\b(vec2|vec3|vec4) ${k}\\(`).test(code)).map(([, v]) => v).join('\n');
   const scene = /\bvec4 scene\(/.test(code) ? '\n#define SCENE\n' : '';
-  const [head, main] = target === 'gpu' ? [GPU_HEAD, GPU_MAIN] : [GL_HEAD, MAIN];
-  return head + PRELUDE + `\n// ---- ${dream.id}: ${dream.dream}\n` + code + '\n' + fill + scene + main;
+  if (target === 'gpu') {
+    // Only the style's own code is its own: the rest is dream/prologue.glsl and epilogue.glsl (see build.mjs).
+    return `#version 450\n#extension GL_GOOGLE_include_directive : require\n// Generated from docs/error-textures/dream.js by build.mjs. Edit that, then run it.\n#include "prologue.glsl"\n`
+      + `// ---- ${dream.id}: ${dream.dream}\n${code}\n${fill}${scene}\n#include "epilogue.glsl"\n`;
+  }
+  return GL_HEAD + PRELUDE + `\n// ---- ${dream.id}: ${dream.dream}\n` + code + '\n' + fill + scene + MAIN;
 }
 
 // tr: the transition used when this record changes state (see S() above).

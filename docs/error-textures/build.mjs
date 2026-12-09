@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { STATES, STYLES, PLAYING, ACC, FONTS_URL, record } from './textures.js';
 import { MORE_STYLES } from './more.js';
 import { MORPH_STYLES, TRANSITIONS } from './morph.js';
-import { DREAMS, STUDIO, shaderFor } from './dream.js';
+import { DREAMS, STUDIO, GPU_HEAD, PRELUDE, GPU_MAIN, shaderFor } from './dream.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ALL = [...STYLES, ...MORE_STYLES, ...MORPH_STYLES];
@@ -55,6 +55,8 @@ mkdirSync(tmp, { recursive: true });
 const hasGlslang = spawnSync('glslangValidator', ['--version']).status === 0;
 const failed = [];
 for (const d of DREAMS) writeFileSync(join(gpuDir, `${d.id}.frag`), shaderFor(d, 'gpu'));
+writeFileSync(join(gpuDir, 'prologue.glsl'), GPU_HEAD + PRELUDE);
+writeFileSync(join(gpuDir, 'epilogue.glsl'), GPU_MAIN);
 // The pipelines are made in this order, so the app finds a style's by its place here.
 writeFileSync(join(gpuDir, 'ORDER'), DREAMS.map(d => d.id).join('\n') + '\n');
 if (hasGlslang) for (const d of [...DREAMS, STUDIO]) {
@@ -76,10 +78,11 @@ const styles = DREAMS.map(d => {
   const st = ALL.find(s => s.id === d.id);
   return `    DreamStyle { id: ${rs(d.id)}, name: ${rs(st.name)}, dream: ${rs(d.dream)}, transition: ${d.tr}, spin: ${Number(d.spin).toFixed(2)}, state: ${rs(d.state)} },`;
 }).join('\n');
-const rasters = DREAMS.flatMap(d => [PLAYING, ...STATES].map(s =>
-  `        (${rs(d.id)}, ${rs(s.id)}) => include_bytes!("../../../../../assets/records/${d.id}/${s.id}.webp"),`)).join('\n');
+const rasters = DREAMS.map(d => `    (${rs(d.id)}, webps!(${rs(d.id)})),`).join('\n');
 const states = [PLAYING, ...STATES].map(s =>
   `    DreamState { id: ${rs(s.id)}, code: ${rs(s.code)}, title: ${rs(s.title)}, accent: [${rgb(ACC[s.sev]).join(', ')}] },`).join('\n');
+const webps = [PLAYING, ...STATES].map(s =>
+  `        include_bytes!(concat!("../../../../../assets/records/", $style, "/${s.id}.webp")),`).join('\n');
 writeFileSync(join(repo, 'crates/overlay-draw/src/scene/dream/styles.rs'), `//! Generated from docs/error-textures/dream.js by build.mjs. Edit that, then run it.
 
 use super::{DreamState, DreamStyle};
@@ -94,12 +97,23 @@ pub static STATES: &[DreamState] = &[
 ${states}
 ];
 
-/// A style's record in a state, as WebP (\`assets/records\`, made by raster.mjs).
-pub(super) fn raster(style: &str, state: &str) -> Option<&'static [u8]> {
-    Some(match (style, state) {
+/// A style's WebPs (\`assets/records\`, made by raster.mjs), one per entry of \`STATES\`, in that order.
+macro_rules! webps {
+    ($style:literal) => {
+        [
+${webps}
+        ]
+    };
+}
+
+static RECORDS: &[(&str, [&[u8]; ${STATES.length + 1}])] = &[
 ${rasters}
-        _ => return None,
-    })
+];
+
+/// A style's record in a state, as WebP.
+pub(super) fn raster(style: &str, state: &str) -> Option<&'static [u8]> {
+    let (_, files) = RECORDS.iter().find(|(id, _)| *id == style)?;
+    Some(files[STATES.iter().position(|s| s.id == state)?])
 }
 `);
 
