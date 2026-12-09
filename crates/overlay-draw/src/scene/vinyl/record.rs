@@ -72,7 +72,7 @@ pub fn part_key(m: &Model, n: Vec3, part: Part) -> u64 {
     let mut h = 0x84222325CBF29CE4u64 ^ (part as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut f = |v: f64| h = (h ^ ((v * 4096.0).round() as i64 as u64)).wrapping_mul(0x0100_0000_01B3).rotate_left(5);
     let (d, col) = (light.direction, light.color);
-    let dream = (part == Part::Top && crate::scene::dream::shown(m).1) as u8 as f64;
+    let dream = if part == Part::Top { (crate::scene::dream::cover(m) * 64.0).round() / 64.0 } else { 0.0 };
     for v in [d.x, d.y, d.z, col.x, col.y, col.z, light.intensity, light.ambient, m.picture_disc as u8 as f64, dream] {
         f(v);
     }
@@ -169,12 +169,16 @@ pub fn draw_part(c: &mut dyn Canvas, m: &Model, n: Vec3, part: Part) {
             draw_printed_label(c, &m.info, label_d, m.picture_disc.then_some(D), tint);
             draw_dust(c, r);
         }
-        Part::Top if crate::scene::dream::shown(m).1 => {
-            // Over an error record there is no paper label: just the spindle.
-            draw_spindle(c, lc, ls, i);
-        }
         Part::Top => {
-            // Paper sits a touch below the vinyl: a soft inner shadow round its edge, and a matte sheen.
+            // Paper sits a touch below the vinyl: a soft inner shadow round its edge, and a matte sheen. An
+            // error record has no paper label, so this fades as one covers the record.
+            let paper = 1.0 - ((crate::scene::dream::cover(m) * 64.0).round() / 64.0);
+            if paper < 0.001 {
+                draw_spindle(c, lc, ls, i);
+                return;
+            }
+            c.save();
+            c.set_alpha(paper);
             c.save();
             c.clip(&circle(0.0, 0.0, label_d / 2.0), FillRule::NonZero);
             c.fill_blurred(&annulus(0.0, 0.0, label_d / 2.0 - 2.5, label_d / 2.0), black(0.5), 1.2);
@@ -186,6 +190,7 @@ pub fn draw_part(c: &mut dyn Canvas, m: &Model, n: Vec3, part: Part) {
                 &circle(0.0, 0.0, label_d / 2.0),
                 radial(pt(lc * 0.3 * label_d, ls * 0.3 * label_d), label_d * 0.6, &[white(0.14 * i), clear_of(Color::WHITE)]),
             );
+            c.restore();
             c.restore();
 
             draw_spindle(c, lc, ls, i);

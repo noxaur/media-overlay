@@ -46,7 +46,7 @@ struct Inner {
     alive: Cell<bool>,
     /// Set when the bridge is missing or has stopped; cleared by the next line it sends.
     trouble: Cell<Option<Trouble>>,
-    /// Whether the running bridge has sent anything yet.
+    /// Whether the running bridge has started (said `ready` or sent a track).
     spoke: Cell<bool>,
 }
 
@@ -197,10 +197,13 @@ impl Inner {
 fn deliver(id: u64, line: String) {
     let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) else { return };
     let Ok(obj) = serde_json::from_str::<Value>(&line) else { return };
-    // Talking again after a restart.
-    inner.trouble.set(None);
-    inner.spoke.set(true);
-    if obj.get("type").and_then(Value::as_str) == Some("info") {
+    let kind = obj.get("type").and_then(Value::as_str);
+    // Running again after a restart; an `error` line is the bridge saying it couldn't start.
+    if matches!(kind, Some("ready" | "info")) {
+        inner.trouble.set(None);
+        inner.spoke.set(true);
+    }
+    if kind == Some("info") {
         inner.apply(&obj);
     }
 }

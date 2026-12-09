@@ -354,6 +354,8 @@ impl Model {
         }
         if has_track {
             self.had_player = player;
+            // Whatever went away before, something is playing now.
+            self.lost_track_at = -1e9;
         }
         self.had_track = has_track;
 

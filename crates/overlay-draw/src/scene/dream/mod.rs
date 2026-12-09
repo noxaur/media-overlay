@@ -287,6 +287,17 @@ pub fn shown(m: &overlay_core::Model) -> (Vec<Shown>, bool) {
     }
 }
 
+/// How much of the music's record the error records hide, 0...1: what lies on top of the record (its
+/// paper label's shading) fades by as much, so it never snaps off at the end of a change.
+pub fn cover(m: &overlay_core::Model) -> f64 {
+    let (shown, opaque) = shown(m);
+    if opaque {
+        1.0
+    } else {
+        shown.iter().map(|s| s.alpha).fold(0.0, f64::max)
+    }
+}
+
 /// Draws what `shown` gave, as a disc of `radius` around `center`.
 pub fn draw_shown(c: &mut dyn Canvas, shown: &[Shown], center: Point, radius: f64) {
     for s in shown {

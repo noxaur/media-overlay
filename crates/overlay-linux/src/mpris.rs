@@ -130,11 +130,18 @@ pub struct PlayerSelection {
     /// When each player's position was reported, so a cached one can be carried forward on a switch.
     reported_at: HashMap<String, f64>,
     clock: u64,
+    /// Every player that is running, with a track or without.
+    present: HashSet<String>,
 }
 
 impl PlayerSelection {
     pub fn chosen(&self) -> Option<&MprisUpdate> {
         self.current.as_ref().and_then(|c| self.players.get(c))
+    }
+
+    /// Whether `instance` is still running (it may have no track).
+    pub fn is_running(&self, instance: &str) -> bool {
+        self.present.contains(instance)
     }
 
     /// When the chosen player last reported, in seconds since 1970.
@@ -152,6 +159,7 @@ impl PlayerSelection {
     pub fn sync(&mut self, all: &[MprisUpdate]) {
         let present: HashSet<&str> = all.iter().map(|u| u.instance.as_str()).collect();
         self.players.retain(|k, _| present.contains(k.as_str()));
+        self.present.retain(|k| present.contains(k.as_str()));
         for u in all {
             self.record(u);
         }
@@ -160,6 +168,7 @@ impl PlayerSelection {
 
     fn record(&mut self, u: &MprisUpdate) {
         let was_playing = self.players.get(&u.instance).is_some_and(|p| p.playing);
+        self.present.insert(u.instance.clone());
         if u.title.is_empty() {
             self.players.remove(&u.instance);
             self.reported_at.remove(&u.instance);
@@ -252,10 +261,15 @@ impl MprisMedia {
     pub fn apply(&self, u: Option<&MprisUpdate>, at: Option<f64>) -> Applied {
         let mut s = self.state.borrow_mut();
         let Some(u) = u.filter(|u| !u.title.is_empty()) else {
+            // A player that's still running only went quiet: keep its name, so the record says nothing is
+            // playing rather than that the player has gone.
+            let stays = s.instance.as_ref().is_some_and(|i| s.selection.is_running(i));
             s.info = TrackInfo::nothing();
             s.clock = PlaybackClock::new();
             s.instance = None;
-            s.app_name = None;
+            if !stays {
+                s.app_name = None;
+            }
             s.art_url.clear();
             return Applied { fetch_art: None };
         };

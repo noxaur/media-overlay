@@ -215,8 +215,9 @@ impl MonitorAudio {
                     // A recorder that ran but never made a sound isn't the right one for this system.
                     if !heard {
                         a.first.set((index + 1) % CANDIDATES.len());
-                        a.failed.set(true);
                     }
+                    // Not listening until the next one is heard.
+                    a.failed.set(true);
                     *a.recorder.borrow_mut() = None;
                     let tx = sender.clone();
                     mainloop::after(Duration::from_secs(2), move || {
