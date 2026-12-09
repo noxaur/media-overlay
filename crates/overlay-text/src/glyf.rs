@@ -4,7 +4,7 @@
 use overlay_core::geom::{pt, Point};
 use overlay_draw::Path;
 
-use crate::reader::{i16_at, u16_at, u32_at, Reader};
+use crate::reader::{i16_at, offset_pair, Reader};
 use crate::sfnt::Face;
 use crate::var;
 
@@ -23,11 +23,7 @@ pub(crate) struct Glyph {
 fn glyph_data(face: &Face, gid: u16) -> Option<&[u8]> {
     let loca = face.table(b"loca")?;
     let glyf = face.table(b"glyf")?;
-    let (start, end) = if face.loca_long {
-        (u32_at(loca, gid as usize * 4)? as usize, u32_at(loca, gid as usize * 4 + 4)? as usize)
-    } else {
-        (u16_at(loca, gid as usize * 2)? as usize * 2, u16_at(loca, gid as usize * 2 + 2)? as usize * 2)
-    };
+    let (start, end) = offset_pair(loca, gid as usize, face.loca_long)?;
     if end <= start {
         return Some(&[]);
     }
@@ -49,45 +45,30 @@ pub(crate) fn load(face: &Face, gid: u16, coords: &[i16]) -> Option<Glyph> {
     load_at(face, gid, coords, 0)
 }
 
+/// Adds the `gvar` deltas for `gid` to its `points` (or component offsets) and phantom points.
+fn vary(face: &Face, gid: u16, coords: &[i16], points: &mut [(f32, f32)], phantom: &mut [(f32, f32); 4], ends: &[usize]) {
+    let Some(gvar) = face.table(b"gvar").filter(|_| coords.iter().any(|&c| c != 0)) else { return };
+    let all: Vec<(f32, f32)> = points.iter().chain(&*phantom).copied().collect();
+    let Some(deltas) = var::gvar_deltas(gvar, gid, coords, &all, ends) else { return };
+    for (p, d) in points.iter_mut().chain(phantom.iter_mut()).zip(deltas) {
+        p.0 += d.0;
+        p.1 += d.1;
+    }
+}
+
 fn load_at(face: &Face, gid: u16, coords: &[i16], depth: u32) -> Option<Glyph> {
     if depth > MAX_DEPTH || gid >= face.num_glyphs {
         return None;
     }
     let data = glyph_data(face, gid)?;
-    let gvar = face.table(b"gvar").filter(|_| coords.iter().any(|&c| c != 0));
-    if data.is_empty() {
-        let mut g = Glyph { phantom: phantoms(face, gid, 0.0), ..Glyph::default() };
-        if let Some(gvar) = gvar {
-            let pts = g.phantom.to_vec();
-            if let Some(d) = var::gvar_deltas(gvar, gid, coords, &pts, &[]) {
-                for (p, d) in g.phantom.iter_mut().zip(d) {
-                    p.0 += d.0;
-                    p.1 += d.1;
-                }
-            }
-        }
-        return Some(g);
+    let contours = if data.is_empty() { 0 } else { i16_at(data, 0)? };
+    let x_min = if data.is_empty() { 0.0 } else { i16_at(data, 2)? as f32 };
+    if contours < 0 {
+        return composite(face, gid, data, x_min, coords, depth);
     }
-    let contours = i16_at(data, 0)?;
-    let x_min = i16_at(data, 2)? as f32;
-    let mut g = if contours >= 0 { simple(data, contours as usize)? } else { return composite(face, gid, data, x_min, coords, depth) };
+    let mut g = if data.is_empty() { Glyph::default() } else { simple(data, contours as usize)? };
     g.phantom = phantoms(face, gid, x_min);
-    if let Some(gvar) = gvar {
-        let mut all = g.points.clone();
-        all.extend_from_slice(&g.phantom);
-        if let Some(d) = var::gvar_deltas(gvar, gid, coords, &all, &g.ends) {
-            let n = g.points.len();
-            for (i, d) in d.iter().enumerate() {
-                if i < n {
-                    g.points[i].0 += d.0;
-                    g.points[i].1 += d.1;
-                } else if let Some(p) = g.phantom.get_mut(i - n) {
-                    p.0 += d.0;
-                    p.1 += d.1;
-                }
-            }
-        }
-    }
+    vary(face, gid, coords, &mut g.points, &mut g.phantom, &g.ends);
     Some(g)
 }
 
@@ -187,17 +168,7 @@ fn composite(face: &Face, gid: u16, data: &[u8], x_min: f32, coords: &[i16], dep
     let mut offsets: Vec<(f32, f32)> =
         comps.iter().map(|c| if c.flags & 2 != 0 { (c.arg1 as f32, c.arg2 as f32) } else { (0.0, 0.0) }).collect();
     let mut phantom = phantoms(face, gid, x_min);
-    if let Some(gvar) = face.table(b"gvar").filter(|_| coords.iter().any(|&c| c != 0)) {
-        let mut all = offsets.clone();
-        all.extend_from_slice(&phantom);
-        if let Some(d) = var::gvar_deltas(gvar, gid, coords, &all, &[]) {
-            for (i, d) in d.iter().enumerate() {
-                let p = if i < offsets.len() { &mut offsets[i] } else { &mut phantom[i - offsets.len()] };
-                p.0 += d.0;
-                p.1 += d.1;
-            }
-        }
-    }
+    vary(face, gid, coords, &mut offsets, &mut phantom, &[]);
 
     let mut out = Glyph { phantom, ..Glyph::default() };
     for (c, off) in comps.iter().zip(offsets) {

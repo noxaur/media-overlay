@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::reader::{i16_at, tail, u16_at, u32_at, Reader};
+use crate::gsub::read_lookup;
+use crate::reader::{bsearch, i16_at, range_cmp, tail, u16_at, u32_at, Reader};
 use crate::sfnt::Face;
 use crate::var::ItemStore;
 
@@ -63,41 +64,21 @@ pub struct PairAdjust {
     pub consumes_second: bool,
 }
 
+/// Binary-searches `n` format 2 `(start, end, value)` records at `base`; returns the matching
+/// record's start and value.
+fn range_value(t: &[u8], base: usize, n: usize, gid: u16) -> Option<(u16, u16)> {
+    let at = |i: usize| base + i * 6;
+    let i = bsearch(n, |i| Some(range_cmp(gid, u16_at(t, at(i))?, u16_at(t, at(i) + 2)?)))?;
+    Some((u16_at(t, at(i))?, u16_at(t, at(i) + 4)?))
+}
+
 pub fn coverage_index(t: &[u8], off: usize, gid: u16) -> Option<u16> {
     let mut r = Reader::at(t, off)?;
-    match r.u16()? {
-        1 => {
-            let n = r.u16()? as usize;
-            let base = off + 4;
-            let (mut lo, mut hi) = (0usize, n);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let g = u16_at(t, base + mid * 2)?;
-                match g.cmp(&gid) {
-                    std::cmp::Ordering::Less => lo = mid + 1,
-                    std::cmp::Ordering::Greater => hi = mid,
-                    std::cmp::Ordering::Equal => return Some(mid as u16),
-                }
-            }
-            None
-        }
-        2 => {
-            let n = r.u16()? as usize;
-            let base = off + 4;
-            let (mut lo, mut hi) = (0usize, n);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let (s, e, idx) = (u16_at(t, base + mid * 6)?, u16_at(t, base + mid * 6 + 2)?, u16_at(t, base + mid * 6 + 4)?);
-                if gid < s {
-                    hi = mid;
-                } else if gid > e {
-                    lo = mid + 1;
-                } else {
-                    return Some(idx.wrapping_add(gid - s));
-                }
-            }
-            None
-        }
+    let format = r.u16()?;
+    let n = r.u16()? as usize;
+    match format {
+        1 => bsearch(n, |i| Some(u16_at(t, off + 4 + i * 2)?.cmp(&gid))).map(|i| i as u16),
+        2 => range_value(t, off + 4, n, gid).map(|(start, first)| first.wrapping_add(gid - start)),
         _ => None,
     }
 }
@@ -112,23 +93,7 @@ pub fn class_of(t: &[u8], off: usize, gid: u16) -> u16 {
                 let i = gid.checked_sub(start).filter(|&i| i < n)?;
                 u16_at(t, off + 6 + i as usize * 2)
             }
-            2 => {
-                let n = r.u16()? as usize;
-                let base = off + 4;
-                let (mut lo, mut hi) = (0usize, n);
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    let (s, e) = (u16_at(t, base + mid * 6)?, u16_at(t, base + mid * 6 + 2)?);
-                    if gid < s {
-                        hi = mid;
-                    } else if gid > e {
-                        lo = mid + 1;
-                    } else {
-                        return u16_at(t, base + mid * 6 + 4);
-                    }
-                }
-                None
-            }
+            2 => range_value(t, off + 4, r.u16()? as usize, gid).map(|v| v.1),
             _ => None,
         }
     })()
@@ -202,41 +167,6 @@ fn feature_lookups(t: &[u8], script: &[u8; 4], tags: &[&[u8; 4]]) -> Vec<u16> {
     out
 }
 
-/// Subtable offsets (inside the table) of lookup `index` that have type `want`, unwrapping Extension lookups.
-fn lookup_subtables(t: &[u8], index: u16, want: u16, extension: u16) -> Vec<usize> {
-    let mut out = Vec::new();
-    (|| {
-        let list = u16_at(t, 8)? as usize;
-        let count = u16_at(t, list)?;
-        if index >= count {
-            return None;
-        }
-        let lookup = list + u16_at(t, list + 2 + index as usize * 2)? as usize;
-        let mut r = Reader::at(t, lookup)?;
-        let kind = r.u16()?;
-        r.skip(2)?;
-        let n = r.u16()?;
-        for _ in 0..n {
-            let sub = lookup + r.u16()? as usize;
-            if kind == extension {
-                let mut e = Reader::at(t, sub)?;
-                if e.u16()? != 1 {
-                    continue;
-                }
-                let real = e.u16()?;
-                let off = e.u32()? as usize;
-                if real == want {
-                    out.push(sub + off);
-                }
-            } else if kind == want {
-                out.push(sub);
-            }
-        }
-        Some(())
-    })();
-    out
-}
-
 impl Layout {
     pub fn parse(face: &Face) -> Layout {
         let mut l = Layout::default();
@@ -283,10 +213,8 @@ impl Layout {
                 }
                 if let Some(gpos) = face.table(b"GPOS") {
                     for li in feature_lookups(gpos, &script, &[b"kern"]) {
-                        let subs = lookup_subtables(gpos, li, 2, 9);
-                        if !subs.is_empty() {
-                            plan.kern.push(subs);
-                        }
+                        let subs = read_lookup(gpos, li, 9).filter(|l| l.kind == 2).map(|l| l.subtables);
+                        plan.kern.extend(subs.filter(|s| !s.is_empty()));
                     }
                     plan.marks = feature_lookups(gpos, &script, &[b"mark", b"mkmk"]);
                 }
@@ -351,7 +279,7 @@ pub fn mark_attachments(face: &Face, plan: &Plan, gids: &[u16], is_mark: &[bool]
     let mut out: Vec<Attachment> = vec![None; gids.len()];
     let Some(t) = face.table(b"GPOS") else { return out };
     for &li in &plan.marks {
-        let Some(lookup) = crate::gsub::read_lookup(t, li, 9) else { continue };
+        let Some(lookup) = read_lookup(t, li, 9) else { continue };
         if !matches!(lookup.kind, 4..=6) {
             continue;
         }
@@ -458,22 +386,9 @@ fn pair_pos(t: &[u8], sub: usize, left: u16, right: u16, store: Option<ItemStore
             let set = sub + u16_at(t, sub + 10 + idx as usize * 2)? as usize;
             let count = u16_at(t, set)? as usize;
             let stride = 2 + s1 + s2;
-            let (mut lo, mut hi) = (0usize, count);
-            let mut found = None;
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let at = set + 2 + mid * stride;
-                let g = u16_at(t, at)?;
-                match g.cmp(&right) {
-                    std::cmp::Ordering::Less => lo = mid + 1,
-                    std::cmp::Ordering::Greater => hi = mid,
-                    std::cmp::Ordering::Equal => {
-                        found = Some(at + 2);
-                        break;
-                    }
-                }
-            }
-            (set, found?)
+            let at = |m: usize| set + 2 + m * stride;
+            let m = bsearch(count, |m| Some(u16_at(t, at(m))?.cmp(&right)))?;
+            (set, at(m) + 2)
         }
         2 => {
             let cd1 = sub + r.u16()? as usize;
@@ -524,17 +439,8 @@ fn legacy_kern_subtables(kern: &[u8]) -> Vec<(usize, usize)> {
 
 fn legacy_pair(kern: &[u8], off: usize, n: usize, left: u16, right: u16) -> Option<i16> {
     let key = (left as u32) << 16 | right as u32;
-    let (mut lo, mut hi) = (0usize, n);
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let k = u32_at(kern, off + mid * 6)?;
-        match k.cmp(&key) {
-            std::cmp::Ordering::Less => lo = mid + 1,
-            std::cmp::Ordering::Greater => hi = mid,
-            std::cmp::Ordering::Equal => return i16_at(kern, off + mid * 6 + 4),
-        }
-    }
-    None
+    let m = bsearch(n, |m| Some(u32_at(kern, off + m * 6)?.cmp(&key)))?;
+    i16_at(kern, off + m * 6 + 4)
 }
 
 /// The `trak` table's normal-track adjustment at `size` points, in font units per glyph.

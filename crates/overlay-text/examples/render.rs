@@ -54,26 +54,21 @@ impl Canvas {
             }
             xs.sort_by(|p, q| p.0.total_cmp(&q.0));
             let row = (sy / SUB) * self.w;
+            // Between consecutive crossings the span is inside whenever the winding count isn't zero.
             let mut wind = 0;
-            for k in 0..xs.len() {
-                let before = wind;
+            for k in 0..xs.len().saturating_sub(1) {
                 wind += xs[k].1;
-                if before == 0 && wind != 0 {
-                    let x0 = xs[k].0.max(0.0);
-                    let x1 = xs[k..].iter().scan(before, |w, e| {
-                        *w += e.1;
-                        Some((*w, e.0))
-                    });
-                    let x1 = x1.into_iter().find(|(w, _)| *w == 0).map(|(_, x)| x).unwrap_or(x0).min(self.w as f64);
-                    let mut x = x0;
-                    while x < x1 {
-                        let px = x.floor();
-                        let next = (px + 1.0).min(x1);
-                        if (px as usize) < self.w {
-                            cover[row + px as usize] += ((next - x) / SUB as f64) as f32;
-                        }
-                        x = next;
+                if wind == 0 {
+                    continue;
+                }
+                let (mut x, x1) = (xs[k].0.max(0.0), xs[k + 1].0.min(self.w as f64));
+                while x < x1 {
+                    let px = x.floor();
+                    let next = (px + 1.0).min(x1);
+                    if (px as usize) < self.w {
+                        cover[row + px as usize] += ((next - x) / SUB as f64) as f32;
                     }
+                    x = next;
                 }
             }
         }
@@ -99,6 +94,19 @@ impl Canvas {
     }
 }
 
+/// Appends the segments of a cubic Bezier sampled at 16 steps.
+fn sample_cubic(out: &mut Vec<(Point, Point)>, p0: Point, a: Point, b: Point, p3: Point) {
+    let mut last = p0;
+    for i in 1..=16 {
+        let t = i as f64 / 16.0;
+        let mt = 1.0 - t;
+        let f = |q0: f64, q1: f64, q2: f64, q3: f64| mt * mt * mt * q0 + 3.0 * mt * mt * t * q1 + 3.0 * mt * t * t * q2 + t * t * t * q3;
+        let q = pt(f(p0.x, a.x, b.x, p3.x), f(p0.y, a.y, b.y, p3.y));
+        out.push((last, q));
+        last = q;
+    }
+}
+
 /// Flattens a path (already in device space) into line segments, closing each contour.
 fn flatten(path: &Path) -> Vec<(Point, Point)> {
     let mut out = Vec::new();
@@ -117,26 +125,14 @@ fn flatten(path: &Path) -> Vec<(Point, Point)> {
                 cur = p;
             }
             PathEl::QuadTo(c, p) => {
-                let mut last = cur;
-                for i in 1..=12 {
-                    let t = i as f64 / 12.0;
-                    let mt = 1.0 - t;
-                    let q = pt(mt * mt * cur.x + 2.0 * mt * t * c.x + t * t * p.x, mt * mt * cur.y + 2.0 * mt * t * c.y + t * t * p.y);
-                    out.push((last, q));
-                    last = q;
-                }
+                // The equivalent cubic, so one sampler serves both.
+                let third = |a: Point, b: Point| pt(a.x + (b.x - a.x) * 2.0 / 3.0, a.y + (b.y - a.y) * 2.0 / 3.0);
+                let (a, b) = (third(cur, c), third(p, c));
+                sample_cubic(&mut out, cur, a, b, p);
                 cur = p;
             }
             PathEl::CubicTo(a, b, p) => {
-                let mut last = cur;
-                for i in 1..=16 {
-                    let t = i as f64 / 16.0;
-                    let mt = 1.0 - t;
-                    let f = |p0: f64, p1: f64, p2: f64, p3: f64| mt * mt * mt * p0 + 3.0 * mt * mt * t * p1 + 3.0 * mt * t * t * p2 + t * t * t * p3;
-                    let q = pt(f(cur.x, a.x, b.x, p.x), f(cur.y, a.y, b.y, p.y));
-                    out.push((last, q));
-                    last = q;
-                }
+                sample_cubic(&mut out, cur, a, b, p);
                 cur = p;
             }
             PathEl::Close => {

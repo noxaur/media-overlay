@@ -172,6 +172,14 @@ fn apply_at(t: &[u8], gdef: &Gdef, lookup: &Lookup, buf: &mut Vec<GlyphInfo>, i:
     None
 }
 
+/// The `idx`th `u16` of the array at `sub + 6` (its count at `sub + 4`): a glyph, or an offset to a set.
+fn slot(t: &[u8], sub: usize, idx: u16) -> Option<u16> {
+    if idx >= u16_at(t, sub + 4)? {
+        return None;
+    }
+    u16_at(t, sub + 6 + idx as usize * 2)
+}
+
 fn apply_subtable(t: &[u8], gdef: &Gdef, lookup: &Lookup, sub: usize, buf: &mut Vec<GlyphInfo>, i: usize, depth: u32) -> Option<usize> {
     let gid = buf.get(i)?.gid;
     let format = u16_at(t, sub)?;
@@ -181,22 +189,17 @@ fn apply_subtable(t: &[u8], gdef: &Gdef, lookup: &Lookup, sub: usize, buf: &mut 
             let idx = cov(2)?;
             buf[i].gid = match format {
                 1 => gid.wrapping_add(u16_at(t, sub + 4)?),
-                2 => {
-                    if idx >= u16_at(t, sub + 4)? {
-                        return None;
-                    }
-                    u16_at(t, sub + 6 + idx as usize * 2)?
-                }
+                2 => slot(t, sub, idx)?,
                 _ => return None,
             };
             Some(i + 1)
         }
         2 => {
             let idx = cov(2)?;
-            if format != 1 || idx >= u16_at(t, sub + 4)? {
+            if format != 1 {
                 return None;
             }
-            let seq = sub + u16_at(t, sub + 6 + idx as usize * 2)? as usize;
+            let seq = sub + slot(t, sub, idx)? as usize;
             let n = u16_at(t, seq)? as usize;
             let glyphs: Vec<u16> = (0..n).map(|k| u16_at(t, seq + 2 + k * 2)).collect::<Option<_>>()?;
             let (cluster, mask) = (buf[i].cluster, buf[i].mask);
@@ -205,10 +208,10 @@ fn apply_subtable(t: &[u8], gdef: &Gdef, lookup: &Lookup, sub: usize, buf: &mut 
         }
         4 => {
             let idx = cov(2)?;
-            if format != 1 || idx >= u16_at(t, sub + 4)? {
+            if format != 1 {
                 return None;
             }
-            let set = sub + u16_at(t, sub + 6 + idx as usize * 2)? as usize;
+            let set = sub + slot(t, sub, idx)? as usize;
             let count = u16_at(t, set)? as usize;
             for k in 0..count {
                 let lig = set + u16_at(t, set + 2 + k * 2)? as usize;
@@ -285,7 +288,7 @@ struct Rule {
 
 fn read_seq(r: &mut Reader) -> Option<Vec<u16>> {
     let n = r.u16()? as usize;
-    (0..n).map(|_| r.u16()).collect()
+    r.u16s(n)
 }
 
 /// Reads a (chain) rule at `at`. Input sequences in formats 1 and 2 exclude the first glyph.
@@ -293,14 +296,12 @@ fn read_rule(t: &[u8], at: usize, chain: bool) -> Option<Rule> {
     let mut r = Reader::at(t, at)?;
     let backtrack = if chain { read_seq(&mut r)? } else { Vec::new() };
     let n = r.u16()? as usize;
-    let (input, lookahead, record_count) = if chain {
-        let input = (0..n.saturating_sub(1)).map(|_| r.u16()).collect::<Option<Vec<_>>>()?;
-        let lookahead = read_seq(&mut r)?;
-        (input, lookahead, r.u16()? as usize)
-    } else {
-        let count = r.u16()? as usize;
-        ((0..n.saturating_sub(1)).map(|_| r.u16()).collect::<Option<Vec<_>>>()?, Vec::new(), count)
-    };
+    let mut record_count = if chain { 0 } else { r.u16()? as usize };
+    let input = r.u16s(n.saturating_sub(1))?;
+    let lookahead = if chain { read_seq(&mut r)? } else { Vec::new() };
+    if chain {
+        record_count = r.u16()? as usize;
+    }
     Some(Rule { backtrack, input, lookahead, records: r.pos(), record_count })
 }
 
@@ -364,7 +365,7 @@ fn context(t: &[u8], gdef: &Gdef, lookup: &Lookup, sub: usize, buf: &mut Vec<Gly
             } else {
                 let n = r.u16()? as usize;
                 let count = r.u16()? as usize;
-                (Vec::new(), (0..n).map(|_| r.u16()).collect::<Option<Vec<_>>>()?, Vec::new(), count)
+                (Vec::new(), r.u16s(n)?, Vec::new(), count)
             };
             let records = r.pos();
             let covered = |off: u16, g: u16| coverage_index(t, sub + off as usize, g).is_some();

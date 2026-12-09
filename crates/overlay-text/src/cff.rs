@@ -211,39 +211,28 @@ impl Cff {
         let Some(off) = self.fd_select else { return 0 };
         (|| {
             let mut r = Reader::at(t, off)?;
-            match r.u8()? {
-                0 => {
-                    r.skip(gid as usize)?;
-                    Some(r.u8()? as usize)
-                }
-                3 => {
-                    let n = r.u16()?;
-                    let mut first = r.u16()?;
-                    for _ in 0..n {
-                        let fd = r.u8()?;
-                        let next = r.u16()?;
-                        if gid >= first && gid < next {
-                            return Some(fd as usize);
-                        }
-                        first = next;
-                    }
-                    None
-                }
-                4 => {
-                    let n = r.u32()?;
-                    let mut first = r.u32()?;
-                    for _ in 0..n.min(65536) {
-                        let fd = r.u16()?;
-                        let next = r.u32()?;
-                        if (gid as u32) >= first && (gid as u32) < next {
-                            return Some(fd as usize);
-                        }
-                        first = next;
-                    }
-                    None
-                }
-                _ => None,
+            let format = r.u8()?;
+            if format == 0 {
+                r.skip(gid as usize)?;
+                return Some(r.u8()? as usize);
             }
+            // Format 3 (u16 ranges, u8 fds) and format 4 (u32 ranges, u16 fds).
+            let (wide, fd_size) = match format {
+                3 => (2, 1),
+                4 => (4, 2),
+                _ => return None,
+            };
+            let n = r.uint(wide)?;
+            let mut first = r.uint(wide)?;
+            for _ in 0..n.min(65536) {
+                let fd = r.uint(fd_size)?;
+                let next = r.uint(wide)?;
+                if (first..next).contains(&(gid as u32)) {
+                    return Some(fd as usize);
+                }
+                first = next;
+            }
+            None
         })()
         .unwrap_or(0)
     }
@@ -253,24 +242,7 @@ impl Cff {
         let code = self.charstrings.get(t, gid as u32)?;
         let fd = self.fds.get(self.fd_for(t, gid)).copied().unwrap_or_default();
         let store = self.vstore.and_then(|o| tail(t, o + 2)).and_then(ItemStore::new);
-        let mut m = Machine {
-            t,
-            cff: self,
-            local: fd.subrs,
-            stack: Vec::with_capacity(48),
-            x: 0.0,
-            y: 0.0,
-            stems: 0,
-            width_done: self.cff2,
-            open: false,
-            path: Path::new(),
-            scale: self.scale,
-            ops: 0,
-            store,
-            coords,
-            scalars: None,
-            vsindex: fd.vsindex,
-        };
+        let mut m = Machine::new(t, self, fd, store, coords);
         m.run(code, 0)?;
         if m.open {
             m.path.close();
@@ -305,7 +277,28 @@ enum Flow {
     End,
 }
 
-impl Machine<'_> {
+impl<'a> Machine<'a> {
+    fn new(t: &'a [u8], cff: &'a Cff, fd: FontDict, store: Option<ItemStore<'a>>, coords: &'a [i16]) -> Self {
+        Machine {
+            t,
+            cff,
+            local: fd.subrs,
+            stack: Vec::with_capacity(48),
+            x: 0.0,
+            y: 0.0,
+            stems: 0,
+            width_done: cff.cff2,
+            open: false,
+            path: Path::new(),
+            scale: cff.scale,
+            ops: 0,
+            store,
+            coords,
+            scalars: None,
+            vsindex: fd.vsindex,
+        }
+    }
+
     fn p(&self, x: f64, y: f64) -> overlay_core::geom::Point {
         pt(x * self.scale, -y * self.scale)
     }
@@ -394,18 +387,14 @@ impl Machine<'_> {
                 247..=250 => s.push((b0 as f64 - 247.0) * 256.0 + r.u8()? as f64 + 108.0),
                 251..=254 => s.push(-(b0 as f64 - 251.0) * 256.0 - r.u8()? as f64 - 108.0),
                 255 => s.push(r.i32()? as f64 / 65536.0),
-                1 | 3 | 18 | 23 => {
+                1 | 3 | 18 | 19 | 20 | 23 => {
                     let odd = s.len() % 2 == 1;
                     self.take_width(odd);
                     self.stems += self.stack.len() / 2;
                     self.stack.clear();
-                }
-                19 | 20 => {
-                    let odd = s.len() % 2 == 1;
-                    self.take_width(odd);
-                    self.stems += self.stack.len() / 2;
-                    self.stack.clear();
-                    r.skip(self.stems.div_ceil(8))?;
+                    if matches!(b0, 19 | 20) {
+                        r.skip(self.stems.div_ceil(8))?;
+                    }
                 }
                 21 => {
                     let extra = s.len() > 2;
@@ -501,8 +490,7 @@ impl Machine<'_> {
                 }
                 10 | 29 => {
                     let idx = self.stack.pop()? as i32;
-                    let (index, global) = if b0 == 10 { (self.local, false) } else { (self.cff.global_subrs, true) };
-                    let _ = global;
+                    let index = if b0 == 10 { self.local } else { self.cff.global_subrs };
                     let i = idx.checked_add(index.bias())?;
                     let sub = index.get(self.t, u32::try_from(i).ok()?)?;
                     if self.run(sub, depth + 1)? == Flow::End {
@@ -583,9 +571,9 @@ mod tests {
         assert!((d[0].1[0] - 1.25).abs() < 1e-9);
     }
 
-    /// Runs a bare charstring with no subroutines.
-    fn run(code: &[u8]) -> Path {
-        let cff = Cff {
+    /// A CFF with nothing in it: just enough for a bare charstring with no subroutines.
+    fn empty_cff() -> Cff {
+        Cff {
             cff2: false,
             charstrings: Index::default(),
             global_subrs: Index::default(),
@@ -593,25 +581,12 @@ mod tests {
             fd_select: None,
             scale: 0.001,
             vstore: None,
-        };
-        let mut m = Machine {
-            t: &[],
-            cff: &cff,
-            local: Index::default(),
-            stack: vec![],
-            x: 0.0,
-            y: 0.0,
-            stems: 0,
-            width_done: false,
-            open: false,
-            path: Path::new(),
-            scale: 0.001,
-            ops: 0,
-            store: None,
-            coords: &[],
-            scalars: None,
-            vsindex: 0,
-        };
+        }
+    }
+
+    fn run(code: &[u8]) -> Path {
+        let cff = empty_cff();
+        let mut m = Machine::new(&[], &cff, FontDict::default(), None, &[]);
         m.run(code, 0).unwrap();
         m.path
     }
@@ -682,25 +657,8 @@ mod tests {
                 })
                 .collect();
             let _ = parse_dict(&code);
-            let cff = Cff { cff2: false, charstrings: Index::default(), global_subrs: Index::default(), fds: vec![], fd_select: None, scale: 0.001, vstore: None };
-            let mut m = Machine {
-                t: &[],
-                cff: &cff,
-                local: Index::default(),
-                stack: vec![],
-                x: 0.0,
-                y: 0.0,
-                stems: 0,
-                width_done: false,
-                open: false,
-                path: Path::new(),
-                scale: 0.001,
-                ops: 0,
-                store: None,
-                coords: &[],
-                scalars: None,
-                vsindex: 0,
-            };
+            let cff = empty_cff();
+            let mut m = Machine::new(&[], &cff, FontDict::default(), None, &[]);
             let _ = m.run(&code, 0);
         }
     }

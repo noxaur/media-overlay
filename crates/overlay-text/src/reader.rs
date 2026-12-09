@@ -1,6 +1,8 @@
 //! Bounds-checked big-endian reading. Every read returns `Option`, so a short or corrupt table
 //! ends the parse quietly instead of panicking.
 
+use std::cmp::Ordering;
+
 /// A cursor over a byte slice.
 #[derive(Clone, Copy)]
 pub struct Reader<'a> {
@@ -72,6 +74,10 @@ impl<'a> Reader<'a> {
     pub fn f2dot14(&mut self) -> Option<f32> {
         self.i16().map(|v| v as f32 / 16384.0)
     }
+    /// `n` consecutive big-endian `u16`s.
+    pub fn u16s(&mut self, n: usize) -> Option<Vec<u16>> {
+        (0..n).map(|_| self.u16()).collect()
+    }
     pub fn tag(&mut self) -> Option<[u8; 4]> {
         let b = self.bytes(4)?;
         Some([b[0], b[1], b[2], b[3]])
@@ -88,6 +94,32 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Binary search over `n` sorted records, where `cmp(i)` orders record `i` against the target
+/// (None when the record can't be read). Returns the index of the record that compares equal.
+pub fn bsearch(n: usize, mut cmp: impl FnMut(usize) -> Option<Ordering>) -> Option<usize> {
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        match cmp(mid)? {
+            Ordering::Less => lo = mid + 1,
+            Ordering::Greater => hi = mid,
+            Ordering::Equal => return Some(mid),
+        }
+    }
+    None
+}
+
+/// How the record covering `start..=end` orders against `v`, for [`bsearch`] over ranges.
+pub fn range_cmp<T: Ord>(v: T, start: T, end: T) -> Ordering {
+    if v < start {
+        Ordering::Greater
+    } else if v > end {
+        Ordering::Less
+    } else {
+        Ordering::Equal
+    }
+}
+
 pub fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
     Reader::at(data, offset)?.u16()
 }
@@ -96,6 +128,16 @@ pub fn i16_at(data: &[u8], offset: usize) -> Option<i16> {
 }
 pub fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
     Reader::at(data, offset)?.u32()
+}
+
+/// Entries `i` and `i + 1` of a `loca`-style offset array: `u32` byte offsets when `long`, else
+/// `u16` word offsets (doubled into bytes).
+pub fn offset_pair(t: &[u8], i: usize, long: bool) -> Option<(usize, usize)> {
+    if long {
+        Some((u32_at(t, i * 4)? as usize, u32_at(t, i * 4 + 4)? as usize))
+    } else {
+        Some((u16_at(t, i * 2)? as usize * 2, u16_at(t, i * 2 + 2)? as usize * 2))
+    }
 }
 
 /// `data[offset..]`, or None when out of range.
