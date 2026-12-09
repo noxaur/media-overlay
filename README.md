@@ -18,6 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/noxaur/media-overlay/main/install.s
 
 <a href="https://github.com/noxaur/media-overlay/releases/latest/download/MediaOverlay.zip"><img src="https://img.shields.io/badge/Download-macOS%2015%2B-1f1f1f?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
 
+The same command works on macOS and Linux. On Linux it installs `MediaOverlay` into `~/.local/bin` with a launcher entry, using the release's Linux build (x86_64, glibc 2.39 or later) or building from source with cargo when there isn't one; `./install.sh --from-source` in a checkout builds and installs that checkout. It needs the libraries listed under [Linux](#linux).
+
 Media Overlay is not notarized. The install command opens it straight away. If you download the zip instead, macOS blocks it the first time: open System Settings › Privacy & Security and click Open Anyway.
 
 ## Use

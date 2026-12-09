@@ -47,9 +47,21 @@ jobs:
         run: cargo run -p media-overlay -- --capabilities
       - name: Render a frame headless
         run: cargo run -p media-overlay -- --render-scene scene.png
+      # install.sh downloads this on Linux (built on Ubuntu 24.04, so it needs glibc 2.39 or later).
+      - name: Build the Linux release
+        run: |
+          cargo build --release -p media-overlay
+          mkdir -p dist
+          cp target/release/MediaOverlay assets/icon.png dist/
+          tar -czf dist/MediaOverlay-linux-x86_64.tar.gz -C dist MediaOverlay icon.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/MediaOverlay-linux-x86_64.tar.gz
 
   build:
     runs-on: macos-latest
+    needs: linux
     steps:
       - uses: actions/checkout@v5
         with:
@@ -72,10 +84,16 @@ jobs:
           echo "VERSION=0.1.$build" >> "$GITHUB_ENV"
           VERSION="0.1.$build" BUILD_NUMBER="$build" ./scripts/bundle.sh --universal --zip
 
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: linux
+          path: build
+
       - name: Publish release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION" build/MediaOverlay.zip \
+          gh release create "v$VERSION" build/MediaOverlay.zip build/MediaOverlay-linux-x86_64.tar.gz \
             --target "$GITHUB_SHA" --title "Media Overlay $VERSION" --generate-notes --latest
