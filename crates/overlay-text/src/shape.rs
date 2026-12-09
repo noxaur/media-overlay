@@ -240,8 +240,10 @@ pub(crate) fn shape_uncached(text: &str, font: &Font) -> ShapedText {
 
 /// Shapes `slots[range]`, the text around it given as context (so Arabic joins across a change of face).
 fn shape_run(all: &[Slot], range: std::ops::Range<usize>, font: &Font, size: f64, metrics: &mut LineMetrics) -> Run {
-    let context = |s: &[Slot]| s.iter().map(|s| s.c as u32).collect::<Vec<u32>>();
-    let (before, after) = (context(&all[range.start.saturating_sub(5)..range.start]), context(&all[range.end..all.len().min(range.end + 5)]));
+    // Nearest first, as HarfRust takes pre-context. Marks are left out: joining looks through them,
+    // and the context holds only five characters.
+    let context = |s: &mut dyn Iterator<Item = &Slot>| s.map(|s| s.c).filter(|&c| !unicode::is_combining(c)).take(5).map(u32::from).collect::<Vec<u32>>();
+    let (before, after) = (context(&mut all[..range.start].iter().rev()), context(&mut all[range.end..].iter()));
     let slots = &all[range];
     let face = slots[0].face.clone();
     let donor = slots[0].metrics.clone();

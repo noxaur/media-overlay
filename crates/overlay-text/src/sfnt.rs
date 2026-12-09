@@ -292,7 +292,7 @@ impl Face {
         strikes.sort_by(|a, b| score(a.ppem()).total_cmp(&score(b.ppem())));
         strikes.into_iter().find_map(|strike| {
             let mut g = gid;
-            for _ in 0..2 {
+            for _ in 0..8 {
                 let rec = strike.glyph_data(GlyphId::new(g as u32)).ok()??;
                 match &rec.graphic_type().into_bytes() {
                     b"dupe" => g = u16::from_be_bytes(rec.data().get(..2)?.try_into().ok()?),
