@@ -38,12 +38,12 @@ mod var;
 
 pub mod inspect;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use overlay_core::geom::{Point, Rect};
 use overlay_draw::{Font, Image, Path, TextMetrics};
 
-use crate::cache::Lru;
+use crate::cache::Shared;
 use crate::sfnt::Face;
 
 /// A laid-out line: its metrics and its glyphs, positioned relative to the run origin.
@@ -65,11 +65,11 @@ pub enum PlacedGlyph {
 /// Lays out `text` in `font`. Results are cached (the 256 most recently used).
 pub fn shape(text: &str, font: &Font) -> Arc<ShapedText> {
     let key: ShapeKey = (text.to_string(), fonts::family_key(&font.family), font.size.to_bits(), font.weight, font.monospaced_digits);
-    if let Some(hit) = shape_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+    if let Some(hit) = SHAPES.lock().get(&key) {
         return hit;
     }
     let shaped = Arc::new(shape::shape_uncached(text, font));
-    shape_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, shaped.clone());
+    SHAPES.lock().insert(key, shaped.clone());
     shaped
 }
 
@@ -85,35 +85,18 @@ pub fn measure(text: &str, font: &Font) -> TextMetrics {
 /// [`FontFamily::System`] and [`FontFamily::Rounded`]. Ignored on macOS, which always uses San Francisco.
 pub fn set_ui_family(family: &str) {
     fonts::set_ui_family(family);
-    shape_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    SHAPES.lock().clear();
 }
 
 type ShapeKey = (String, u8, u64, u16, bool);
-type ShapeCache = Mutex<Lru<ShapeKey, Arc<ShapedText>>>;
-
-fn shape_cache() -> &'static ShapeCache {
-    static C: OnceLock<ShapeCache> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(Lru::new(256)))
-}
-
-type OutlineCache = Mutex<Lru<(u32, u16, Vec<i16>), Option<Arc<Path>>>>;
-
-fn outline_cache() -> &'static OutlineCache {
-    static C: OnceLock<OutlineCache> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(Lru::new(4096)))
-}
-
-type BitmapCache = Mutex<Lru<(u32, u16, u16), Option<Image>>>;
-
-pub(crate) fn bitmap_cache() -> &'static BitmapCache {
-    static C: OnceLock<BitmapCache> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(Lru::new(256)))
-}
+static SHAPES: Shared<ShapeKey, Arc<ShapedText>> = Shared::new(256);
+static OUTLINES: Shared<(u32, u16, Vec<i16>), Option<Arc<Path>>> = Shared::new(4096);
+pub(crate) static BITMAPS: Shared<(u32, u16, u16), Option<Image>> = Shared::new(256);
 
 /// The outline of glyph `gid` at a variation instance, cached per (face, glyph, instance).
 pub(crate) fn glyph_path(face: &Face, gid: u16, coords: &[i16]) -> Option<Arc<Path>> {
     let key = (face.id, gid, coords.to_vec());
-    if let Some(hit) = outline_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+    if let Some(hit) = OUTLINES.lock().get(&key) {
         return hit;
     }
     let path = match face.outlines {
@@ -123,7 +106,7 @@ pub(crate) fn glyph_path(face: &Face, gid: u16, coords: &[i16]) -> Option<Arc<Pa
     }
     .filter(|p| !p.is_empty())
     .map(Arc::new);
-    outline_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, path.clone());
+    OUTLINES.lock().insert(key, path.clone());
     path
 }
 
