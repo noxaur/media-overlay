@@ -184,6 +184,14 @@ impl Deck<'_> {
         Rect::new(t::BODY_START - m, -t::BODY_OUTER - m, t::BODY_END - t::BODY_START + 2.0 * m, t::BODY_THICKNESS + 2.0 * m)
     }
 
+    /// Draws at height `h` up the body's profile: shifted by that much of the parallax.
+    fn raised(&self, c: &mut dyn Canvas, h: f64, draw: impl FnOnce(&mut dyn Canvas)) {
+        c.save();
+        c.translate(self.lift.dx * h, self.lift.dy * h);
+        draw(c);
+        c.restore();
+    }
+
     fn lit(&self, nx: f64, ny: f64) -> f64 {
         nx * self.to_light.dx + ny * self.to_light.dy
     }
@@ -232,13 +240,14 @@ impl Deck<'_> {
         let (shelf_h, floor_h) = (t::SHELF_HEIGHT, t::POCKET_FLOOR_HEIGHT);
         let dial_c = pt(t::DIAL_ALONG, -t::DIAL_OUT);
         let la0 = tl.dy.atan2(tl.dx);
-        let wall_shade = vec![
+        let wall_shade = [
             stop(0.0, Color::hex(0xB8875A)),
             stop(0.25, Color::hex(0x7A4C2A)),
             stop(0.5, Color::hex(0x4E2E18)),
             stop(0.75, Color::hex(0x7A4C2A)),
             stop(1.0, Color::hex(0xB8875A)),
         ];
+        let wall_paint = || Paint::Conic { center: dial_c, angle: la0 + PI, stops: wall_shade.to_vec() };
         c.cached(self.pose_key(1), bounds, &mut |c| {
             // The walls you can see: those facing away from where the top has shifted.
             let corners = [pt(base.min_x(), base.min_y()), pt(base.max_x(), base.min_y()), pt(base.max_x(), base.max_y()), pt(base.min_x(), base.max_y())];
@@ -254,52 +263,41 @@ impl Deck<'_> {
             }
 
             // The top, bottom up: the dial's pocket, the shelf, the roll up to the rail, the rail.
-            c.save();
-            c.translate(lift.dx * floor_h, lift.dy * floor_h);
-            self.draw_top(c, 0.0, Part::Pocket);
-            c.restore();
-            c.save();
-            c.translate(lift.dx * floor_h, lift.dy * floor_h);
-            c.clip(&self.pocket, FillRule::NonZero);
-            c.fill_blurred(&pocket_rim_outline(2.0), black(0.5), 1.0);
-            c.restore();
-
+            self.raised(c, floor_h, |c| self.draw_top(c, 0.0, Part::Pocket));
+            self.raised(c, floor_h, |c| {
+                c.clip(&self.pocket, FillRule::NonZero);
+                c.fill_blurred(&pocket_rim_outline(2.0), black(0.5), 1.0);
+            });
             for k in 0..=4 {
                 let h = floor_h + (shelf_h - floor_h) * k as f64 / 4.0;
                 // Moved rather than rebuilt, so the outline is the same shape every time (and cached).
-                c.save();
-                c.translate(lift.dx * h, lift.dy * h);
-                stroke(c, &self.rim, 1.0, Paint::Conic { center: dial_c, angle: la0 + PI, stops: wall_shade.clone() });
-                c.restore();
+                self.raised(c, h, |c| stroke(c, &self.rim, 1.0, wall_paint()));
             }
         });
         self.draw_dial(c);
 
-        c.save();
-        c.translate(lift.dx * shelf_h, lift.dy * shelf_h);
-        c.cached(self.pose_key(2), Rect::new(bounds.x - lift.dx * shelf_h, bounds.y - lift.dy * shelf_h, bounds.width, bounds.height), &mut |c| self.draw_top(c, -lift.dx * 5.0, Part::Shelf));
-        self.draw_keys(c);
-        c.restore();
+        self.raised(c, shelf_h, |c| {
+            let shelf_bounds = Rect { x: bounds.x - lift.dx * shelf_h, y: bounds.y - lift.dy * shelf_h, ..bounds };
+            c.cached(self.pose_key(2), shelf_bounds, &mut |c| self.draw_top(c, -lift.dx * 5.0, Part::Shelf));
+            self.draw_keys(c);
+        });
         c.cached(self.pose_key(3), bounds, &mut |c| {
             // Where the pocket runs on into the rail, its wall carries on up to the rail's top.
             let rail_front = -t::BODY_OUTER + t::RAIL_DEPTH;
             for k in 0..=6 {
                 let h = shelf_h + (1.0 - shelf_h) * k as f64 / 6.0;
-                c.save();
-                c.translate(lift.dx * h, lift.dy * h);
-                c.clip(&Path::rect(Rect::new(t::BODY_START, -t::BODY_OUTER - 1.0, t::BODY_END - t::BODY_START, rail_front + t::BODY_OUTER + 1.0)), FillRule::NonZero);
-                stroke(c, &self.rim, 1.1, Paint::Conic { center: dial_c, angle: la0 + PI, stops: wall_shade.clone() });
-                c.restore();
+                self.raised(c, h, |c| {
+                    let (w, h) = (t::BODY_END - t::BODY_START, rail_front + t::BODY_OUTER + 1.0);
+                    c.clip(&Path::rect(Rect::new(t::BODY_START, -t::BODY_OUTER - 1.0, w, h)), FillRule::NonZero);
+                    stroke(c, &self.rim, 1.1, wall_paint());
+                });
             }
 
             // The roll from rail to shelf: the shelf's grain runs under it (the shelf reaches back beneath the
             // rail), so only the light changes: a satin highlight on the shoulder, a darker foot on the shelf.
             self.roll_band(c, 0.05, 0.5, white(0.03 + 0.06 * i));
             self.roll_band(c, 0.7, 1.0, black(0.06));
-            c.save();
-            c.translate(lift.dx, lift.dy);
-            self.draw_top(c, -lift.dx * 5.0, Part::Rail);
-            c.restore();
+            self.raised(c, 1.0, |c| self.draw_top(c, -lift.dx * 5.0, Part::Rail));
         });
 
         self.draw_arm(c);

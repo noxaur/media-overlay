@@ -52,9 +52,6 @@ pub fn hand_baseline(top: f64, size: f64) -> f64 {
 
 // MARK: outlines
 
-/// One stretch of the outline: its length, and where a distance along it lands.
-type Seg<'a> = (f64, Box<dyn Fn(f64) -> Point + 'a>);
-
 /// A rounded rectangle traced by hand, as points along the line.
 pub fn outline(rect: Rect, radius: f64, seed: u64, wobble: f64) -> Vec<Point> {
     let r = radius.min(rect.width / 2.0).min(rect.height / 2.0);
@@ -69,28 +66,26 @@ pub fn outline(rect: Rect, radius: f64, seed: u64, wobble: f64) -> Vec<Point> {
     let corner = |c: Point, a: f64| pt(c.x + a.cos() * r, c.y + a.sin() * r);
 
     // Clockwise from the top-left corner's end, in screen coordinates (y down).
+    let lengths = [w, arc, h, arc, w, arc, h, arc];
+    let at = |i: usize, d: f64| match i {
+        0 => pt(rect.min_x() + r + d, rect.min_y()),
+        1 => corner(pt(rect.max_x() - r, rect.min_y() + r), -PI / 2.0 + d / rr),
+        2 => pt(rect.max_x(), rect.min_y() + r + d),
+        3 => corner(pt(rect.max_x() - r, rect.max_y() - r), d / rr),
+        4 => pt(rect.max_x() - r - d, rect.max_y()),
+        5 => corner(pt(rect.min_x() + r, rect.max_y() - r), PI / 2.0 + d / rr),
+        6 => pt(rect.min_x(), rect.max_y() - r - d),
+        _ => corner(pt(rect.min_x() + r, rect.min_y() + r), PI + d / rr),
+    };
     let point = |s: f64| -> Point {
-        let mut s = s % perimeter;
-        if s < 0.0 {
-            s += perimeter;
-        }
-        let segs: [Seg; 8] = [
-            (w, Box::new(|d| pt(rect.min_x() + r + d, rect.min_y()))),
-            (arc, Box::new(|d| corner(pt(rect.max_x() - r, rect.min_y() + r), -PI / 2.0 + d / rr))),
-            (h, Box::new(|d| pt(rect.max_x(), rect.min_y() + r + d))),
-            (arc, Box::new(|d| corner(pt(rect.max_x() - r, rect.max_y() - r), d / rr))),
-            (w, Box::new(|d| pt(rect.max_x() - r - d, rect.max_y()))),
-            (arc, Box::new(|d| corner(pt(rect.min_x() + r, rect.max_y() - r), PI / 2.0 + d / rr))),
-            (h, Box::new(|d| pt(rect.min_x(), rect.max_y() - r - d))),
-            (arc, Box::new(|d| corner(pt(rect.min_x() + r, rect.min_y() + r), PI + d / rr))),
-        ];
-        for (length, at) in &segs {
+        let mut s = s.rem_euclid(perimeter);
+        for (i, length) in lengths.iter().enumerate() {
             if s <= *length {
-                return at(s);
+                return at(i, s);
             }
             s -= length;
         }
-        segs[0].1(0.0)
+        at(0, 0.0)
     };
 
     let mut rng = SplitMix::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D).wrapping_add(7));
@@ -315,11 +310,13 @@ impl Spr {
 /// How far each control is pressed in (0...1), springing: shared by the card and the settings page.
 pub struct Presses<K>(HashMap<K, Spr>);
 
-impl<K: Copy + Eq + Hash> Presses<K> {
-    pub fn new() -> Presses<K> {
+impl<K> Default for Presses<K> {
+    fn default() -> Self {
         Presses(HashMap::new())
     }
+}
 
+impl<K: Copy + Eq + Hash> Presses<K> {
     /// Lets go of everything, and presses `k` in (if any).
     pub fn press(&mut self, k: Option<K>) {
         for s in self.0.values_mut() {

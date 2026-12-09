@@ -139,7 +139,7 @@ pub struct MenubarPanel {
 
 impl Default for MenubarPanel {
     fn default() -> Self {
-        MenubarPanel { press: Presses::new(), down: None, scrub: None, active: Tween::new(0.0), last: None }
+        MenubarPanel { press: Presses::default(), down: None, scrub: None, active: Tween::new(0.0), last: None }
     }
 }
 
@@ -244,14 +244,16 @@ impl MenubarPanel {
         let sm = sub.as_ref().map(|s| c.measure_text(s, &sf));
         let block = tm.ascent + tm.descent + sm.map_or(0.0, |s| 2.0 + s.ascent + s.descent);
         let mut y = g.title.y + (g.title.height - block) / 2.0;
-        let (text, font) = fit_text(c, title, &tf, g.title.width, 1.0);
-        let w = c.measure_text(&text, &font).width;
-        c.draw_text(&text, &font, pt(g.title.mid_x() - w / 2.0, y + tm.ascent), if has_track { primary } else { secondary });
+        // Shrunk or cut to fit the band, then centred on its middle.
+        let centered = |c: &mut dyn Canvas, s: &str, f: &Font, baseline: f64, color: Color| {
+            let (text, font) = fit_text(c, s, f, g.title.width, 1.0);
+            let w = c.measure_text(&text, &font).width;
+            c.draw_text(&text, &font, pt(g.title.mid_x() - w / 2.0, baseline), color);
+        };
+        centered(c, title, &tf, y + tm.ascent, if has_track { primary } else { secondary });
         y += tm.ascent + tm.descent + 2.0;
         if let (Some(s), Some(sm)) = (&sub, sm) {
-            let (text, font) = fit_text(c, s, &sf, g.title.width, 1.0);
-            let w = c.measure_text(&text, &font).width;
-            c.draw_text(&text, &font, pt(g.title.mid_x() - w / 2.0, y + sm.ascent), secondary);
+            centered(c, s, &sf, y + sm.ascent, secondary);
         }
 
         self.draw_seek(c, m, &g, primary, secondary, has_track);

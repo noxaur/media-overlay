@@ -94,7 +94,7 @@ impl SettingsView {
         let mut v = SettingsView {
             flags,
             rows: HashMap::new(),
-            press: Presses::new(),
+            press: Presses::default(),
             down: None,
             last: None,
             reset_text_w: Cell::new(68.0),

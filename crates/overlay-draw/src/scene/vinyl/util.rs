@@ -88,7 +88,7 @@ pub fn line_outline(a: Point, b: Point, width: f64, round: bool) -> Path {
     let hw = width / 2.0;
     let (nx, ny) = (-uy * hw, ux * hw);
     if !round {
-        return polygon(&[pt(a.x + nx, a.y + ny), pt(b.x + nx, b.y + ny), pt(b.x - nx, b.y - ny), pt(a.x - nx, a.y - ny)]);
+        return Path::ribbon(&[a, b], |_| hw);
     }
     let th = dy.atan2(dx);
     let mut p = Path::new();

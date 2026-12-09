@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use overlay_core::geom::{pt, Point};
 
 use crate::canvas::{Canvas, Image};
-use crate::scene::mix;
+use crate::scene::{mix, Lru};
 use crate::paint::{CustomPaint, DreamMaterial, FillRule, Material, Paint, Path, SpanShader};
 
 mod styles;
@@ -68,25 +68,19 @@ pub fn record(style: &str, state: &str) -> Option<Image> {
 /// Two records side by side, the way the shader reads a transition from one to the other. Kept for the
 /// pair last asked for, so a transition builds it once.
 fn pair(a: &Image, b: &Image) -> Image {
-    static LAST: OnceLock<Mutex<Option<(u64, u64, Image)>>> = OnceLock::new();
-    let last = LAST.get_or_init(|| Mutex::new(None));
-    if let Some((x, y, img)) = last.lock().unwrap().as_ref() {
-        if (*x, *y) == (a.id, b.id) {
-            return img.clone();
+    static LAST: Lru<(u64, u64), Image> = Lru::new(1);
+    LAST.get_or((a.id, b.id), || {
+        let (w, h) = (a.width.max(b.width), a.height.max(b.height));
+        let mut px = vec![0u8; (w * 2 * h * 4) as usize];
+        for (img, x0) in [(a, 0), (b, w)] {
+            for y in 0..img.height.min(h) {
+                let src = &img.pixels[(y * img.width * 4) as usize..((y + 1) * img.width * 4) as usize];
+                let at = ((y * w * 2 + x0) * 4) as usize;
+                px[at..at + src.len()].copy_from_slice(src);
+            }
         }
-    }
-    let (w, h) = (a.width.max(b.width), a.height.max(b.height));
-    let mut px = vec![0u8; (w * 2 * h * 4) as usize];
-    for (img, x0) in [(a, 0), (b, w)] {
-        for y in 0..img.height.min(h) {
-            let src = &img.pixels[(y * img.width * 4) as usize..((y + 1) * img.width * 4) as usize];
-            let at = ((y * w * 2 + x0) * 4) as usize;
-            px[at..at + src.len()].copy_from_slice(src);
-        }
-    }
-    let img = Image::from_premultiplied(w * 2, h, px);
-    *last.lock().unwrap() = Some((a.id, b.id, img.clone()));
-    img
+        Image::from_premultiplied(w * 2, h, px)
+    })
 }
 
 /// One record as a style's shader draws it.
@@ -304,13 +298,9 @@ pub fn draw_shown(c: &mut dyn Canvas, shown: &[Shown], center: Point, radius: f6
         if s.alpha <= 0.001 {
             continue;
         }
-        if s.alpha < 0.999 {
-            c.save();
-            c.set_alpha(s.alpha);
-            draw_pressing(c, &s.pressing, center, radius);
-            c.restore();
-        } else {
-            draw_pressing(c, &s.pressing, center, radius);
-        }
+        c.save();
+        c.set_alpha(if s.alpha < 0.999 { s.alpha } else { 1.0 });
+        draw_pressing(c, &s.pressing, center, radius);
+        c.restore();
     }
 }

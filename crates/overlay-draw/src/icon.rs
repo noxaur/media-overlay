@@ -1,5 +1,4 @@
 //! The app icon, drawn from the real disc (`MediaOverlay --render-icon out.png`, used by scripts/bundle.sh).
-//!
 
 use overlay_core::geom::{pt, Rect, Size};
 use overlay_core::media::TrackInfo;
@@ -7,8 +6,7 @@ use overlay_core::{metrics, Model, Spring};
 
 use crate::canvas::Canvas;
 use crate::compose::{Compositor, FlatCompositor, LayerSpec, Transform3D};
-use crate::paint::Color;
-use crate::paint::Path;
+use crate::paint::{Color, Path};
 use crate::scene::{disc, pose};
 
 /// Draws the icon filling a `size`×`size` point square.
