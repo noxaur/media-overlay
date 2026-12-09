@@ -199,7 +199,7 @@ struct Inner {
     bus: DBusConnection,
     bus_name: String,
     state: RefCell<State>,
-    callbacks: RefCell<Rc<Callbacks>>,
+    callbacks: Callbacks,
     regs: RefCell<Vec<gio::RegistrationId>>,
     watcher: RefCell<Option<gio::WatcherId>>,
     /// Cancels a registration call still in flight when the item goes away.
@@ -246,7 +246,7 @@ impl Tray {
                 revision: 1,
                 registered: false,
             }),
-            callbacks: RefCell::new(Rc::new(callbacks)),
+            callbacks,
             regs: RefCell::new(Vec::new()),
             watcher: RefCell::new(None),
             cancel: gio::Cancellable::new(),
@@ -261,66 +261,21 @@ impl Tray {
 
     fn export(&self) -> Result<(), glib::Error> {
         let inner = &self.inner;
-        let sni = DBusNodeInfo::for_xml(SNI_XML)?;
-        let menu = DBusNodeInfo::for_xml(MENU_XML)?;
-        let sni_iface = sni.interfaces().iter().next().expect("one interface").clone();
-        let menu_iface = menu.interfaces().iter().next().expect("one interface").clone();
-
-        let weak = Rc::downgrade(inner);
-        let w2 = weak.clone();
-        let item = inner
-            .bus
-            .register_object(ITEM_PATH, &sni_iface)
-            .method_call(move |_, _, _, _, method, params, inv| {
-                if let Some(i) = weak.upgrade() {
-                    item_method(&i, method, &params, inv);
-                }
-            })
-            .property(move |_, _, _, _, prop| w2.upgrade().map(|i| item_property(&i, prop)).unwrap_or_else(|| "".to_variant()))
-            .build()?;
-
-        let weak = Rc::downgrade(inner);
-        let w2 = weak.clone();
-        let menu_reg = inner
-            .bus
-            .register_object(MENU_PATH, &menu_iface)
-            .method_call(move |_, _, _, _, method, params, inv| {
-                if let Some(i) = weak.upgrade() {
-                    menu_method(&i, method, &params, inv);
-                }
-            })
-            .property(move |_, _, _, _, prop| w2.upgrade().map(|i| menu_property(&i, prop)).unwrap_or_else(|| "".to_variant()))
-            .build()?;
-        inner.regs.borrow_mut().extend([item, menu_reg]);
+        export_object(inner, ITEM_PATH, SNI_XML, item_method, item_property)?;
+        export_object(inner, MENU_PATH, MENU_XML, menu_method, menu_property)?;
 
         // Our own name, so hosts can find the item by it. (Asked for directly: gio-rs's own-name helper
         // panics inside a C callback when the bus goes away.)
         let weak = Rc::downgrade(inner);
-        inner.bus.call(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "RequestName",
-            Some(&(inner.bus_name.as_str(), 0u32).to_variant()),
-            None,
-            DBusCallFlags::NONE,
-            -1,
-            Some(&inner.cancel),
-            move |result| {
-                let Some(i) = weak.upgrade() else { return };
-                match result {
-                    Ok(_) => watch_for_host(&i),
-                    Err(e) if e.matches(gio::IOErrorEnum::Cancelled) => {}
-                    Err(e) => eprintln!("media-overlay: could not take the tray bus name: {e}"),
-                }
-            },
-        );
+        call_bus(&inner.bus, "RequestName", (inner.bus_name.as_str(), 0u32), Some(&inner.cancel), move |result| {
+            let Some(i) = weak.upgrade() else { return };
+            match result {
+                Ok(_) => watch_for_host(&i),
+                Err(e) if e.matches(gio::IOErrorEnum::Cancelled) => {}
+                Err(e) => eprintln!("media-overlay: could not take the tray bus name: {e}"),
+            }
+        });
         Ok(())
-    }
-
-    /// Replaces the callbacks the host's requests go to.
-    pub fn set_callbacks(&self, callbacks: Callbacks) {
-        *self.inner.callbacks.borrow_mut() = Rc::new(callbacks);
     }
 
     /// The bus name the item registered under.
@@ -361,18 +316,6 @@ impl Tray {
         self.inner.emit(ITEM_PATH, ITEM_IFACE, "NewToolTip", None);
     }
 
-    /// "Active" or "Passive" (hosts may hide passive items).
-    pub fn set_status(&self, status: &str) {
-        {
-            let mut s = self.inner.state.borrow_mut();
-            if s.status == status {
-                return;
-            }
-            s.status = status.into();
-        }
-        self.inner.emit(ITEM_PATH, ITEM_IFACE, "NewStatus", Some(&(status,).to_variant()));
-    }
-
     /// Replaces the whole (flat) menu, telling the host only when something changed.
     pub fn set_menu(&self, rows: Vec<MenuRow>) {
         let revision = {
@@ -396,18 +339,7 @@ impl Drop for Tray {
             gio::bus_unwatch_name(w);
         }
         // Let go of the name now, not whenever the connection closes.
-        inner.bus.call(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "ReleaseName",
-            Some(&(inner.bus_name.as_str(),).to_variant()),
-            None,
-            DBusCallFlags::NONE,
-            -1,
-            gio::Cancellable::NONE,
-            |_| {},
-        );
+        call_bus(&inner.bus, "ReleaseName", (inner.bus_name.as_str(),), None, |_| {});
         for r in inner.regs.borrow_mut().drain(..) {
             let _ = inner.bus.unregister_object(r);
         }
@@ -418,11 +350,42 @@ impl Inner {
     fn emit(&self, path: &str, iface: &str, signal: &str, args: Option<&Variant>) {
         let _ = self.bus.emit_signal(None, path, iface, signal, args);
     }
+}
 
-    /// The callbacks, cloned out so none of our borrows are held while they run.
-    fn callbacks(&self) -> Rc<Callbacks> {
-        self.callbacks.borrow().clone()
-    }
+/// Registers `path` on the bus as the interface `xml` describes, its calls going to `method` and `prop`.
+fn export_object(
+    inner: &Rc<Inner>,
+    path: &str,
+    xml: &str,
+    method: fn(&Rc<Inner>, &str, &Variant, DBusMethodInvocation),
+    prop: fn(&Rc<Inner>, &str) -> Variant,
+) -> Result<(), glib::Error> {
+    let iface = DBusNodeInfo::for_xml(xml)?.interfaces().iter().next().expect("one interface").clone();
+    let (weak, w2) = (Rc::downgrade(inner), Rc::downgrade(inner));
+    let reg = inner
+        .bus
+        .register_object(path, &iface)
+        .method_call(move |_, _, _, _, name, params, inv| {
+            if let Some(i) = weak.upgrade() {
+                method(&i, name, &params, inv);
+            }
+        })
+        .property(move |_, _, _, _, name| w2.upgrade().map(|i| prop(&i, name)).unwrap_or_else(|| "".to_variant()))
+        .build()?;
+    inner.regs.borrow_mut().push(reg);
+    Ok(())
+}
+
+/// A call to the bus daemon itself.
+fn call_bus(
+    bus: &DBusConnection,
+    method: &str,
+    args: impl ToVariant,
+    cancel: Option<&gio::Cancellable>,
+    done: impl FnOnce(Result<Variant, glib::Error>) + 'static,
+) {
+    let (dest, path) = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
+    bus.call(Some(dest), path, dest, method, Some(&args.to_variant()), None, DBusCallFlags::NONE, -1, cancel, done);
 }
 
 // MARK: registering with the watcher
@@ -445,7 +408,7 @@ fn watch_for_host(inner: &Rc<Inner>) {
             if let Some(i) = vanished.upgrade() {
                 let was = std::mem::replace(&mut i.state.borrow_mut().registered, false);
                 if was {
-                    (i.callbacks().host_changed)(false);
+                    (i.callbacks.host_changed)(false);
                 }
             }
         },
@@ -471,7 +434,7 @@ fn register(inner: &Rc<Inner>, conn: &DBusConnection) {
             match result {
                 Ok(_) => {
                     i.state.borrow_mut().registered = true;
-                    (i.callbacks().host_changed)(true);
+                    (i.callbacks.host_changed)(true);
                 }
                 Err(e) if e.matches(gio::IOErrorEnum::Cancelled) => {}
                 Err(e) => eprintln!("media-overlay: tray registration failed: {e}"),
@@ -485,7 +448,7 @@ fn register(inner: &Rc<Inner>, conn: &DBusConnection) {
 fn item_method(inner: &Rc<Inner>, method: &str, params: &Variant, inv: DBusMethodInvocation) {
     // Reply first: a callback may take the whole record out of the tray.
     inv.return_value(None);
-    let cb = inner.callbacks();
+    let cb = &inner.callbacks;
     match method {
         "Activate" | "SecondaryActivate" => {
             let (x, y) = params.get::<(i32, i32)>().unwrap_or((0, 0));
@@ -543,7 +506,7 @@ fn menu_property(_: &Rc<Inner>, prop: &str) -> Variant {
 
 fn menu_click(inner: &Rc<Inner>, id: i32, event: &str) {
     if event == "clicked" && id > 0 && id < SEPARATOR_BASE {
-        (inner.callbacks().menu_clicked)(id);
+        (inner.callbacks.menu_clicked)(id);
     }
 }
 
@@ -552,7 +515,7 @@ fn menu_method(inner: &Rc<Inner>, method: &str, params: &Variant, inv: DBusMetho
         "GetLayout" => {
             let (parent, _depth, _props) = params.get::<(i32, i32, Vec<String>)>().unwrap_or((0, -1, Vec::new()));
             if parent == 0 {
-                (inner.callbacks().menu_about_to_show)();
+                (inner.callbacks.menu_about_to_show)();
             }
             let s = inner.state.borrow();
             let layout = if parent == 0 {
@@ -605,12 +568,12 @@ fn menu_method(inner: &Rc<Inner>, method: &str, params: &Variant, inv: DBusMetho
         }
         "AboutToShow" => {
             let before = inner.state.borrow().revision;
-            (inner.callbacks().menu_about_to_show)();
+            (inner.callbacks.menu_about_to_show)();
             let changed = inner.state.borrow().revision != before;
             inv.return_value(Some(&(changed,).to_variant()));
         }
         "AboutToShowGroup" => {
-            (inner.callbacks().menu_about_to_show)();
+            (inner.callbacks.menu_about_to_show)();
             let none = Vec::<i32>::new().to_variant();
             inv.return_value(Some(&Variant::tuple_from_iter([none.clone(), none])));
         }
@@ -760,11 +723,7 @@ mod tests {
         mainloop::in_own_context(|| {
             // Nothing owns the watcher yet.
             let us = client(&address);
-            let hostless = {
-                let reply = call(&us, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", Some((WATCHER,).to_variant())).unwrap();
-                reply.get::<(bool,)>().unwrap().0
-            };
-            assert!(!hostless);
+            assert!(!host_present_on(&us));
 
             // A stand-in watcher on another connection.
             let watcher_bus = client(&address);

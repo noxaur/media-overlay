@@ -335,7 +335,6 @@ impl LinuxPlatform {
         replies
     }
 
-    /// Runs after each frame: the app's hook, then the tray icon.
     /// The most frames a second the overlay runs, whatever the display can do: `MO_MAX_FPS`, 120 by default.
     fn max_fps() -> f64 {
         std::env::var("MO_MAX_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 10.0).unwrap_or(120.0)
@@ -378,15 +377,14 @@ impl LinuxPlatform {
         let every = (hz / LinuxPlatform::max_fps()).ceil().max(1.0) as u32;
         let n = self.vsync_count.get().wrapping_add(1);
         self.vsync_count.set(n);
-        if n % every != 0 {
-            // Still counts as the clock being alive, so the timer stays out of the way.
-            self.vsync.set(Some(Instant::now()));
-            return;
-        }
+        // Every tick counts as the clock being alive, so the timer stays out of the way.
         self.vsync.set(Some(Instant::now()));
-        self.run_frame();
+        if n % every == 0 {
+            self.run_frame();
+        }
     }
 
+    /// Runs after each frame: the app's hook, then the tray icon.
     fn after_frame(&self, now: f64) {
         let hook = self.after_frame.borrow().clone();
         if let Some(f) = hook {
@@ -398,6 +396,10 @@ impl LinuxPlatform {
         }
         self.redraw_status_panel();
     }
+}
+
+fn display_of(s: &crate::hyprland::Screen) -> Display {
+    Display { frame: s.frame, visible_frame: s.visible, menu_bar_bottom: s.bar_bottom }
 }
 
 impl Platform for LinuxPlatform {
@@ -415,18 +417,13 @@ impl Platform for LinuxPlatform {
     }
 
     fn displays(&self) -> Vec<Display> {
-        self.screen_space()
-            .screens()
-            .into_iter()
-            .map(|s| Display { frame: s.frame, visible_frame: s.visible, menu_bar_bottom: s.bar_bottom })
-            .collect()
+        self.screen_space().screens().iter().map(display_of).collect()
     }
 
     /// The focused monitor, where the record starts.
     fn main_display(&self) -> Option<Display> {
         let screens = self.screen_space().screens();
-        let s = screens.iter().find(|s| s.monitor.focused).or(screens.first())?;
-        Some(Display { frame: s.frame, visible_frame: s.visible, menu_bar_bottom: s.bar_bottom })
+        screens.iter().find(|s| s.monitor.focused).or(screens.first()).map(display_of)
     }
 
     fn mouse_location(&self) -> Point {
