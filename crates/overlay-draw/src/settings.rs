@@ -281,9 +281,6 @@ impl SettingsView {
         self.sync();
     }
 
-    fn done(&self) -> Response {
-        Response::redraw()
-    }
 }
 
 impl View for SettingsView {
@@ -400,7 +397,7 @@ impl View for SettingsView {
             }
             ViewEvent::Hover(_) => return Response::default(),
         }
-        self.done()
+        Response::redraw()
     }
 }
 

@@ -98,6 +98,12 @@ pub fn even_stops(colors: &[Color]) -> Vec<Stop> {
     colors.iter().enumerate().map(|(i, c)| stop(i as f64 / n as f64, *c)).collect()
 }
 
+/// `count + 1` evenly spaced stops whose colour comes from `f(u)`, `u` the offset (0...1): a ring's colours
+/// sampled at angle `u` of a turn.
+pub fn sampled_stops(count: usize, f: impl Fn(f64) -> Color) -> Vec<Stop> {
+    (0..=count).map(|i| stop(i as f64 / count as f64, f(i as f64 / count as f64))).collect()
+}
+
 /// Colour worked out per pixel by scene code, for surfaces no gradient can describe (a record's grooves
 /// catching the light, brushed metal). The renderer calls it once per run of pixels it fills.
 pub trait SpanShader {

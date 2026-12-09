@@ -43,11 +43,6 @@ pub enum Mode {
     Puck,
 }
 
-/// The deck, around the origin (the record's centre), with the body turned to `deck_angle`.
-pub fn draw_deck(c: &mut dyn Canvas, m: &Model) {
-    draw_deck_part(c, m, Mode::All);
-}
-
 /// The turn into the deck's frame, the light in that frame, and the parallax.
 fn frame(m: &Model) -> (f64, f64, Vector) {
     // Local frame: y down, body on top (toward the wall). Turn it to the deck's side.
@@ -123,21 +118,9 @@ pub fn puck_bounds(m: &Model) -> Rect {
     Rect::new(at.x - half, at.y - half, 2.0 * half, 2.0 * half)
 }
 
-/// The U-shaped pocket the dial sits in, open to the front edge (closed, for clipping).
-fn pocket() -> Path {
-    let (w, cx, front) = (t::POCKET_HALF_WIDTH, t::DIAL_ALONG, -t::BODY_INNER);
-    let mut p = Path::new();
-    p.move_to(pt(cx - w, front + 2.0));
-    p.line_to(pt(cx - w, -t::DIAL_OUT));
-    p.add_arc(pt(cx, -t::DIAL_OUT), w, PI, 2.0 * PI);
-    p.line_to(pt(cx + w, front + 2.0));
-    p.close();
-    p
-}
-
-/// The pocket's cut edge, open at the front.
-fn pocket_rim() -> Path {
-    let (w, cx, front) = (t::POCKET_HALF_WIDTH, t::DIAL_ALONG, -t::BODY_INNER);
+/// The U-shaped pocket the dial sits in, open to the front edge, from `front` and `inset` narrower than its cut.
+fn pocket_u(front: f64, inset: f64) -> Path {
+    let (w, cx) = (t::POCKET_HALF_WIDTH - inset, t::DIAL_ALONG);
     let mut p = Path::new();
     p.move_to(pt(cx - w, front));
     p.line_to(pt(cx - w, -t::DIAL_OUT));
@@ -146,15 +129,24 @@ fn pocket_rim() -> Path {
     p
 }
 
+/// The pocket, closed (for clipping).
+fn pocket() -> Path {
+    let mut p = pocket_u(-t::BODY_INNER + 2.0, 0.0);
+    p.close();
+    p
+}
+
+/// The pocket's cut edge, open at the front.
+fn pocket_rim() -> Path {
+    pocket_u(-t::BODY_INNER, 0.0)
+}
+
 /// The rim's stroke of `width` as an outline, to blur it.
 fn pocket_rim_outline(width: f64) -> Path {
-    let (w, cx, front) = (t::POCKET_HALF_WIDTH, t::DIAL_ALONG, -t::BODY_INNER);
-    let (o, i) = (w + width / 2.0, w - width / 2.0);
-    let mut p = Path::new();
-    p.move_to(pt(cx - o, front));
-    p.line_to(pt(cx - o, -t::DIAL_OUT));
-    p.add_arc(pt(cx, -t::DIAL_OUT), o, PI, 2.0 * PI);
-    p.line_to(pt(cx + o, front));
+    let front = -t::BODY_INNER;
+    let (cx, h) = (t::DIAL_ALONG, width / 2.0);
+    let mut p = pocket_u(front, -h);
+    let i = t::POCKET_HALF_WIDTH - h;
     p.line_to(pt(cx + i, front));
     p.line_to(pt(cx + i, -t::DIAL_OUT));
     p.add_arc(pt(cx, -t::DIAL_OUT), i, 2.0 * PI, PI);
@@ -326,14 +318,7 @@ impl Deck<'_> {
             pts.push(pt(lift.dx * h, rail_front + roll_r * th.sin() + lift.dy * h));
             tt += 0.05;
         }
-        let mut band = Path::new();
-        for (k, p) in pts.iter().enumerate() {
-            if k == 0 {
-                band.move_to(pt(c0 + p.x, p.y));
-            } else {
-                band.line_to(pt(c0 + p.x, p.y));
-            }
-        }
+        let mut band = Path::polyline(&pts.iter().map(|p| pt(c0 + p.x, p.y)).collect::<Vec<_>>());
         for p in pts.iter().rev() {
             band.line_to(pt(c1 + p.x, p.y));
         }
@@ -359,7 +344,7 @@ impl Deck<'_> {
 
     /// One visible wall of the body, from its footprint edge `p0`-`p1` up to the lifted top.
     fn draw_wall(&self, c: &mut dyn Canvas, p0: Point, p1: Point, nu: Vector) {
-        let (tl, i, lift) = (self.to_light, self.intensity, self.lift);
+        let (i, lift) = (self.intensity, self.lift);
         let mut wall = Path::new();
         if nu.dx.abs() > 0.9 {
             // A cut end shows the body's profile: tall at the rail, rolling down to the shelf in front.
@@ -409,7 +394,6 @@ impl Deck<'_> {
         if nu.dy > 0.9 {
             self.draw_front_face(c);
         }
-        let _ = tl;
     }
 
     /// The belt: from the motor's pulley round the platter's rim.
@@ -697,7 +681,7 @@ impl Deck<'_> {
     /// cap whose white line points at the level. The dots up to the level are lit. Without a system volume to
     /// turn it falls back to a start/stop switch.
     fn draw_dial(&self, c: &mut dyn Canvas) {
-        let (tl, la, i) = (self.to_light, self.la, self.intensity);
+        let (tl, i) = (self.to_light, self.intensity);
         let ctr = pt(t::DIAL_ALONG, -t::DIAL_OUT);
         let pr = t::DIAL_RADIUS;
         for k in 0..=4 {
@@ -743,7 +727,6 @@ impl Deck<'_> {
         let p = dir(pointer);
         let line = Path::polyline(&[pt(top.x + p.dx * cr * 0.25, top.y + p.dy * cr * 0.25), pt(top.x + p.dx * (cr - 1.5), top.y + p.dy * (cr - 1.5))]);
         stroke_cap(c, &line, 1.1, LineCap::Round, LineJoin::Miter, cream(0.92));
-        let _ = la;
     }
 
     /// The arm leans out of the slot in the body's front face down to the record, sharing the parallax.

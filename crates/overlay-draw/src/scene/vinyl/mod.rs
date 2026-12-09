@@ -33,11 +33,19 @@ pub fn draw_vinyl_assembly(c: &mut dyn Canvas, m: &Model, n: Vec3, center: Point
         if grouped {
             c.begin_layer(presence, BlendMode::Normal);
         }
-        deck::draw_deck(c, m);
+        deck::draw_deck_part(c, m, deck::Mode::All);
         if grouped {
             c.end_layer();
         }
     }
+    c.restore();
+}
+
+/// Draws around `center`, which the parts below are drawn around the origin of.
+fn at_center(c: &mut dyn Canvas, center: Point, draw: impl FnOnce(&mut dyn Canvas)) {
+    c.save();
+    c.translate(center.x, center.y);
+    draw(c);
     c.restore();
 }
 
@@ -88,12 +96,7 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
         };
         let own = Rect::new(center.x - reach, center.y - reach, 2.0 * reach, 2.0 * reach);
         let spec = LayerSpec { id, bounds: own, transform, opacity, content_key: Some(record::part_key(m, n, part)) };
-        comp.layer(&spec, &mut |c| {
-            c.save();
-            c.translate(center.x, center.y);
-            record::draw_part(c, m, n, part);
-            c.restore();
-        });
+        comp.layer(&spec, &mut |c| at_center(c, center, |c| record::draw_part(c, m, n, part)));
     }
     let presence = m.deck_presence.x.clamp(0.0, 1.0);
     if presence <= 0.001 {
@@ -102,21 +105,11 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
     if presence < 0.999 {
         // Fading in or out: one layer, so the motor's cap isn't faded a second time over the body.
         let spec = LayerSpec { id: "deck-body", bounds, transform: *pose, opacity: opacity * presence, content_key: None };
-        comp.layer(&spec, &mut |c| {
-            c.save();
-            c.translate(center.x, center.y);
-            deck::draw_deck_part(c, m, deck::Mode::All);
-            c.restore();
-        });
+        comp.layer(&spec, &mut |c| at_center(c, center, |c| deck::draw_deck_part(c, m, deck::Mode::All)));
         return;
     }
     let body = LayerSpec { id: "deck-body", bounds, transform: *pose, opacity, content_key: Some(deck::body_key(m)) };
-    comp.layer(&body, &mut |c| {
-        c.save();
-        c.translate(center.x, center.y);
-        deck::draw_deck_part(c, m, deck::Mode::Body);
-        c.restore();
-    });
+    comp.layer(&body, &mut |c| at_center(c, center, |c| deck::draw_deck_part(c, m, deck::Mode::Body)));
     // The puck's cap turns with the motor: a small layer, redrawn every frame.
     let pb = deck::puck_bounds(m);
     let puck = LayerSpec {
@@ -126,10 +119,5 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
         opacity,
         content_key: None,
     };
-    comp.layer(&puck, &mut |c| {
-        c.save();
-        c.translate(center.x, center.y);
-        deck::draw_deck_part(c, m, deck::Mode::Puck);
-        c.restore();
-    });
+    comp.layer(&puck, &mut |c| at_center(c, center, |c| deck::draw_deck_part(c, m, deck::Mode::Puck)));
 }

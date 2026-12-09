@@ -9,7 +9,7 @@ use overlay_core::math::{remainder, v3};
 use overlay_core::{Model, Vec3};
 
 use crate::canvas::{Canvas, Font, Image};
-use crate::paint::{stop, BlendMode, Color, FillRule, Paint, Path, Shadow, Stop, StrokeStyle};
+use crate::paint::{sampled_stops, stop, BlendMode, Color, FillRule, Paint, Path, Shadow, Stop, StrokeStyle};
 use crate::scene::Lru;
 use crate::scene::cover::{self, adjusted, cover_image, draw_image_fill, grain_image};
 
@@ -116,39 +116,31 @@ fn draw_label(c: &mut dyn Canvas, m: &Model, ctr: Point, d: f64) {
 }
 
 fn rainbow_stops(center: f64, phase: f64, strength: f64) -> Vec<Stop> {
-    let count = 64;
     let width = 0.42;
-    (0..=count)
-        .map(|i| {
-            let a = i as f64 / count as f64 * 2.0 * PI;
-            let (mut best, mut hue) = (0.0, 0.0);
-            for cc in [center, center + PI] {
-                let d = remainder(a - cc, 2.0 * PI);
-                let w = (-(d * d) / (2.0 * width * width)).exp();
-                if w > best {
-                    best = w;
-                    hue = (d / width * 0.35 + 0.5 + phase) % 1.0;
-                }
+    sampled_stops(64, |u| {
+        let a = u * 2.0 * PI;
+        let (mut best, mut hue) = (0.0, 0.0);
+        for cc in [center, center + PI] {
+            let d = remainder(a - cc, 2.0 * PI);
+            let w = (-(d * d) / (2.0 * width * width)).exp();
+            if w > best {
+                best = w;
+                hue = (d / width * 0.35 + 0.5 + phase) % 1.0;
             }
-            if hue < 0.0 {
-                hue += 1.0;
-            }
-            stop(i as f64 / count as f64, Color::hsb(hue, 0.75, 1.0).opacity(best * strength))
-        })
-        .collect()
+        }
+        if hue < 0.0 {
+            hue += 1.0;
+        }
+        Color::hsb(hue, 0.75, 1.0).opacity(best * strength)
+    })
 }
 
 fn rim_stops(center: f64, color: Color, strength: f64) -> Vec<Stop> {
-    let count = 48;
-    (0..=count)
-        .map(|i| {
-            let a = i as f64 / count as f64 * 2.0 * PI;
-            let d = remainder(a - center, 2.0 * PI);
-            let w = (-(d * d) / 0.5).exp();
-            let col = if w > 0.08 { color.opacity(0.95 * w * strength) } else { Color::BLACK.opacity(0.18 * (1.0 - w)) };
-            stop(i as f64 / count as f64, col)
-        })
-        .collect()
+    sampled_stops(48, |u| {
+        let d = remainder(u * 2.0 * PI - center, 2.0 * PI);
+        let w = (-(d * d) / 0.5).exp();
+        if w > 0.08 { color.opacity(0.95 * w * strength) } else { Color::BLACK.opacity(0.18 * (1.0 - w)) }
+    })
 }
 
 /// Draws the CD, `d` points across, centred on `ctr`. `n` is its surface normal (see `surface_normal`).

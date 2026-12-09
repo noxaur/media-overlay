@@ -13,7 +13,7 @@ use super::label::{draw_cover_tinted, draw_dust, draw_printed_label};
 use super::util::*;
 use crate::scene::{mix, snap};
 use crate::canvas::Canvas;
-use crate::paint::{stop, BlendMode, Color, CustomPaint, FillRule, Paint, Path, Stop};
+use crate::paint::{sampled_stops, BlendMode, Color, CustomPaint, FillRule, Paint, Path, Stop};
 use std::rc::Rc;
 
 /// The disc's diameter in points.
@@ -200,17 +200,13 @@ fn draw_spindle(c: &mut dyn Canvas, lc: f64, ls: f64, i: f64) {
 
 /// Polished aluminium: bright arcs facing the light and opposite it, darker between.
 fn metal_stops(center: f64, strength: f64, tint: Color) -> Vec<Stop> {
-    let count = 72;
-    (0..=count)
-        .map(|i| {
-            let a = i as f64 / count as f64 * TAU;
-            let near = remainder(a - center, TAU);
-            let far = remainder(a - center - std::f64::consts::PI, TAU);
-            let w = (-near * near / 0.12).exp() + 0.65 * (-far * far / 0.12).exp();
-            let v = 0.30 + 0.30 * w * strength + 0.02 * (a * 9.0).sin();
-            stop(i as f64 / count as f64, gray(v.min(1.0)).multiply(tint))
-        })
-        .collect()
+    sampled_stops(72, |u| {
+        let a = u * TAU;
+        let near = remainder(a - center, TAU);
+        let far = remainder(a - center - std::f64::consts::PI, TAU);
+        let w = (-near * near / 0.12).exp() + 0.65 * (-far * far / 0.12).exp();
+        gray((0.30 + 0.30 * w * strength + 0.02 * (a * 9.0).sin()).min(1.0)).multiply(tint)
+    })
 }
 
 /// A ring round the origin painted like a conic gradient from angle 0, as `n` short arcs of solid colour.
