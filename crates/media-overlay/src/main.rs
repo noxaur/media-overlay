@@ -1,5 +1,6 @@
 //! Composition root: picks the platform adapter and wires it to the shared core and the presentation layer.
 
+mod common;
 #[cfg(target_os = "macos")]
 mod mac_app;
 #[cfg(target_os = "linux")]

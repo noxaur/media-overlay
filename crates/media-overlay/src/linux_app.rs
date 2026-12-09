@@ -9,14 +9,12 @@
 //!   MediaOverlay --render-settings f / --render-card f   the settings page and the dropdown card, to PNGs
 
 use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use overlay_core::geom::{Size, Vector};
 use overlay_core::metrics::DISC_DIAMETER;
 use overlay_core::platform::window_size;
-use overlay_core::{
-    ControllerRef, Dock, DockingPolicy, FeatureFlag, FeatureFlags, Model, NullMedia, OverlayController, Platform, Point, SilentAudio,
-};
+use overlay_core::{ControllerRef, Dock, DockingPolicy, FeatureFlag, FeatureFlags, Model, OverlayController, Platform, Point};
 use overlay_draw::menubar::{draw_icon, MenubarPanel, ICON_SIZE};
 use overlay_draw::settings::SettingsView;
 use overlay_draw::scene::draw_overlay;
@@ -24,11 +22,9 @@ use overlay_draw::{Canvas, Response, ViewEvent};
 use overlay_linux::surface::SceneFn;
 use overlay_linux::{mainloop, render, runtime, terminal, LayerSurface, LinuxPlatform, TrayContent, ViewContent, ViewOf};
 
-pub fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let flag = |f: &str| args.iter().any(|a| a == f);
-    let after = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
+use crate::common::{after, flag, fresh_model, new_slot, read, Card, Icon};
 
+pub fn main() {
     if let Some(path) = after("--render-scene") {
         render_scene(&path);
         return;
@@ -37,7 +33,6 @@ pub fn main() {
         render_icon(&path);
         return;
     }
-
     if let Some(path) = after("--render-settings") {
         render_settings(&path);
         return;
@@ -68,36 +63,26 @@ pub fn main() {
 
 // MARK: scenes
 
-fn fresh_model() -> Model {
-    let mut model = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
-    // MO_FLAG_vinyl=0 and friends pick the look.
-    model.apply_style_flags();
-    for _ in 0..30 {
-        model.tick(1.0 / 60.0, Vector::ZERO, None, None);
+/// Writes a render to `path`, or says why it couldn't and ends the process.
+fn write_or_exit(path: &str, result: Result<(), String>) {
+    if let Err(e) = result {
+        eprintln!("media-overlay: could not write {path}: {e}");
+        std::process::exit(1);
     }
-    model
 }
 
 /// A default model ticked a few frames, composited as the overlay shows it: for headless checks of the scenes.
 fn render_scene(path: &str) {
     let model = fresh_model();
     let size = window_size();
-    let result = render::write_scene_png(path, size, 2.0, |comp| draw_overlay(&model, comp, size));
-    if let Err(e) = result {
-        eprintln!("media-overlay: could not write {path}: {e}");
-        std::process::exit(1);
-    }
+    write_or_exit(path, render::write_scene_png(path, size, 2.0, |comp| draw_overlay(&model, comp, size)));
 }
 
 /// The tray icon at 16x, on its own: the record with its loop, as the menu bar draws it.
 fn render_icon(path: &str) {
     let mut model = fresh_model();
     model.menubar_icon_opacity = 1.0;
-    let result = render::write_png(path, (ICON_SIZE.width, ICON_SIZE.height), 16.0, |c| draw_icon(c, &model, ICON_SIZE, true));
-    if let Err(e) = result {
-        eprintln!("media-overlay: could not write {path}: {e}");
-        std::process::exit(1);
-    }
+    write_or_exit(path, render::write_png(path, (ICON_SIZE.width, ICON_SIZE.height), 16.0, |c| draw_icon(c, &model, ICON_SIZE, true)));
 }
 
 /// The settings page, drawn on its own.
@@ -106,10 +91,7 @@ fn render_settings(path: &str) {
     let flags = Rc::new(FeatureFlags::new(Rc::new(overlay_core::MemoryPreferences::new())));
     let mut view = SettingsView::new(flags);
     let size = view.size();
-    if let Err(e) = render::write_png(path, (size.width, size.height), 2.0, |c| view.draw(c, true)) {
-        eprintln!("media-overlay: could not write {path}: {e}");
-        std::process::exit(1);
-    }
+    write_or_exit(path, render::write_png(path, (size.width, size.height), 2.0, |c| view.draw(c, true)));
 }
 
 /// The dropdown card, drawn on its own.
@@ -118,37 +100,24 @@ fn render_card(path: &str) {
     let mut card = MenubarPanel::new();
     let size = card.size();
     let dark = std::env::var_os("MO_LIGHT").is_none();
-    if let Err(e) = render::write_png(path, (size.width, size.height), 2.0, |c| {
-        draw_card_backdrop(c, size, dark, false);
-        card.draw(c, &model, dark)
-    }) {
-        eprintln!("media-overlay: could not write {path}: {e}");
-        std::process::exit(1);
-    }
+    write_or_exit(
+        path,
+        render::write_png(path, (size.width, size.height), 2.0, |c| {
+            draw_card_backdrop(c, size, dark, false);
+            card.draw(c, &model, dark)
+        }),
+    );
 }
 
 // MARK: overlay
 
-/// The controller isn't built yet when the views that read it are, so they reach it through this.
-type Slot = Rc<RefCell<Weak<RefCell<OverlayController>>>>;
-
-/// Reads the controller, unless it is gone or mid-frame (a draw that lands then is skipped; the next frame draws again).
-fn read<R>(slot: &Slot, f: impl FnOnce(&OverlayController) -> R) -> Option<R> {
-    let ctl = slot.borrow().upgrade()?;
-    let guard = ctl.try_borrow().ok()?;
-    Some(f(&guard))
-}
-
-/// The tray icon: the record, drawn from the model.
-struct IconContent(Slot);
-
-impl TrayContent for IconContent {
+impl TrayContent for Icon {
     fn size(&self) -> Size {
-        ICON_SIZE
+        self.size()
     }
 
     fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        read(&self.0, |c| draw_icon(canvas, &c.model, ICON_SIZE, dark));
+        self.draw(canvas, dark);
     }
 
     fn tooltip(&self) -> (String, String) {
@@ -159,12 +128,6 @@ impl TrayContent for IconContent {
         })
         .unwrap_or_default()
     }
-}
-
-fn write<R>(slot: &Slot, f: impl FnOnce(&mut OverlayController) -> R) -> Option<R> {
-    let ctl = slot.borrow().upgrade()?;
-    let mut guard = ctl.try_borrow_mut().ok()?;
-    Some(f(&mut guard))
 }
 
 /// What the card sits on. macOS blurs the screen behind it; here it is a rounded sheet of its own, with an edge.
@@ -184,32 +147,22 @@ fn draw_card_backdrop(canvas: &mut dyn Canvas, size: Size, dark: bool, frosted: 
 
 /// The dropdown card under the tray icon.
 struct PanelContent {
-    ctl: Slot,
-    card: RefCell<MenubarPanel>,
+    card: Card,
     /// Whether the compositor blurs what is behind the card (the Hyprland rule is on).
     frosted: Box<dyn Fn() -> bool>,
 }
 
 impl ViewContent for PanelContent {
     fn size(&self) -> Size {
-        self.card.borrow().size()
+        self.card.size()
     }
 
     fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        read(&self.ctl, |c| {
-            if let Ok(mut card) = self.card.try_borrow_mut() {
-                draw_card_backdrop(canvas, card.size(), dark, (self.frosted)());
-                card.draw(canvas, &c.model, dark);
-            }
-        });
+        self.card.draw(canvas, dark, |c, size| draw_card_backdrop(c, size, dark, (self.frosted)()));
     }
 
     fn event(&self, e: ViewEvent) -> Response {
-        write(&self.ctl, |c| match self.card.try_borrow_mut() {
-            Ok(mut card) => card.event(e, &mut c.model),
-            Err(_) => Response::default(),
-        })
-        .unwrap_or_default()
+        self.card.event(e)
     }
 }
 
@@ -217,7 +170,7 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
     let mut model = Model::new(platform.make_media(), platform.make_audio());
     model.flags = Rc::new(FeatureFlags::new(platform.preferences()));
     let flags = model.flags.clone();
-    let slot: Slot = Rc::new(RefCell::new(Weak::new()));
+    let slot = new_slot();
 
     // Everything is drawn on the GPU: without one, the record plays in the terminal.
     if !overlay_linux::gpu::active() {
@@ -243,12 +196,12 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
         surface.set_hit_test(Rc::new(move |p: Point| read(&slot, |c| c.hit(p)).unwrap_or(false)));
     }
     platform.set_disc_hit_radius(DISC_DIAMETER / 2.0 * 1.18);
-    platform.set_tray_content(Rc::new(IconContent(slot.clone())));
+    platform.set_tray_content(Rc::new(Icon(slot.clone())));
     let frosted: Box<dyn Fn() -> bool> = {
         let (p, f) = (platform.clone(), flags.clone());
         Box::new(move || p.hyprland().is_some() && f.is_on(FeatureFlag::HYPRLAND_RULES))
     };
-    platform.set_status_panel(Rc::new(PanelContent { ctl: slot.clone(), card: RefCell::new(MenubarPanel::new()), frosted }));
+    platform.set_status_panel(Rc::new(PanelContent { card: Card::new(slot.clone()), frosted }));
     platform.set_settings(ViewOf::new(SettingsView::new(flags.clone())));
     // The settings page redraws when a flag changes, wherever it changed.
     let _settings_watch = {
