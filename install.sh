@@ -71,12 +71,14 @@ install_linux() {
   esac
 
   BIN=""
+  ICON_SRC=""
   if [ "$FROM_SOURCE" = 0 ]; then
     echo "Downloading Media Overlay"
     if curl -fsL -o "$TMP/linux.tar.gz" "$RELEASES/MediaOverlay-linux-$ARCH.tar.gz" 2>/dev/null; then
       mkdir -p "$TMP/out"
       tar -xzf "$TMP/linux.tar.gz" -C "$TMP/out"
       BIN=$(find "$TMP/out" -type f -name MediaOverlay | head -1)
+      ICON_SRC=$(find "$TMP/out" -type f -name icon.png | head -1)
     else
       echo "No Linux build for $ARCH in the latest release; building from source."
     fi
@@ -86,6 +88,7 @@ install_linux() {
     SRC=$(source_dir)
     (cd "$SRC" && cargo build --release -p media-overlay)
     BIN="$SRC/target/release/MediaOverlay"
+    ICON_SRC="$SRC/assets/icon.png"
   fi
   [ -x "$BIN" ] || { echo "No MediaOverlay binary found." >&2; exit 1; }
 
@@ -107,9 +110,7 @@ install_linux() {
   chmod 755 "$BIN_DIR/.MediaOverlay.new"
   mv -f "$BIN_DIR/.MediaOverlay.new" "$BIN_DIR/MediaOverlay"
 
-  # The icon the app draws of itself; without a GPU there's no icon, which is fine.
-  ICON="$DATA_DIR/icons/hicolor/256x256/apps/media-overlay.png"
-  "$BIN_DIR/MediaOverlay" --render-icon "$ICON" >/dev/null 2>&1 || true
+  [ -f "$ICON_SRC" ] && cp "$ICON_SRC" "$DATA_DIR/icons/hicolor/256x256/apps/media-overlay.png"
 
   cat > "$DATA_DIR/applications/media-overlay.desktop" <<DESKTOP
 [Desktop Entry]

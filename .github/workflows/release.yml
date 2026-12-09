@@ -52,7 +52,8 @@ jobs:
         run: |
           cargo build --release -p media-overlay
           mkdir -p dist
-          tar -czf dist/MediaOverlay-linux-x86_64.tar.gz -C target/release MediaOverlay
+          cp target/release/MediaOverlay assets/icon.png dist/
+          tar -czf dist/MediaOverlay-linux-x86_64.tar.gz -C dist MediaOverlay icon.png
       - uses: actions/upload-artifact@v4
         with:
           name: linux
