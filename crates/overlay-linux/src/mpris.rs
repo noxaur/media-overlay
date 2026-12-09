@@ -381,7 +381,10 @@ impl MediaController for MprisMedia {
 #[cfg(test)]
 pub(crate) fn private_bus() -> Option<(std::process::Child, String)> {
     use std::io::BufRead;
-    let conf = std::env::temp_dir().join(format!("media-overlay-test-bus-{}.conf", std::process::id()));
+    // One file per bus: tests start theirs at the same time.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let conf = std::env::temp_dir().join(format!("media-overlay-test-bus-{}-{n}.conf", std::process::id()));
     let policy = "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy>";
     let config = format!("<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>{policy}</busconfig>");
     std::fs::write(&conf, config).ok()?;
