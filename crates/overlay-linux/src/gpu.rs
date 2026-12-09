@@ -28,8 +28,17 @@ pub struct Gpu {
     output: Output,
     /// Set when the device failed (lost on suspend, say): the renderer is started again.
     failed: bool,
-    /// Pixels per point of the frame on the GPU, to show its picture at.
-    sent_scale: f64,
+    /// The frame on the GPU: what its picture is shown at, and whether it may still be shown.
+    sent: Sent,
+}
+
+/// The overlay frame last sent to the GPU.
+#[derive(Clone, Copy)]
+struct Sent {
+    /// Pixels per point, to show its picture at.
+    scale: f64,
+    /// The overlay's generation when it was sent (see `forget_overlay`).
+    generation: u64,
 }
 
 enum Slot {
@@ -52,6 +61,22 @@ thread_local! {
     static PUMP_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static POLL_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static NEXT_VIEW: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Bumped by `forget_overlay`: a picture of a frame sent in an earlier generation is never shown.
+    static OVERLAY_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Set by `forget_overlay`: the next frame comes back as a picture even if it draws what the last one did.
+    static RESHOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The overlay's window let go of its picture (it was hidden): whatever is still on the GPU for it is thrown
+/// away when it finishes, rather than shown in a window that has moved on, and the next frame is shown
+/// whatever it draws, even the same picture as before.
+pub fn forget_overlay() {
+    OVERLAY_GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
+    RESHOW.with(|r| r.set(true));
+}
+
+fn overlay_generation() -> u64 {
+    OVERLAY_GENERATION.with(|g| g.get())
 }
 
 /// Runs `f` with the shared renderer, starting it on first use. None when it can't draw (no GPU, or a draw
@@ -98,21 +123,24 @@ impl Gpu {
             };
             eprintln!("media-overlay: drawing with Vulkan on {}, overlay frames {how}", renderer.device_name());
         }
-        Some(Gpu { renderer, output, failed: false, sent_scale: 1.0 })
+        Some(Gpu { renderer, output, failed: false, sent: Sent { scale: 1.0, generation: overlay_generation() } })
     }
 
     /// Collects what the GPU finished, then sends the overlay's frame (when given) and `views` as one batch,
     /// without waiting. Returns the newest finished overlay picture (with its pixels per point), the views'
     /// finished pictures, whether the views were drawn (not when the GPU was busy), and whether a batch is
     /// on the GPU now.
-    fn pump(&mut self, overlay: Option<(Size, f64, Scene<'_>)>, views: &[(&'static str, Rc<dyn GpuView>, Size, f64)]) -> Pumped {
+    fn pump(&mut self, overlay: Option<(Size, f64, Scene<'_>)>, views: &[Waiting]) -> Pumped {
         let mut out = Pumped::default();
-        let shown_scale = self.sent_scale;
+        if RESHOW.with(|r| r.replace(false)) {
+            self.renderer.show_next_frame();
+        }
+        let shown = self.sent;
         let mut done = match self.renderer.collect(false) {
             Ok(d) => d,
             Err(e) => return self.fail(e, out),
         };
-        out.overlay = self.take(shown_scale);
+        out.overlay = self.take(shown);
         let mut batch = self.renderer.batch();
         let mut sent = None;
         if let Some((size, scale, scene)) = overlay {
@@ -135,14 +163,14 @@ impl Gpu {
             return self.fail(e, out);
         }
         if let Some(scale) = sent {
-            self.sent_scale = scale;
+            self.sent = Sent { scale, generation: overlay_generation() };
         }
         match self.renderer.collect(false) {
             Ok(d) => done.extend(d),
             Err(e) => return self.fail(e, out),
         }
         if out.overlay.is_none() {
-            out.overlay = self.take(self.sent_scale);
+            out.overlay = self.take(self.sent);
         }
         out.views = done;
         out.busy = self.renderer.busy();
@@ -168,11 +196,11 @@ impl Gpu {
 
     /// The picture of the frame on the GPU, if it has finished, with its pixels per point.
     pub fn finished(&mut self) -> Option<(gdk::Texture, f64)> {
-        let scale = self.sent_scale;
-        self.take(scale)
+        self.take(self.sent)
     }
 
-    fn take(&mut self, scale: f64) -> Option<(gdk::Texture, f64)> {
+    /// The finished picture of the frame `sent`, unless the overlay forgot it meanwhile (it is dropped then).
+    fn take(&mut self, sent: Sent) -> Option<(gdk::Texture, f64)> {
         let presented = match self.renderer.presented(false) {
             Ok(p) => p?,
             Err(e) => {
@@ -181,6 +209,10 @@ impl Gpu {
                 return None;
             }
         };
+        // The window let go of the overlay since this was sent: dropped (and its output image freed) unseen.
+        if sent.generation != overlay_generation() {
+            return None;
+        }
         let texture = match presented {
             Presented::Pixels(img) => memory_texture(img),
             Presented::Dmabuf(f) => {
@@ -210,7 +242,7 @@ impl Gpu {
                 }
             }
         };
-        Some((texture, scale))
+        Some((texture, sent.scale))
     }
 
     /// A scene's frame as pixels (for files: the shared renderer's next frame is drawn in full again).
@@ -340,19 +372,38 @@ pub fn frame(size: Size, scale: f64, scene: impl FnOnce(&mut dyn Compositor) -> 
     pump(Some((size, scale, &mut |c: &mut dyn Compositor| scene.take().is_some_and(|f| f(c)))))
 }
 
-fn waiting_views() -> Vec<(&'static str, Rc<dyn GpuView>, Size, f64)> {
-    VIEWS.with(|v| {
-        let mut v = v.borrow_mut();
-        v.by_id.retain(|_, w| w.strong_count() > 0);
-        let ids = v.dirty.clone();
-        ids.into_iter()
-            .filter_map(|id| {
-                let view = v.by_id.get(id)?.upgrade()?;
-                let (size, scale) = view.frame()?;
-                (size.width > 0.0 && size.height > 0.0).then_some((id, view, size, scale))
-            })
-            .collect()
-    })
+/// A view to draw now: its name, itself, and its size and pixels per point.
+type Waiting = (&'static str, Rc<dyn GpuView>, Size, f64);
+
+impl Views {
+    /// The views that asked to be drawn and are on screen. One that is gone, or isn't shown (or has no size)
+    /// is struck off: nothing would show its picture, and keeping it waiting would keep the pump running
+    /// for ever. A view asks again when it is shown.
+    fn waiting(&mut self) -> Vec<Waiting> {
+        self.by_id.retain(|_, w| w.strong_count() > 0);
+        let mut out = Vec::new();
+        let by_id = &self.by_id;
+        self.dirty.retain(|id| {
+            let Some(view) = by_id.get(id).and_then(|w| w.upgrade()) else { return false };
+            match view.frame() {
+                Some((size, scale)) if size.width > 0.0 && size.height > 0.0 => {
+                    out.push((*id, view, size, scale));
+                    true
+                }
+                _ => false,
+            }
+        });
+        out
+    }
+
+    /// The view called `id`, while it is on screen.
+    fn shown(&self, id: &str) -> Option<Rc<dyn GpuView>> {
+        self.by_id.get(id).and_then(|w| w.upgrade()).filter(|v| v.frame().is_some())
+    }
+}
+
+fn waiting_views() -> Vec<Waiting> {
+    VIEWS.with(|v| v.borrow_mut().waiting())
 }
 
 /// Collects what the GPU finished, then sends the overlay's frame (when given) and the waiting views as one
@@ -391,10 +442,11 @@ fn pump(overlay: Option<(Size, f64, Scene<'_>)>) -> Option<(gdk::Texture, f64)> 
     }
 }
 
-/// Hands each view its picture.
+/// Hands each view its picture, unless it was hidden while the GPU drew it: a hidden view keeps no picture,
+/// so it never shows an old one when it comes back.
 fn deliver(done: Vec<overlay_gpu::DrawnLayer>) {
     for d in done {
-        let view = VIEWS.with(|v| v.borrow().by_id.get(d.spec.id).and_then(|w| w.upgrade()));
+        let view = VIEWS.with(|v| v.borrow().shown(d.spec.id));
         if let (Some(view), Some(img)) = (view, d.image) {
             view.show(img);
         }
@@ -439,5 +491,57 @@ fn poll() {
         schedule_poll();
     } else if VIEWS.with(|v| !v.borrow().dirty.is_empty()) {
         pump(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct FakeView {
+        on_screen: Cell<bool>,
+        shown: Cell<u32>,
+    }
+
+    impl GpuView for FakeView {
+        fn frame(&self) -> Option<(Size, f64)> {
+            self.on_screen.get().then_some((Size::new(10.0, 10.0), 2.0))
+        }
+        fn draw(&self, _: &mut dyn Canvas) {}
+        fn show(&self, _: Image) {
+            self.shown.set(self.shown.get() + 1);
+        }
+    }
+
+    fn view(on_screen: bool) -> Rc<dyn GpuView> {
+        Rc::new(FakeView { on_screen: Cell::new(on_screen), shown: Cell::new(0) })
+    }
+
+    #[test]
+    fn hidden_and_dropped_views_stop_waiting() {
+        let (up, hidden, gone) = (view(true), view(false), view(true));
+        let mut views = Views::default();
+        for (id, v) in [("up", &up), ("hidden", &hidden), ("gone", &gone)] {
+            views.by_id.insert(id, Rc::downgrade(v));
+            views.dirty.push(id);
+        }
+        drop(gone);
+        let waiting: Vec<&str> = views.waiting().iter().map(|w| w.0).collect();
+        assert_eq!(waiting, ["up"]);
+        // Only the view on screen is still waiting: the pump has nothing to come back for once it is drawn.
+        assert_eq!(views.dirty, ["up"]);
+        assert!(!views.by_id.contains_key("gone"));
+    }
+
+    #[test]
+    fn only_views_on_screen_are_handed_pictures() {
+        let (up, hidden) = (view(true), view(false));
+        let mut views = Views::default();
+        views.by_id.insert("up", Rc::downgrade(&up));
+        views.by_id.insert("hidden", Rc::downgrade(&hidden));
+        assert!(views.shown("up").is_some());
+        assert!(views.shown("hidden").is_none());
+        assert!(views.shown("never").is_none());
     }
 }

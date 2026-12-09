@@ -198,6 +198,11 @@ impl LinuxPlatform {
         s
     }
 
+    /// Reads the monitor layout afresh next time it is asked for (a monitor came or went).
+    pub(crate) fn forget_screens(&self) {
+        self.space.borrow_mut().take();
+    }
+
     /// Hyprland tells us where the pointer is anywhere on screen; other compositors only while it is over us.
     pub fn tracks_pointer_globally(&self) -> bool {
         self.hyprland.is_some()

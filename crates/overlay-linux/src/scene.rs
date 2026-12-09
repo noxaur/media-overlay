@@ -58,6 +58,13 @@ impl SceneWidget {
         self.queue_draw();
     }
 
+    /// Lets go of the picture, so nothing old is shown when the widget is shown again.
+    pub fn clear(&self) {
+        if self.imp().node.borrow_mut().take().is_some() {
+            self.queue_draw();
+        }
+    }
+
     /// Shows a finished picture drawn at `scale` pixels per point, from the widget's top left.
     pub fn show_texture(&self, texture: &gdk::Texture, scale: f64) {
         let snap = gtk4::Snapshot::new();
