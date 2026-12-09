@@ -172,6 +172,14 @@ fn apply_at(t: &[u8], gdef: &Gdef, lookup: &Lookup, buf: &mut Vec<GlyphInfo>, i:
     None
 }
 
+/// The `idx`th `u16` of the array at `sub + 6` (its count at `sub + 4`): a glyph, or an offset to a set.
+fn slot(t: &[u8], sub: usize, idx: u16) -> Option<u16> {
+    if idx >= u16_at(t, sub + 4)? {
+        return None;
+    }
+    u16_at(t, sub + 6 + idx as usize * 2)
+}
+
 fn apply_subtable(t: &[u8], gdef: &Gdef, lookup: &Lookup, sub: usize, buf: &mut Vec<GlyphInfo>, i: usize, depth: u32) -> Option<usize> {
     let gid = buf.get(i)?.gid;
     let format = u16_at(t, sub)?;
@@ -181,22 +189,17 @@ fn apply_subtable(t: &[u8], gdef: &Gdef, lookup: &Lookup, sub: usize, buf: &mut 
             let idx = cov(2)?;
             buf[i].gid = match format {
                 1 => gid.wrapping_add(u16_at(t, sub + 4)?),
-                2 => {
-                    if idx >= u16_at(t, sub + 4)? {
-                        return None;
-                    }
-                    u16_at(t, sub + 6 + idx as usize * 2)?
-                }
+                2 => slot(t, sub, idx)?,
                 _ => return None,
             };
             Some(i + 1)
         }
         2 => {
             let idx = cov(2)?;
-            if format != 1 || idx >= u16_at(t, sub + 4)? {
+            if format != 1 {
                 return None;
             }
-            let seq = sub + u16_at(t, sub + 6 + idx as usize * 2)? as usize;
+            let seq = sub + slot(t, sub, idx)? as usize;
             let n = u16_at(t, seq)? as usize;
             let glyphs: Vec<u16> = (0..n).map(|k| u16_at(t, seq + 2 + k * 2)).collect::<Option<_>>()?;
             let (cluster, mask) = (buf[i].cluster, buf[i].mask);
@@ -205,10 +208,10 @@ fn apply_subtable(t: &[u8], gdef: &Gdef, lookup: &Lookup, sub: usize, buf: &mut 
         }
         4 => {
             let idx = cov(2)?;
-            if format != 1 || idx >= u16_at(t, sub + 4)? {
+            if format != 1 {
                 return None;
             }
-            let set = sub + u16_at(t, sub + 6 + idx as usize * 2)? as usize;
+            let set = sub + slot(t, sub, idx)? as usize;
             let count = u16_at(t, set)? as usize;
             for k in 0..count {
                 let lig = set + u16_at(t, set + 2 + k * 2)? as usize;

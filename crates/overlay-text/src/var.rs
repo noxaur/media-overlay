@@ -66,18 +66,11 @@ pub fn parse_avar(avar: &[u8], axis_count: usize) -> Vec<Vec<(f32, f32)>> {
 /// Maps a user-space value on `axis` to a normalized 2.14 coordinate, through `avar` when present.
 pub fn normalize(axis: &Axis, value: f32, avar: Option<&Vec<(f32, f32)>>) -> i16 {
     let v = value.clamp(axis.min, axis.max);
+    // `v` is clamped, so a value below (above) the default implies a range below (above) it.
     let mut n = if v < axis.default {
-        if axis.default > axis.min {
-            (v - axis.default) / (axis.default - axis.min)
-        } else {
-            0.0
-        }
+        (v - axis.default) / (axis.default - axis.min)
     } else if v > axis.default {
-        if axis.max > axis.default {
-            (v - axis.default) / (axis.max - axis.default)
-        } else {
-            0.0
-        }
+        (v - axis.default) / (axis.max - axis.default)
     } else {
         0.0
     };

@@ -60,7 +60,6 @@ pub struct Face {
     pub mac_style: u16,
     pub os2: Option<Os2>,
     pub italic_angle: f32,
-    pub is_fixed_pitch: bool,
     pub outlines: Outlines,
     pub axes: Vec<Axis>,
     avar: Vec<Vec<(f32, f32)>>,
@@ -140,9 +139,7 @@ impl Face {
                 win_descent: u16_at(t, 76).unwrap_or(0),
             })
         });
-        let post = find(b"post");
-        let italic_angle = post.and_then(|p| Reader::at(p, 4)?.fixed()).unwrap_or(0.0);
-        let is_fixed_pitch = post.and_then(|p| u32_at(p, 12)).unwrap_or(0) != 0;
+        let italic_angle = find(b"post").and_then(|p| Reader::at(p, 4)?.fixed()).unwrap_or(0.0);
         let outlines = if find(b"glyf").is_some() && find(b"loca").is_some() {
             Outlines::Glyf
         } else if find(b"CFF ").is_some() {
@@ -169,7 +166,6 @@ impl Face {
             mac_style,
             os2,
             italic_angle,
-            is_fixed_pitch,
             outlines,
             axes,
             avar,
@@ -264,10 +260,9 @@ impl Face {
     pub fn line_metrics(&self, coords: &[i16]) -> (f32, f32) {
         let typo = self.os2.filter(|o| o.use_typo_metrics());
         let (mut asc, mut desc, tags) = match typo {
-            Some(o) => (o.typo_ascender as f32, o.typo_descender as f32, (b"hasc", b"hdsc")),
+            Some(o) => (o.typo_ascender as f32, o.typo_descender as f32, (b"tasc", b"tdsc")),
             None => (self.ascender as f32, self.descender as f32, (b"hasc", b"hdsc")),
         };
-        let tags = if typo.is_some() { (b"tasc", b"tdsc") } else { tags };
         if let Some(mvar) = self.table(b"MVAR").filter(|_| coords.iter().any(|&c| c != 0)) {
             asc += var::mvar_delta(mvar, tags.0, coords);
             desc += var::mvar_delta(mvar, tags.1, coords);

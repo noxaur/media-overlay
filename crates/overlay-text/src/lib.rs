@@ -41,7 +41,7 @@ pub mod inspect;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use overlay_core::geom::{Point, Rect};
-use overlay_draw::{Font, FontFamily, Image, Path, TextMetrics};
+use overlay_draw::{Font, Image, Path, TextMetrics};
 
 use crate::cache::Lru;
 use crate::sfnt::Face;
@@ -64,18 +64,7 @@ pub enum PlacedGlyph {
 
 /// Lays out `text` in `font`. Results are cached (the 256 most recently used).
 pub fn shape(text: &str, font: &Font) -> Arc<ShapedText> {
-    type Key = (String, u8, u64, u16, bool);
-    let key: Key = (
-        text.to_string(),
-        match font.family {
-            FontFamily::System => 0,
-            FontFamily::Rounded => 1,
-            FontFamily::Hand => 2,
-        },
-        font.size.to_bits(),
-        font.weight,
-        font.monospaced_digits,
-    );
+    let key: ShapeKey = (text.to_string(), fonts::family_key(&font.family), font.size.to_bits(), font.weight, font.monospaced_digits);
     if let Some(hit) = shape_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return hit;
     }
@@ -99,7 +88,8 @@ pub fn set_ui_family(family: &str) {
     shape_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
-type ShapeCache = Mutex<Lru<(String, u8, u64, u16, bool), Arc<ShapedText>>>;
+type ShapeKey = (String, u8, u64, u16, bool);
+type ShapeCache = Mutex<Lru<ShapeKey, Arc<ShapedText>>>;
 
 fn shape_cache() -> &'static ShapeCache {
     static C: OnceLock<ShapeCache> = OnceLock::new();
