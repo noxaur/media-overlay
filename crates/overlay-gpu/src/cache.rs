@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use overlay_draw::Image;
-use overlay_raster::raster::IRect;
+use crate::irect::IRect;
 
 use crate::device::Gpu;
 use crate::frame::{Recording, Step};

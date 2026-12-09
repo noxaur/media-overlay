@@ -112,7 +112,7 @@ pub trait SpanShader {
     }
 
     /// The same surface as a program a GPU renderer runs itself, when there is one. A renderer that can
-    /// run it never calls `shade`; one that can't (the CPU renderer) ignores it.
+    /// run it never calls `shade`; one that can't ignores it.
     fn material(&self) -> Option<Material> {
         None
     }

@@ -3,10 +3,18 @@
 //! sides can (no copy), else as pixels; the panels and the icon are read back as pixels (they are small,
 //! and the tray protocol wants pixels anyway).
 //!
-//! When there is no usable Vulkan GPU, or with `MO_RENDERER=cpu`, `with` gives nothing and callers draw
-//! with overlay-raster instead. `MO_DMABUF=0` forces the overlay's read-back.
+//! Nothing waits for the GPU. Each frame the overlay's scene and every view that asked to be drawn (the
+//! card, the settings page, the tray icon: a `GpuView`) go to the GPU as one batch, and the main loop
+//! moves on. While a batch is on the GPU, `poll` looks in every couple of milliseconds and hands each
+//! finished picture over: the overlay's to its window, a view's to the view. What changes while the GPU
+//! is busy is drawn by the next batch.
+//!
+//! It is the only renderer: when there is no usable Vulkan GPU, `with` gives nothing and nothing is drawn
+//! (the app checks first, with `active`, and plays in the terminal instead). `MO_DMABUF=0` forces the
+//! overlay's read-back.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
@@ -20,6 +28,8 @@ pub struct Gpu {
     output: Output,
     /// Set when the device failed (lost on suspend, say): the renderer is started again.
     failed: bool,
+    /// Pixels per point of the frame on the GPU, to show its picture at.
+    sent_scale: f64,
 }
 
 enum Slot {
@@ -28,16 +38,24 @@ enum Slot {
     Off,
 }
 
-/// Times the renderer may be started again after failing before the CPU takes over for good.
+/// Times the renderer may be started again after failing before drawing stops for good.
 const RESTARTS: u32 = 3;
 
 thread_local! {
     static GPU: RefCell<Slot> = const { RefCell::new(Slot::Untried) };
     static RESTARTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Set when the renderer was started afresh: everything it kept is gone and is drawn again.
+    static LOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static VIEWS: RefCell<Views> = RefCell::new(Views::default());
+    /// Where the overlay's pictures go when they arrive between frames.
+    static OVERLAY: RefCell<Option<ShowOverlay>> = const { RefCell::new(None) };
+    static PUMP_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static POLL_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static NEXT_VIEW: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// Runs `f` with the shared renderer, starting it on first use. None when drawing on the CPU (no GPU,
-/// `MO_RENDERER=cpu`, or a draw already under way on this thread).
+/// Runs `f` with the shared renderer, starting it on first use. None when it can't draw (no GPU, or a draw
+/// already under way on this thread).
 pub fn with<R>(f: impl FnOnce(&mut Gpu) -> R) -> Option<R> {
     GPU.with(|slot| {
         let mut slot = slot.try_borrow_mut().ok()?;
@@ -50,6 +68,7 @@ pub fn with<R>(f: impl FnOnce(&mut Gpu) -> R) -> Option<R> {
             let n = RESTARTED.with(|c| c.replace(c.get() + 1)) + 1;
             eprintln!("media-overlay: restarting the GPU renderer ({n} of {RESTARTS})");
             *slot = if n <= RESTARTS { Slot::Untried } else { Slot::Off };
+            LOST.with(|l| l.set(n <= RESTARTS));
         }
         Some(r)
     })
@@ -62,13 +81,10 @@ pub fn active() -> bool {
 
 impl Gpu {
     fn start() -> Option<Gpu> {
-        if matches!(std::env::var("MO_RENDERER").as_deref(), Ok("cpu") | Ok("raster")) {
-            return None;
-        }
         let renderer = match Renderer::new() {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("media-overlay: no GPU renderer ({e}); drawing on the CPU");
+                eprintln!("media-overlay: no GPU renderer: {e}");
                 return None;
             }
         };
@@ -82,27 +98,91 @@ impl Gpu {
             };
             eprintln!("media-overlay: drawing with Vulkan on {}, overlay frames {how}", renderer.device_name());
         }
-        Some(Gpu { renderer, output, failed: false })
+        Some(Gpu { renderer, output, failed: false, sent_scale: 1.0 })
     }
 
-    /// One frame of a scene as a texture, or None when it didn't change (or couldn't be drawn).
-    pub fn frame(&mut self, size: Size, scale: f64, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Option<gdk::Texture> {
-        let presented = match self.renderer.frame(size, scale, &self.output, scene) {
-            Ok(p) => p?,
-            Err(e) if matches!(self.output, Output::Dmabuf(_)) && e.starts_with("DMA-BUF export") => {
-                // The GPU can't make an image GTK takes after all: frames are read back instead.
-                eprintln!("media-overlay: {e}; reading frames back instead");
-                self.output = Output::Pixels;
-                return None;
+    /// Collects what the GPU finished, then sends the overlay's frame (when given) and `views` as one batch,
+    /// without waiting. Returns the newest finished overlay picture (with its pixels per point), the views'
+    /// finished pictures, whether the views were drawn (not when the GPU was busy), and whether a batch is
+    /// on the GPU now.
+    fn pump(&mut self, overlay: Option<(Size, f64, Scene<'_>)>, views: &[(&'static str, Rc<dyn GpuView>, Size, f64)]) -> Pumped {
+        let mut out = Pumped::default();
+        let shown_scale = self.sent_scale;
+        let mut done = match self.renderer.collect(false) {
+            Ok(d) => d,
+            Err(e) => return self.fail(e, out),
+        };
+        out.overlay = self.take(shown_scale);
+        let mut batch = self.renderer.batch();
+        let mut sent = None;
+        if let Some((size, scale, scene)) = overlay {
+            match batch.frame(size, scale, &self.output, scene) {
+                Ok(true) => sent = Some(scale),
+                Ok(false) => {}
+                Err(e) => {
+                    drop(batch);
+                    return self.fail(e, out);
+                }
             }
+        }
+        out.drew_views = batch.drawing();
+        for (id, view, size, scale) in views {
+            batch.set_scale(*scale);
+            let spec = overlay_draw::LayerSpec::new(id, overlay_core::geom::Rect::new(0.0, 0.0, size.width, size.height));
+            batch.layer(&spec, &mut |c| view.draw(c));
+        }
+        if let Err(e) = batch.submit() {
+            return self.fail(e, out);
+        }
+        if let Some(scale) = sent {
+            self.sent_scale = scale;
+        }
+        match self.renderer.collect(false) {
+            Ok(d) => done.extend(d),
+            Err(e) => return self.fail(e, out),
+        }
+        if out.overlay.is_none() {
+            out.overlay = self.take(self.sent_scale);
+        }
+        out.views = done;
+        out.busy = self.renderer.busy();
+        out
+    }
+
+    fn fail(&mut self, e: String, out: Pumped) -> Pumped {
+        if matches!(self.output, Output::Dmabuf(_)) && e.starts_with("DMA-BUF export") {
+            // The GPU can't make an image GTK takes after all: frames are read back instead.
+            eprintln!("media-overlay: {e}; reading frames back instead");
+            self.output = Output::Pixels;
+        } else {
+            eprintln!("media-overlay: GPU frame failed: {e}");
+            self.failed = true;
+        }
+        out
+    }
+
+    /// Whether a frame is still on the GPU.
+    pub fn busy(&self) -> bool {
+        self.renderer.busy()
+    }
+
+    /// The picture of the frame on the GPU, if it has finished, with its pixels per point.
+    pub fn finished(&mut self) -> Option<(gdk::Texture, f64)> {
+        let scale = self.sent_scale;
+        self.take(scale)
+    }
+
+    fn take(&mut self, scale: f64) -> Option<(gdk::Texture, f64)> {
+        let presented = match self.renderer.presented(false) {
+            Ok(p) => p?,
             Err(e) => {
                 eprintln!("media-overlay: GPU frame failed: {e}");
                 self.failed = true;
                 return None;
             }
         };
-        match presented {
-            Presented::Pixels(img) => Some(memory_texture(img)),
+        let texture = match presented {
+            Presented::Pixels(img) => memory_texture(img),
             Presented::Dmabuf(f) => {
                 let display = gdk::Display::default()?;
                 let builder = gdk::DmabufTextureBuilder::new()
@@ -121,15 +201,16 @@ impl Gpu {
                 let (fd, release) = (f.fd, f.release);
                 let raw = fd.as_raw_fd();
                 match unsafe { builder.set_fd(0, raw).build_with_release_func(move || drop((fd, release))) } {
-                    Ok(t) => Some(t),
+                    Ok(t) => t,
                     Err(e) => {
                         eprintln!("media-overlay: GTK can't take frames as DMA-BUFs ({e}); reading them back instead");
                         self.output = Output::Pixels;
-                        None
+                        return None;
                     }
                 }
             }
-        }
+        };
+        Some((texture, scale))
     }
 
     /// A scene's frame as pixels (for files: the shared renderer's next frame is drawn in full again).
@@ -179,5 +260,182 @@ fn choose_output(renderer: &Renderer, display: &gdk::Display) -> Output {
         Output::Pixels
     } else {
         Output::Dmabuf(both)
+    }
+}
+
+/// Something outside the overlay the renderer draws: a panel's page, the tray icon.
+pub trait GpuView {
+    /// Points wide and high, and pixels per point, to draw it at; None while it isn't shown.
+    fn frame(&self) -> Option<(Size, f64)>;
+    /// Draws it, from its top left.
+    fn draw(&self, canvas: &mut dyn Canvas);
+    /// Shows a finished picture of it.
+    fn show(&self, img: Image);
+}
+
+/// Shows a finished picture of the overlay, drawn at the given pixels per point.
+type ShowOverlay = Box<dyn Fn(&gdk::Texture, f64)>;
+
+/// The overlay's scene, handing its layers to a compositor (false when it couldn't draw).
+type Scene<'a> = &'a mut dyn FnMut(&mut dyn Compositor) -> bool;
+
+#[derive(Default)]
+struct Pumped {
+    overlay: Option<(gdk::Texture, f64)>,
+    views: Vec<overlay_gpu::DrawnLayer>,
+    drew_views: bool,
+    busy: bool,
+}
+
+/// The views that draw through the renderer, and which of them asked to be drawn.
+#[derive(Default)]
+struct Views {
+    by_id: std::collections::HashMap<&'static str, std::rc::Weak<dyn GpuView>>,
+    dirty: Vec<&'static str>,
+}
+
+/// How often a batch on the GPU is looked in on.
+const POLL: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Gives a view a name to draw under; it is drawn whenever it calls `request`.
+pub fn register(view: std::rc::Weak<dyn GpuView>) -> &'static str {
+    let n = NEXT_VIEW.with(|c| c.replace(c.get() + 1));
+    // One name per view made, for the life of the app: there are a handful.
+    let id: &'static str = Box::leak(format!("view-{n}").into_boxed_str());
+    VIEWS.with(|v| v.borrow_mut().by_id.insert(id, view));
+    id
+}
+
+/// Asks for the view called `id` to be drawn: with the overlay's next frame, or as soon as the main loop is
+/// free, whichever comes first.
+pub fn request(id: &'static str) {
+    VIEWS.with(|v| {
+        let mut v = v.borrow_mut();
+        if !v.dirty.contains(&id) {
+            v.dirty.push(id);
+        }
+    });
+    if !PUMP_QUEUED.with(|q| q.replace(true)) {
+        glib::idle_add_local_once(|| {
+            PUMP_QUEUED.with(|q| q.set(false));
+            pump(None);
+        });
+    }
+}
+
+/// Where the overlay's pictures go when they arrive between frames.
+pub fn set_overlay(show: impl Fn(&gdk::Texture, f64) + 'static) {
+    OVERLAY.with(|o| *o.borrow_mut() = Some(Box::new(show)));
+}
+
+/// One frame of the overlay, with the views waiting to be drawn: sends it to the GPU without waiting and
+/// returns the newest finished picture of the overlay (with its pixels per point), if there is one.
+pub fn frame(size: Size, scale: f64, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Option<(gdk::Texture, f64)> {
+    let mut scene = Some(scene);
+    pump(Some((size, scale, &mut |c: &mut dyn Compositor| scene.take().is_some_and(|f| f(c)))))
+}
+
+fn waiting_views() -> Vec<(&'static str, Rc<dyn GpuView>, Size, f64)> {
+    VIEWS.with(|v| {
+        let mut v = v.borrow_mut();
+        v.by_id.retain(|_, w| w.strong_count() > 0);
+        let ids = v.dirty.clone();
+        ids.into_iter()
+            .filter_map(|id| {
+                let view = v.by_id.get(id)?.upgrade()?;
+                let (size, scale) = view.frame()?;
+                (size.width > 0.0 && size.height > 0.0).then_some((id, view, size, scale))
+            })
+            .collect()
+    })
+}
+
+/// Collects what the GPU finished, then sends the overlay's frame (when given) and the waiting views as one
+/// batch. The views' pictures are handed over here; the overlay's is returned when drawing a frame, and
+/// otherwise shown through `set_overlay`.
+fn pump(overlay: Option<(Size, f64, Scene<'_>)>) -> Option<(gdk::Texture, f64)> {
+    let framed = overlay.is_some();
+    let views = waiting_views();
+    let Some(out) = with(|g| g.pump(overlay, &views)) else {
+        if LOST.with(|l| l.replace(false)) {
+            // A new renderer: every view is drawn again.
+            VIEWS.with(|v| {
+                let mut v = v.borrow_mut();
+                v.dirty = v.by_id.keys().copied().collect();
+            });
+            glib::timeout_add_local_once(std::time::Duration::from_millis(100), || {
+                pump(None);
+            });
+        }
+        return None;
+    };
+    if out.drew_views {
+        VIEWS.with(|v| v.borrow_mut().dirty.retain(|id| !views.iter().any(|w| w.0 == *id)));
+    }
+    deliver(out.views);
+    if out.busy {
+        schedule_poll();
+    } else if VIEWS.with(|v| !v.borrow().dirty.is_empty()) && !PUMP_QUEUED.with(|q| q.replace(true)) {
+        glib::idle_add_local_once(|| {
+            PUMP_QUEUED.with(|q| q.set(false));
+            pump(None);
+        });
+    }
+    if framed {
+        out.overlay
+    } else {
+        show_overlay(out.overlay);
+        None
+    }
+}
+
+/// Hands each view its picture.
+fn deliver(done: Vec<overlay_gpu::DrawnLayer>) {
+    for d in done {
+        let view = VIEWS.with(|v| v.borrow().by_id.get(d.spec.id).and_then(|w| w.upgrade()));
+        if let (Some(view), Some(img)) = (view, d.image) {
+            view.show(img);
+        }
+    }
+}
+
+fn show_overlay(picture: Option<(gdk::Texture, f64)>) {
+    if let Some((t, s)) = picture {
+        OVERLAY.with(|o| {
+            if let Some(show) = o.borrow().as_ref() {
+                show(&t, s);
+            }
+        });
+    }
+}
+
+fn schedule_poll() {
+    if !POLL_QUEUED.with(|q| q.replace(true)) {
+        glib::timeout_add_local_once(POLL, poll);
+    }
+}
+
+/// Looks in on the batch on the GPU: hands over what it finished, and draws whatever waited for it.
+fn poll() {
+    POLL_QUEUED.with(|q| q.set(false));
+    let Some((overlay, views, busy)) = with(|g| {
+        let views = g.renderer.collect(false);
+        let overlay = g.finished();
+        match views {
+            Ok(v) => (overlay, v, g.renderer.busy()),
+            Err(e) => {
+                let out = g.fail(e, Pumped::default());
+                (overlay, out.views, false)
+            }
+        }
+    }) else {
+        return;
+    };
+    deliver(views);
+    show_overlay(overlay);
+    if busy {
+        schedule_poll();
+    } else if VIEWS.with(|v| !v.borrow().dirty.is_empty()) {
+        pump(None);
     }
 }

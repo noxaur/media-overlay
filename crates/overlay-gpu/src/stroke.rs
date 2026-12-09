@@ -317,16 +317,24 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(area(&out[0]) * area(&out[1]) < 0.0);
         // Filled, the band between a 12×12 outer and an 8×8 inner square (miter corners).
-        let mut r = crate::raster::Rasterizer::new();
-        r.reset(crate::raster::IRect::new(0, 0, 16, 16));
-        for p in &out {
-            for i in 0..p.pts.len() {
-                let (a, b) = (p.pts[i], p.pts[(i + 1) % p.pts.len()]);
-                r.line(a.x as f32, a.y as f32, b.x as f32, b.y as f32);
+        // The outlines overlap at the joins, so it is counted by winding (non-zero) on a grid of samples;
+        // every edge lies on a whole point, so four samples a point count it exactly.
+        let winding = |x: f64, y: f64| -> i32 {
+            let mut w = 0;
+            for p in &out {
+                for i in 0..p.pts.len() {
+                    let (a, b) = (p.pts[i], p.pts[(i + 1) % p.pts.len()]);
+                    if (a.y <= y) != (b.y <= y) && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                        w += if b.y > a.y { 1 } else { -1 };
+                    }
+                }
             }
-        }
-        let total: f32 = r.sweep_dense(overlay_draw::FillRule::NonZero).iter().sum();
-        assert!((total - 80.0).abs() < 1e-3, "{total}");
+            w
+        };
+        let n = 4.0;
+        let samples = (0..16 * 4).flat_map(|i| (0..16 * 4).map(move |j| ((i as f64 + 0.5) / n, (j as f64 + 0.5) / n)));
+        let total = samples.filter(|&(x, y)| winding(x, y) != 0).count() as f64 / (n * n);
+        assert_eq!(total, 80.0);
     }
 
     #[test]

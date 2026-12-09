@@ -1,5 +1,5 @@
-//! The one drawing interface every scene is written against. It has two implementations, both platform
-//! free: `overlay-gpu` on Vulkan and `overlay-raster` on the CPU (the reference, and the fallback).
+//! The one drawing interface every scene is written against, implemented by `overlay-gpu` on Vulkan
+//! (platform free: on macOS through MoltenVK).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

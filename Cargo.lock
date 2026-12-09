@@ -698,9 +698,9 @@ dependencies = [
  "objc2-app-kit",
  "overlay-core",
  "overlay-draw",
+ "overlay-gpu",
  "overlay-linux",
  "overlay-mac",
- "overlay-raster",
 ]
 
 [[package]]
@@ -994,9 +994,10 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "bytemuck",
+ "image",
  "overlay-core",
  "overlay-draw",
- "overlay-raster",
+ "overlay-text",
 ]
 
 [[package]]
@@ -1013,7 +1014,6 @@ dependencies = [
  "overlay-core",
  "overlay-draw",
  "overlay-gpu",
- "overlay-raster",
  "serde",
  "serde_json",
 ]
@@ -1036,17 +1036,8 @@ dependencies = [
  "objc2-quartz-core",
  "overlay-core",
  "overlay-draw",
- "overlay-raster",
+ "overlay-gpu",
  "serde_json",
-]
-
-[[package]]
-name = "overlay-raster"
-version = "0.1.0"
-dependencies = [
- "overlay-core",
- "overlay-draw",
- "overlay-text",
 ]
 
 [[package]]

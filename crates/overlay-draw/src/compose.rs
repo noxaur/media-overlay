@@ -3,8 +3,8 @@
 //!
 //! overlay-gpu keeps each layer as a texture and macOS gives each a CALayer, so the tilt is a real
 //! perspective transform on the GPU; `FlatCompositor` draws every layer straight onto one canvas,
-//! approximating each transform with the affine map that matches it at the layer's centre (the CPU
-//! fallback for PNGs and tests, the app icon).
+//! approximating each transform with the affine map that matches it at the layer's centre (for the app
+//! icon, which is one picture).
 
 use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::platform::MenuEntry;

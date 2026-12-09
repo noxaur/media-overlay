@@ -62,7 +62,43 @@ pub struct Gpu {
     pub(crate) pool: vk::DescriptorPool,
     /// Sets freed back to `pool` wait here until the frame that might still use them has finished.
     pub(crate) retired_sets: RefCell<Vec<vk::DescriptorSet>>,
+    /// How long a frame may take on the device before it counts as hung, in nanoseconds: two seconds on a
+    /// GPU, much longer on a Vulkan driver that draws on the CPU (Mesa's lavapipe), which is slow, not stuck.
+    pub(crate) patience: u64,
     pub name: String,
+}
+
+/// The Vulkan library: the system's loader, and on macOS MoltenVK (Vulkan on Metal), which the app bundle
+/// carries in `Contents/Frameworks` and which also works on its own, without a loader.
+/// `MO_VULKAN=<path>` names the library to use.
+unsafe fn load() -> Result<ash::Entry, String> {
+    if let Some(path) = std::env::var_os("MO_VULKAN") {
+        return ash::Entry::load_from(&path).map_err(|e| format!("MO_VULKAN={}: {e}", path.to_string_lossy()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Bare library names are only looked for in a few system folders, so the places MoltenVK is
+        // installed are tried by path: next to the executable in the app bundle, then Homebrew's and the
+        // Vulkan SDK's (for `cargo run` and the tests).
+        let mut paths = Vec::new();
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+            paths.push(dir.join("../Frameworks/libMoltenVK.dylib"));
+            paths.push(dir.join("libMoltenVK.dylib"));
+        }
+        for prefix in ["/opt/homebrew", "/usr/local"] {
+            paths.push(format!("{prefix}/lib/libvulkan.1.dylib").into());
+            paths.push(format!("{prefix}/lib/libMoltenVK.dylib").into());
+        }
+        for path in paths.iter().filter(|p| p.exists()) {
+            if let Ok(entry) = ash::Entry::load_from(path) {
+                return Ok(entry);
+            }
+        }
+    }
+    ash::Entry::load().map_err(|e| {
+        let hint = if cfg!(target_os = "macos") { " (install MoltenVK: brew install molten-vk)" } else { " (install your GPU's Vulkan driver)" };
+        format!("no Vulkan library: {e}{hint}")
+    })
 }
 
 fn has(exts: &[vk::ExtensionProperties], name: &CStr) -> bool {
@@ -77,7 +113,7 @@ impl Gpu {
     }
 
     unsafe fn open() -> Result<Gpu, String> {
-        let entry = ash::Entry::load().map_err(|e| format!("no Vulkan loader: {e}"))?;
+        let entry = load()?;
         let api = match entry.try_enumerate_instance_version() {
             Ok(Some(v)) => v,
             _ => vk::API_VERSION_1_0,
@@ -105,11 +141,27 @@ impl Gpu {
                 .iter()
                 .any(|l| l.layer_name_as_c_str().is_ok_and(|n| n == c"VK_LAYER_KHRONOS_validation"));
         let layer_names: Vec<*const c_char> = if validate { vec![c"VK_LAYER_KHRONOS_validation".as_ptr()] } else { Vec::new() };
-        let info = vk::InstanceCreateInfo::default()
+        // MoltenVK logs every device it opens and closes; only its errors are wanted (unless
+        // MVK_CONFIG_LOG_LEVEL says otherwise).
+        let quiet = 1i32.to_ne_bytes();
+        let settings = [vk::LayerSettingEXT::default()
+            .layer_name(c"MoltenVK")
+            .setting_name(c"MVK_CONFIG_LOG_LEVEL")
+            .ty(vk::LayerSettingTypeEXT::INT32)
+            .values(&quiet)];
+        let mut layer_settings = vk::LayerSettingsCreateInfoEXT::default().settings(&settings);
+        let quieten = std::env::var_os("MVK_CONFIG_LOG_LEVEL").is_none() && has(&inst_exts, ash::ext::layer_settings::NAME);
+        if quieten {
+            ext_names.push(ash::ext::layer_settings::NAME.as_ptr());
+        }
+        let mut info = vk::InstanceCreateInfo::default()
             .application_info(&app)
             .enabled_extension_names(&ext_names)
             .enabled_layer_names(&layer_names)
             .flags(flags);
+        if quieten {
+            info = info.push_next(&mut layer_settings);
+        }
         let instance = entry.create_instance(&info, None).map_err(|e| format!("vkCreateInstance: {e}"))?;
 
         let phys_all = instance.enumerate_physical_devices().map_err(|e| format!("no GPUs: {e}"))?;
@@ -275,7 +327,9 @@ impl Gpu {
             )
             .map_err(|e| e.to_string())?;
 
+        let patience = if props.device_type == vk::PhysicalDeviceType::CPU { 120_000_000_000 } else { 2_000_000_000 };
         Ok(Gpu {
+            patience,
             _entry: entry,
             instance,
             phys,

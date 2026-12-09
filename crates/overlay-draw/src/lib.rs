@@ -1,8 +1,7 @@
 //! The presentation layer, shared by every platform.
 //!
-//! Scenes draw through `Canvas` (`overlay-gpu` on Vulkan, or `overlay-raster` on the CPU) and hand their
-//! layers to a `Compositor` (GPU textures with real perspective on Linux, CALayers on macOS, one flat
-//! canvas for files and tests).
+//! Scenes draw through `Canvas` (`overlay-gpu`, on Vulkan) and hand their layers to a `Compositor` (GPU
+//! textures with real perspective on Linux, CALayers on macOS, one flat canvas for the app icon).
 //!
 //! - `paint`, `canvas`, `compose`: the drawing vocabulary.
 //! - `scene`: the floating record (CD or vinyl turntable), its scribble halo and the edge tab.

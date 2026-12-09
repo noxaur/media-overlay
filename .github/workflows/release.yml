@@ -23,11 +23,13 @@ jobs:
     container: ubuntu:24.04
     steps:
       - uses: actions/checkout@v5
-      - name: Install GTK 4, gtk4-layer-shell and Rust
+      # Mesa's lavapipe is a Vulkan driver on the CPU: the renderer's tests and the headless frame run on it.
+      - name: Install GTK 4, gtk4-layer-shell, Vulkan (lavapipe) and Rust
         run: |
           apt-get update
           apt-get install -y --no-install-recommends libgtk-4-dev libwayland-dev wayland-protocols libfontconfig-dev \
-            meson ninja-build pkg-config git ca-certificates curl build-essential dbus playerctl pulseaudio-utils fontconfig
+            meson ninja-build pkg-config git ca-certificates curl build-essential dbus playerctl pulseaudio-utils fontconfig \
+            mesa-vulkan-drivers libvulkan1
           git clone --depth 1 --branch v1.0.4 https://github.com/wmww/gtk4-layer-shell /tmp/gtk4-layer-shell
           cd /tmp/gtk4-layer-shell
           # Ubuntu's multiarch libdir, which the loader and pkg-config already search.
@@ -56,6 +58,10 @@ jobs:
 
       - name: Install the Intel target
         run: rustup target add x86_64-apple-darwin
+
+      # Vulkan on Metal for the renderer's tests (the app bundles its own copy; see scripts/bundle.sh).
+      - name: Install MoltenVK
+        run: brew install molten-vk vulkan-loader
 
       - name: Test
         run: cargo test --workspace

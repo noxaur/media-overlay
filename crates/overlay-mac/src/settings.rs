@@ -48,6 +48,6 @@ impl MacSettingsWindow {
     }
 
     pub fn redraw(&self) {
-        self.view.setNeedsDisplay(true);
+        self.view.redraw();
     }
 }

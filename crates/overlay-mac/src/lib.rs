@@ -1,5 +1,5 @@
 //! Media Overlay on macOS: AppKit windows and a status item, the Now Playing bridge, a Core Audio process tap
-//! and the system volume, all behind `overlay_core::Platform`.
+//! and the system volume, all behind `overlay_core::Platform`. Everything is drawn by overlay-gpu (see `draw`).
 //!
 //! Everything runs on the main thread. Callbacks from other threads (the audio IOProc, pipe readers) either
 //! touch only `Sync` state or hop to the main queue first.
@@ -21,7 +21,9 @@ mod volume;
 
 pub use audio::ProcessTapAudio;
 pub use canvas_view::{CanvasContent, ContentRef, ViewContent};
+pub use draw::start as start_renderer;
 pub use media::MediaRemoteMedia;
 pub use platform::{AfterFrame, MacPlatform};
 pub use surface::MacSurface;
+pub use util::alert;
 pub use volume::SystemVolume;

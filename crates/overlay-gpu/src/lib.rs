@@ -1,7 +1,9 @@
 //! Media Overlay's GPU renderer: overlay-draw's `Canvas` and `Compositor` on Vulkan.
 //!
-//! - `cells` cuts paths into cells so the fill shader can work out exact area coverage per pixel: the
-//!   same antialiasing as the CPU renderer, with no stencil and no multisampling, in one pass per target.
+//! - `flatten` and `stroke` turn curves and strokes into polygons, and `text` lays out a line (with
+//!   overlay-text) as glyph outlines to fill like any other shape: this part runs on the CPU.
+//! - `cells` cuts paths into cells so the fill shader can work out exact area coverage per pixel, with no
+//!   stencil and no multisampling, in one pass per target.
 //! - `canvas` records a `Canvas`'s calls as draws: gradients, pictures and the record's vinyl (a
 //!   `Material`) are painted per pixel by the GPU; clips are shapes evaluated in the same pass; layers,
 //!   blurs, shadows and kept pictures are textures.
@@ -17,12 +19,16 @@ mod cache;
 mod canvas;
 mod cells;
 mod device;
+mod flatten;
 mod frame;
+mod irect;
 mod mem;
 mod pipes;
 mod renderer;
+mod stroke;
+mod text;
 
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
 
-pub use renderer::{Output, Presented, Renderer};
+pub use renderer::{Batch, DrawnLayer, Output, Presented, Renderer};

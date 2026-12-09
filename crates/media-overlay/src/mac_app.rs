@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
-use overlay_raster::{render_png, RasterCanvas};
+use overlay_gpu::{Output, Presented, Renderer};
 use overlay_core::geom::{Size, Vector};
 use overlay_core::platform::window_size;
 use overlay_core::{
@@ -15,7 +15,7 @@ use overlay_core::{
 use overlay_draw::menubar::{draw_icon, MenubarPanel, ICON_SIZE};
 use overlay_draw::scene::draw_overlay;
 use overlay_draw::settings::SettingsView;
-use overlay_draw::{Canvas, FlatCompositor, Response, ViewEvent};
+use overlay_draw::{Canvas, Response, ViewEvent};
 use overlay_mac::{CanvasContent, MacPlatform, MacSurface, SystemVolume, ViewContent};
 
 pub fn main() {
@@ -41,13 +41,22 @@ pub fn main() {
     run();
 }
 
+/// The renderer for drawing to files, or the reason there is none (and the process ends).
+fn renderer() -> Renderer {
+    Renderer::new().unwrap_or_else(|e| {
+        eprintln!("media-overlay: can't draw without a GPU: {e}");
+        std::process::exit(1);
+    })
+}
+
 /// The 1024 px app icon, drawn by the same code as the rest of the app.
 fn render_icon(path: &str) {
     let size = 1024.0;
-    render_png(path, size, size, 1.0, |c| overlay_draw::icon::draw_app_icon(c, size)).expect("write the icon");
+    let img = renderer().render_image(size, size, 1.0, |c| overlay_draw::icon::draw_app_icon(c, size)).expect("draw the icon");
+    img.write_png(std::path::Path::new(path)).expect("write the icon");
 }
 
-/// A default model ticked a few frames, drawn flat: for headless checks of the scenes.
+/// A default model ticked a few frames, composited as the overlay shows it: for headless checks of the scenes.
 fn render_scene(path: &str) {
     let mut model = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
     // MO_FLAG_vinyl=0 and friends pick the look.
@@ -56,9 +65,16 @@ fn render_scene(path: &str) {
         model.tick(1.0 / 60.0, Vector::ZERO, None, None);
     }
     let size = window_size();
-    let mut canvas = RasterCanvas::new(size.width, size.height, 2.0);
-    draw_overlay(&model, &mut FlatCompositor::new(&mut canvas), size);
-    canvas.write_png(path).expect("write the scene");
+    let frame = renderer().frame(size, 2.0, &Output::Pixels, |comp| {
+        draw_overlay(&model, comp, size);
+        true
+    });
+    let img = match frame {
+        Ok(Some(Presented::Pixels(img))) => img,
+        Ok(_) => panic!("draw the scene: no picture"),
+        Err(e) => panic!("draw the scene: {e}"),
+    };
+    img.write_png(std::path::Path::new(path)).expect("write the scene");
 }
 
 /// The controller isn't built yet when the views that read it are, so they reach it through this.
@@ -120,6 +136,20 @@ fn run() {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
+    // Everything is drawn on the GPU: without one there is nothing to show, so say so and stop.
+    match overlay_mac::start_renderer() {
+        Ok(gpu) => {
+            if std::env::var_os("MO_DEBUG").is_some() || std::env::var_os("MO_FRAME_STATS").is_some() {
+                eprintln!("media-overlay: drawing with Vulkan on {gpu}");
+            }
+        }
+        Err(e) => {
+            eprintln!("media-overlay: can't draw without a GPU: {e}");
+            overlay_mac::alert("Media Overlay can't start", &format!("It draws with the GPU (Vulkan, through MoltenVK), and none could be used:\n\n{e}"));
+            return;
+        }
+    }
+
     let platform = Rc::new(MacPlatform::new());
     let slot: Slot = Rc::new(RefCell::new(Weak::new()));
 
@@ -147,14 +177,15 @@ fn run() {
     {
         let (surface, slot, weak_platform) = (surface.clone(), slot.clone(), Rc::downgrade(&platform));
         platform.set_after_frame(Box::new(move || {
+            // The icon and the card first, so they go to the GPU in the same batch as the scene.
+            if let Some(p) = weak_platform.upgrade() {
+                p.redraw_status_icon();
+                p.redraw_status_panel();
+            }
             if surface.is_visible() {
                 let t0 = std::time::Instant::now();
                 read(&slot, |c| surface.render(|comp| draw_overlay(&c.model, comp, size)));
                 frame_stats(t0.elapsed());
-            }
-            if let Some(p) = weak_platform.upgrade() {
-                p.redraw_status_icon();
-                p.redraw_status_panel();
             }
         }));
     }

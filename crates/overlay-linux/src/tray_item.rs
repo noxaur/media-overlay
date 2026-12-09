@@ -29,6 +29,8 @@ pub(crate) struct TrayItem {
     /// click this is a guess: the top-right of the focused monitor, where Omarchy and Waybar keep the tray.
     clicked_at: Cell<Option<Point>>,
     last_icon: Cell<f64>,
+    /// What the renderer draws the icon under.
+    gpu_id: Cell<&'static str>,
 }
 
 type MenuProvider = Rc<dyn Fn() -> Vec<MenuEntry>>;
@@ -92,8 +94,11 @@ impl TrayItem {
             highlighted: Cell::new(false),
             clicked_at: Cell::new(None),
             last_icon: Cell::new(-1.0),
+            gpu_id: Cell::new(""),
         });
         *slot.borrow_mut() = Rc::downgrade(&item);
+        let view: Rc<dyn crate::gpu::GpuView> = item.clone();
+        item.gpu_id.set(crate::gpu::register(Rc::downgrade(&view)));
         Some(item)
     }
 
@@ -164,15 +169,30 @@ impl TrayItem {
         let (title, body) = content.tooltip();
         self.tray.set_tooltip(&title, &body);
 
-        // The icon keeps its own proportions, centred in the square; the host scales the square.
-        let size = content.size();
+        // Drawn with the GPU's next batch, and handed to the tray once it is done.
+        crate::gpu::request(self.gpu_id.get());
+    }
+}
+
+/// The icon keeps its own proportions, centred in a square of `ICON_PIXELS`; the host scales the square.
+impl crate::gpu::GpuView for TrayItem {
+    fn frame(&self) -> Option<(overlay_core::geom::Size, f64)> {
+        let size = self.platform.upgrade()?.tray_content()?.size();
         let s = f64::from(ICON_PIXELS) / size.width.max(size.height).max(1.0);
         let side = f64::from(ICON_PIXELS) / s;
+        Some((overlay_core::geom::Size::new(side, side), s))
+    }
+
+    fn draw(&self, c: &mut dyn overlay_draw::Canvas) {
+        let Some(platform) = self.platform.upgrade() else { return };
+        let Some(content) = platform.tray_content() else { return };
+        let size = content.size();
         let dark = platform.prefers_dark();
-        let img = crate::render::image(side, side, s, |c| {
-            c.translate((size.width.max(size.height) - size.width) / 2.0, (size.width.max(size.height) - size.height) / 2.0);
-            content.draw(c, dark);
-        });
+        c.translate((size.width.max(size.height) - size.width) / 2.0, (size.width.max(size.height) - size.height) / 2.0);
+        content.draw(c, dark);
+    }
+
+    fn show(&self, img: overlay_draw::Image) {
         if img.width != ICON_PIXELS as u32 || img.height != ICON_PIXELS as u32 {
             return;
         }

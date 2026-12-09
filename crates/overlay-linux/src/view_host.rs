@@ -1,5 +1,6 @@
-//! Hosts the drawn panels (the menu bar card, the settings page) in GTK: overlay-raster draws the page into
-//! a drawing area, and pointer events go back to it as `ViewEvent`s. The same job `CanvasView` does on macOS.
+//! Hosts the drawn panels (the menu bar card, the settings page) in GTK: overlay-gpu draws the page (with
+//! the GPU's next batch, never waited for; see `gpu`), the widget shows the finished picture, and pointer
+//! events go back to it as `ViewEvent`s. The same job `CanvasView` does on macOS.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -10,6 +11,7 @@ use overlay_core::platform::{with_input, InputRef};
 use overlay_draw::{Canvas, Response, View, ViewEvent};
 
 use crate::menu;
+use crate::scene::SceneWidget;
 use crate::platform::LinuxPlatform;
 
 /// What a hosted view draws and how it reacts. Takes `&self`: implementors keep their state in cells,
@@ -48,9 +50,11 @@ impl<V: View> ViewContent for ViewOf<V> {
     }
 }
 
-/// A drawing area showing `content`, with pointer input wired to it.
+/// A widget showing `content`, with pointer input wired to it.
 pub struct ViewArea {
-    pub widget: gtk4::DrawingArea,
+    pub widget: SceneWidget,
+    /// What the renderer draws it under.
+    id: Cell<&'static str>,
     content: ContentRef,
     platform: Weak<LinuxPlatform>,
     /// Where "show the record's context menu" requests go (the dropdown card only).
@@ -63,24 +67,32 @@ pub struct ViewArea {
 impl ViewArea {
     pub fn new(platform: &Rc<LinuxPlatform>, content: ContentRef) -> Rc<ViewArea> {
         let size = content.size();
-        let widget = gtk4::DrawingArea::new();
-        widget.set_size_request(size.width as i32, size.height as i32);
+        let widget = SceneWidget::new(size.width as i32, size.height as i32);
         widget.set_focusable(true);
         let area = Rc::new(ViewArea {
             widget,
+            id: Cell::new(""),
             content,
             platform: Rc::downgrade(platform),
             input: RefCell::new(None),
             on_key: RefCell::new(None),
             popover: RefCell::new(None),
         });
+        let view: Rc<dyn crate::gpu::GpuView> = area.clone();
+        area.id.set(crate::gpu::register(Rc::downgrade(&view)));
+        // Drawn once it is on screen, and again when the screen's density changes.
         {
             let a = Rc::downgrade(&area);
-            area.widget.set_draw_func(move |w, cr, width, height| {
-                let Some(a) = a.upgrade() else { return };
-                let dark = a.platform.upgrade().map(|p| p.prefers_dark()).unwrap_or(true);
-                let scale = f64::from(w.scale_factor());
-                crate::render::paint(cr, f64::from(width), f64::from(height), scale, |canvas| a.content.draw(canvas, dark));
+            area.widget.connect_map(move |_| {
+                if let Some(a) = a.upgrade() {
+                    a.redraw();
+                }
+            });
+            let a = Rc::downgrade(&area);
+            area.widget.connect_scale_factor_notify(move |_| {
+                if let Some(a) = a.upgrade() {
+                    a.redraw();
+                }
             });
         }
         install_input(&area);
@@ -95,8 +107,9 @@ impl ViewArea {
         *self.on_key.borrow_mut() = Some(Box::new(f));
     }
 
+    /// Draws the page again, with the GPU's next batch.
     pub fn redraw(&self) {
-        self.widget.queue_draw();
+        crate::gpu::request(self.id.get());
     }
 
     /// The pointer event goes to the content, then whatever it asks for happens. The content ran to completion
@@ -104,7 +117,7 @@ impl ViewArea {
     fn send(self: &Rc<Self>, e: ViewEvent) {
         let r = self.content.event(e);
         if r.redraw {
-            self.widget.queue_draw();
+            self.redraw();
         }
         if let Some((entries, at)) = r.menu {
             self.popup(entries, at);
@@ -202,4 +215,20 @@ fn install_input(area: &Rc<ViewArea>) {
         });
     }
     area.widget.add_controller(keys);
+}
+
+impl crate::gpu::GpuView for ViewArea {
+    fn frame(&self) -> Option<(Size, f64)> {
+        self.widget.is_mapped().then(|| (self.content.size(), f64::from(self.widget.scale_factor())))
+    }
+
+    fn draw(&self, canvas: &mut dyn Canvas) {
+        let dark = self.platform.upgrade().map(|p| p.prefers_dark()).unwrap_or(true);
+        self.content.draw(canvas, dark);
+    }
+
+    fn show(&self, img: overlay_draw::Image) {
+        let scale = img.width as f64 / self.content.size().width.ceil().max(1.0);
+        self.widget.show_texture(&crate::gpu::memory_texture(img), scale);
+    }
 }

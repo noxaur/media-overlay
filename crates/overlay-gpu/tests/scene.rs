@@ -1,15 +1,15 @@
-//! The whole overlay through the GPU renderer: it must look like the CPU reference, and a frame that
-//! changes nothing must produce no picture (so an idle overlay costs the desktop nothing).
-//! Skipped when there is no Vulkan GPU.
+//! The whole overlay through the GPU renderer: it must look like the reference pictures, and a frame
+//! that changes nothing must produce no picture (so an idle overlay costs the desktop nothing).
+
+mod common;
 
 use std::rc::Rc;
 
 use overlay_core::platform::window_size;
 use overlay_core::{Model, NullMedia, SilentAudio, Vector};
 use overlay_draw::scene::draw_overlay;
-use overlay_draw::{FlatCompositor, Image};
+use overlay_draw::Image;
 use overlay_gpu::{Output, Presented, Renderer};
-use overlay_raster::RasterCanvas;
 
 fn model(vinyl: bool) -> Model {
     let mut m = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
@@ -33,23 +33,216 @@ fn frame(r: &mut Renderer, m: &Model) -> Option<Image> {
 }
 
 #[test]
-fn the_overlay_matches_the_cpu_and_idles() {
-    let Ok(mut r) = Renderer::new() else {
-        eprintln!("skipped: no Vulkan GPU");
-        return;
-    };
+fn the_overlay_matches_the_reference_and_idles() {
+    let mut r = common::renderer();
     for vinyl in [true, false] {
         let m = model(vinyl);
         let gpu = frame(&mut r, &m).expect("a first frame");
-        let size = window_size();
-        let mut cpu = RasterCanvas::new(size.width, size.height, 2.0);
-        draw_overlay(&m, &mut FlatCompositor::new(&mut cpu), size);
-        let cpu = cpu.into_image();
-        let sum: u64 = gpu.pixels.iter().zip(cpu.pixels.iter()).map(|(a, b)| a.abs_diff(*b) as u64).sum();
-        let mean = sum as f64 / gpu.pixels.len() as f64;
-        // The GPU places tilted layers with true perspective where the CPU flattens them, so edges move a
-        // little; on average the pictures agree to well under one level.
+        let want = common::reference(if vinyl { "scene-vinyl" } else { "scene-cd" }, &gpu);
+        let (mean, ..) = common::compare(&gpu, &want, 24);
+        // The reference flattened tilted layers where the GPU places them with true perspective, so edges
+        // move a little, and the label's text is set in whatever the system font is; on average the
+        // pictures agree to well under one level.
         assert!(mean < 1.0, "vinyl {vinyl}: mean difference {mean:.3}");
         assert!(frame(&mut r, &m).is_none(), "vinyl {vinyl}: an unchanged frame produced a picture");
     }
+}
+
+/// For a system that composites the layers itself: each layer's pixels, drawn in one batch, are what
+/// `render_image` draws for it on its own, and a frame that changes nothing hands back no pixels at all.
+#[test]
+fn layers_are_handed_over_once_and_match() {
+    let mut r = common::renderer();
+    let m = model(true);
+    let size = window_size();
+    let first = r.layers(2.0, |c| draw_overlay(&m, c, size)).expect("layers");
+    assert!(first.len() > 3, "only {} layers", first.len());
+    let mut alone = common::renderer();
+    for l in &first {
+        let img = l.image.as_ref().unwrap_or_else(|| panic!("{}: no pixels the first time", l.spec.id));
+        let mut only = Only { id: l.spec.id, r: &mut alone, image: None };
+        draw_overlay(&m, &mut only, size);
+        let want = only.image.unwrap();
+        assert_eq!((img.width, img.height), (want.width, want.height), "{}", l.spec.id);
+        // Only the dithering differs: layers are dithered as they are made 8-bit, render_image's pictures not.
+        let (mean, max, _) = common::compare(img, &want, 24);
+        assert!(mean < 0.5 && max <= 2, "{}: mean difference {mean:.3}, max {max}", l.spec.id);
+    }
+    let again = r.layers(2.0, |c| draw_overlay(&m, c, size)).expect("layers");
+    assert_eq!(again.len(), first.len());
+    for l in &again {
+        assert!(l.image.is_none(), "{}: unchanged, but drawn again", l.spec.id);
+    }
+}
+
+/// Draws one layer of a scene with `render_image`, the way a layer's contents are drawn.
+struct Only<'a> {
+    id: &'static str,
+    r: &'a mut Renderer,
+    image: Option<Image>,
+}
+
+impl overlay_draw::Compositor for Only<'_> {
+    fn layer(&mut self, spec: &overlay_draw::LayerSpec, draw: &mut dyn FnMut(&mut dyn overlay_draw::Canvas)) {
+        if spec.id == self.id {
+            let b = spec.bounds;
+            let img = self.r.render_image(b.width.ceil().max(1.0), b.height.ceil().max(1.0), 2.0, |c| {
+                c.translate(-b.x, -b.y);
+                draw(c);
+            });
+            self.image = Some(img.unwrap());
+        }
+    }
+}
+
+/// A batch is submitted without waiting. While it is on the GPU a new batch draws nothing, and what changed
+/// meanwhile is drawn by the first batch after it; pixels are handed over once, whoever finished the work.
+#[test]
+fn batches_run_without_waiting_and_lose_nothing() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::{Canvas, Color, Compositor, FillRule, LayerSpec, Paint, Path};
+    let mut r = common::renderer();
+    let dot = |c: &mut dyn Canvas, color: Color| c.fill(&Path::circle(overlay_core::geom::pt(20.0, 20.0), 15.0), FillRule::NonZero, &Paint::Solid(color));
+    let spec = |id| LayerSpec::new(id, Rect::new(0.0, 0.0, 40.0, 40.0));
+    let a = spec("a");
+    let b = spec("b");
+
+    // Both drawn, and submitted: nothing is waited for.
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    assert!(batch.drawing());
+    batch.layer(&a, &mut |c| dot(c, Color::rgb(1.0, 0.0, 0.0)));
+    batch.layer(&b, &mut |c| dot(c, Color::rgb(0.0, 0.0, 1.0)));
+    assert_eq!(batch.submit().unwrap().len(), 2);
+
+    // Straight away, while it may still be on the GPU: "a" changes. If the GPU is still busy, nothing is
+    // drawn now; either way the change must come through.
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    let drew = batch.drawing();
+    batch.layer(&a, &mut |c| dot(c, Color::rgb(0.0, 1.0, 0.0)));
+    batch.layer(&b, &mut |c| dot(c, Color::rgb(0.0, 0.0, 1.0)));
+    batch.submit().unwrap();
+    let mut got: Vec<(&str, [u8; 4])> = Vec::new();
+    let centre = |img: &overlay_draw::Image| {
+        let i = ((img.height / 2 * img.width + img.width / 2) * 4) as usize;
+        [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2], img.pixels[i + 3]]
+    };
+    for d in r.collect(true).unwrap() {
+        got.push((d.spec.id, centre(d.image.as_ref().unwrap())));
+    }
+    if !drew {
+        // The change waits for the next batch, which now has the GPU to itself.
+        let mut batch = r.batch();
+        batch.set_scale(2.0);
+        assert!(batch.drawing());
+        batch.layer(&a, &mut |c| dot(c, Color::rgb(0.0, 1.0, 0.0)));
+        batch.layer(&b, &mut |c| dot(c, Color::rgb(0.0, 0.0, 1.0)));
+        batch.submit().unwrap();
+        for d in r.collect(true).unwrap() {
+            got.push((d.spec.id, centre(d.image.as_ref().unwrap())));
+        }
+    }
+    // "b" drawn once; "a" last handed over green.
+    assert_eq!(got.iter().filter(|(id, _)| *id == "b").count(), 1, "{got:?}");
+    assert_eq!(got.iter().rev().find(|(id, _)| *id == "a").unwrap().1, [0, 255, 0, 255], "{got:?}");
+
+    // A batch with only "a" keeps "b": asked for again unchanged, it isn't drawn.
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    batch.layer(&a, &mut |c| dot(c, Color::rgb(0.0, 1.0, 0.0)));
+    batch.submit().unwrap();
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    batch.layer(&b, &mut |c| dot(c, Color::rgb(0.0, 0.0, 1.0)));
+    batch.submit().unwrap();
+    assert!(r.collect(true).unwrap().is_empty(), "unchanged layers were drawn again");
+
+    // Something else using the renderer finishes a batch in flight; its pixels still come through.
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    batch.layer(&a, &mut |c| dot(c, Color::rgb(1.0, 1.0, 1.0)));
+    batch.submit().unwrap();
+    r.render_image(10.0, 10.0, 1.0, |c| dot(c, Color::BLACK)).unwrap();
+    let after = r.collect(false).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(centre(after[0].image.as_ref().unwrap()), [255, 255, 255, 255]);
+}
+
+/// Frames sent without waiting come out as the waited-for ones do; a frame that changes nothing isn't
+/// sent; and a change made while the GPU is still busy comes through with the next frame sent.
+#[test]
+fn frames_sent_without_waiting_match_and_lose_nothing() {
+    let size = window_size();
+    let picture = |p: Option<Presented>| match p {
+        Some(Presented::Pixels(img)) => img,
+        _ => panic!("no picture"),
+    };
+    let m = model(true);
+    let mut waited = common::renderer();
+    let want = frame(&mut waited, &m).expect("a first frame");
+
+    let mut r = common::renderer();
+    let send = |r: &mut Renderer, m: &Model| {
+        r.submit_frame(size, 2.0, &Output::Pixels, |c| {
+            draw_overlay(m, c, size);
+            true
+        })
+        .unwrap()
+    };
+    assert!(send(&mut r, &m));
+    let got = picture(r.presented(true).unwrap());
+    let (mean, max, _) = common::compare(&got, &want, 24);
+    assert!(mean == 0.0 && max == 0, "mean {mean:.3}, max {max}");
+    assert!(!send(&mut r, &m), "an unchanged frame was sent");
+    assert!(r.presented(true).unwrap().is_none());
+
+    // Changed twice in a row: the second may find the GPU busy and not be sent, but once the GPU is free
+    // the latest scene is what is drawn.
+    let mut a = model(true);
+    a.disc_angle += 0.5;
+    let mut b = model(true);
+    b.disc_angle += 1.0;
+    assert!(send(&mut r, &a));
+    let sent_b = send(&mut r, &b);
+    let mut last = r.presented(true).unwrap();
+    if !sent_b {
+        assert!(send(&mut r, &b), "the change made while busy was lost");
+        last = r.presented(true).unwrap();
+    }
+    let want_b = frame(&mut waited, &b).expect("b");
+    let (mean, max, _) = common::compare(&picture(last), &want_b, 24);
+    assert!(mean == 0.0 && max == 0, "b: mean {mean:.3}, max {max}");
+}
+
+/// A composited frame and a view's layer can go in one batch: both come out, as they do on their own.
+#[test]
+fn a_batch_carries_a_frame_and_views_together() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::{Color, Compositor, FillRule, LayerSpec, Paint, Path};
+    let size = window_size();
+    let m = model(false);
+    let mut waited = common::renderer();
+    let want = frame(&mut waited, &m).expect("a frame");
+
+    let mut r = common::renderer();
+    let mut batch = r.batch();
+    assert!(batch
+        .frame(size, 2.0, &Output::Pixels, |c| {
+            draw_overlay(&m, c, size);
+            true
+        })
+        .unwrap());
+    batch.set_scale(2.0);
+    let view = LayerSpec::new("view", Rect::new(0.0, 0.0, 30.0, 20.0));
+    batch.layer(&view, &mut |c| c.fill(&Path::rect(Rect::new(0.0, 0.0, 30.0, 20.0)), FillRule::NonZero, &Paint::Solid(Color::rgb(0.0, 0.0, 1.0))));
+    batch.submit().unwrap();
+    let views = r.collect(true).unwrap();
+    assert_eq!(views.len(), 1);
+    let img = views[0].image.as_ref().unwrap();
+    assert_eq!((img.width, img.height), (60, 40));
+    assert_eq!(&img.pixels[..4], &[0, 0, 255, 255]);
+    let Some(Presented::Pixels(got)) = r.presented(false).unwrap() else { panic!("no frame") };
+    let (mean, max, _) = common::compare(&got, &want, 24);
+    assert!(mean == 0.0 && max == 0, "mean {mean:.3}, max {max}");
 }

@@ -59,8 +59,8 @@ Then read it with `model.flags.is_on(FeatureFlag::SCRIBBLE)`. A flag is always o
 Media Overlay is written in Rust. With [rustup](https://rustup.rs) installed:
 
 ```sh
-./scripts/bundle.sh --run   # macOS: builds build/MediaOverlay.app and opens it
-cargo test                  # the shared core and the drawing layer, on any platform
+./scripts/bundle.sh --run   # macOS: builds build/MediaOverlay.app (with MoltenVK inside) and opens it
+cargo test                  # the shared core and the drawing layer, on any platform with Vulkan
 ```
 
 ## Architecture
@@ -70,11 +70,11 @@ The app is a Cargo workspace split into layers, so a new platform only means a n
 | Layer | Crate | What it holds |
 | --- | --- | --- |
 | Presentation | `overlay-draw` | Every scene, drawn once for all platforms: the record (CD or vinyl turntable), the scribble halo, the edge tab, the menu bar icon and card, the hand-drawn settings page. It draws through a small `Canvas` trait and hands its layers to a `Compositor`. |
-| GPU renderer | `overlay-gpu` | The `Canvas` and `Compositor` on Vulkan (through `ash`, no windowing system): exact-area antialiasing worked out per pixel, gradients, pictures with mips, the record's vinyl as a GPU material, clips, blend modes, blurs, shadows and layers, then every scene layer kept as a texture and composited with its true 3D perspective, dithered to 8 bits. Finished frames come back as pixels, or on Linux as DMA-BUFs the desktop shows without a copy. |
-| CPU renderer | `overlay-raster`, `overlay-text` | The same `Canvas` in plain Rust: the reference the GPU renderer is tested against, the fallback where there is no Vulkan, and what macOS draws with for now. Text from its own OpenType reader (TrueType and CFF outlines, variable fonts, kerning, tabular digits, fallback fonts, colour emoji), which the GPU renderer uses too. No Core Graphics, Core Text, Cairo or Pango. |
+| GPU renderer | `overlay-gpu` | The `Canvas` and `Compositor` on Vulkan (through `ash`, no windowing system): exact-area antialiasing worked out per pixel, gradients, pictures with mips, the record's vinyl as a GPU material, clips, blend modes, blurs, shadows and layers, then every scene layer kept as a texture and composited with its true 3D perspective, dithered to 8 bits. Finished frames come back as pixels, or on Linux as DMA-BUFs the desktop shows without a copy; for a system that composites layers itself (Core Animation), just the layers that changed. It is the only renderer, on both platforms: on macOS Vulkan runs on Metal through [MoltenVK](https://github.com/KhronosGroup/MoltenVK), which the app bundle carries. |
+| Text | `overlay-text` | Its own OpenType reader (TrueType and CFF outlines, variable fonts, kerning, tabular digits, fallback fonts, colour emoji), laying text out as outlines the renderer fills like any other shape. No Core Graphics, Core Text, Cairo or Pango. |
 | Shared application core | `overlay-core` | Playback and winding (`Deck`), frame state (`Model`), gestures and docking (`OverlayController`, `DockingPolicy`), audio analysis, sky lighting, turntable geometry. |
 | Platform abstraction | `overlay-core::platform` | Traits for media, audio, windows, the status area and capabilities. |
-| macOS adapter | `overlay-mac`, `mediaremote-bridge` | AppKit through [objc2](https://github.com/madsmtm/objc2): `NSPanel`, `NSStatusItem`, Liquid Glass, one `CALayer` per scene layer, so the tilt keeps its perspective and the record's spin is the GPU's job. The MediaRemote bridge, a Core Audio process tap, the output volume. |
+| macOS adapter | `overlay-mac`, `mediaremote-bridge` | AppKit through [objc2](https://github.com/madsmtm/objc2): `NSPanel`, `NSStatusItem`, Liquid Glass, one `CALayer` per scene layer, its contents drawn by `overlay-gpu`, so the tilt keeps its perspective and the record's spin is Core Animation's job. The MediaRemote bridge, a Core Audio process tap, the output volume. |
 | Linux adapter | `overlay-linux` | MPRIS through `playerctl`, the PipeWire/PulseAudio monitor, the output volume (`wpctl`/`pactl`), a GTK 4 wlr-layer-shell surface showing the frames `overlay-gpu` finishes (handed over as DMA-BUFs, so GTK only places them; idle frames aren't handed over at all; frames follow the display's refresh, capped by `MO_MAX_FPS`, 120 by default), the dropdown card and settings page as layer-shell panels, a StatusNotifierItem tray icon, Hyprland IPC and layer rules (no animation, a blurred card), desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). `MO_FRAME_STATS=1` prints what each layer costs. |
 
 `crates/media-overlay` is the composition root: it picks the adapter for the platform it was built on and wires it to the core and the scenes.
@@ -83,16 +83,17 @@ The core never asks which OS it is on. It reads `PlatformCapabilities` instead: 
 
 ### Rendering
 
-Each scene hands its parts to a `Compositor` as layers. On Linux `overlay-gpu` keeps every layer as a GPU texture and composites them with their real 4×4 transforms; on macOS every layer is a `CALayer`. A layer is drawn again only when what it shows has changed, so the record is split into parts that change for different reasons: the platter, the vinyl and its light, the printed cover and the label, which turn with the record and are spun by Core Animation, and the deck, whose body is kept while only the motor's cap is redrawn. Anything the eye can't tell apart (a twentieth of a point of tilt, a 256th of the light's colour) is rounded off, so consecutive frames draw the same thing and the renderer keeps the pixels.
+Each scene hands its parts to a `Compositor` as layers. On Linux `overlay-gpu` keeps every layer as a GPU texture and composites them with their real 4×4 transforms; on macOS every layer is a `CALayer`, and `overlay-gpu` draws the contents of those that changed, at exactly the screen's density, in one submission per frame together with the menu bar icon, the card and the settings page. Nothing waits for the GPU on either platform: each frame (the overlay with any panel or icon that changed) goes to it as one batch, the main thread moves on, and each picture is handed over once the GPU has finished, a few milliseconds later; on Linux the card, the settings page and the tray icon are drawn the same way. A layer is drawn again only when what it shows has changed, so the record is split into parts that change for different reasons: the platter, the vinyl and its light, the printed cover and the label, which turn with the record and are spun by Core Animation, and the deck, whose body is kept while only the motor's cap is redrawn. Anything the eye can't tell apart (a twentieth of a point of tilt, a 256th of the light's colour) is rounded off, so consecutive frames draw the same thing and the renderer keeps the pixels.
 
-On the GPU, a path is cut on the CPU into cells of 32×16 pixels, each listing the few edges that cross it and the winding carried in from its left; the fill shader then works out each pixel's exact covered area from those, so edges are as smooth as the CPU renderer's without multisampling, in one pass per target. Clips are shapes evaluated in the same pass. The vinyl's grooves and light are a GPU material: the radius table is box-filtered over exactly the band of radius each pixel covers, and the light's spokes are worked out per pixel. Layers that are kept are drawn half again as dense as the screen and given mips, so they stay crisp as they turn and smooth as they shrink into the bar. A layer without a content key is recorded every frame, but its recording is thrown away unrun when it draws exactly what it drew last time.
+On the GPU, a path is cut on the CPU into cells of 32×16 pixels, each listing the few edges that cross it and the winding carried in from its left; the fill shader then works out each pixel's exact covered area from those, so edges are exact without multisampling, in one pass per target. Clips are shapes evaluated in the same pass. The vinyl's grooves and light are a GPU material: the radius table is box-filtered over exactly the band of radius each pixel covers, and the light's spokes are worked out per pixel. Layers that are kept are drawn half again as dense as the screen and given mips, so they stay crisp as they turn and smooth as they shrink into the bar. A layer without a content key is recorded every frame, but its recording is thrown away unrun when it draws exactly what it drew last time.
 
-`overlay-gpu`'s parity test draws every feature both ways and checks they agree to within a level or two of 8 bits:
+`overlay-gpu`'s parity test draws every feature and checks it against a reference picture in `crates/overlay-gpu/tests/reference/` to within a level or two of 8 bits. The references were drawn by the exact-area CPU renderer the GPU one replaced; text in them uses the bundled hand font, which is the same on every system. The tests need a Vulkan GPU (on a Mac, `brew install molten-vk`; on Linux without one, Mesa's lavapipe):
 
 ```sh
-cargo test -p overlay-gpu --release                                          # skipped without a Vulkan GPU
-MO_PARITY_OUT=/tmp cargo test -p overlay-gpu --release --test parity        # and writes each case's two pictures
-cargo run --release -p overlay-gpu --example scene -- /tmp/scene            # the whole overlay, GPU beside CPU
+cargo test -p overlay-gpu --release
+MO_PARITY_OUT=/tmp cargo test -p overlay-gpu --release --test parity        # and writes what the GPU drew for each case
+MO_BLESS=1 cargo test -p overlay-gpu --release                              # after a deliberate change: the GPU's pictures become the references
+cargo run --release -p overlay-gpu --example scene -- /tmp/scene crates/overlay-gpu/tests/reference/scene-vinyl.png   # the whole overlay, beside a reference
 cargo run --release -p overlay-gpu --example scene -- --bench               # frames as the app draws them while a song plays
 ```
 
@@ -101,11 +102,10 @@ Shaders live in `crates/overlay-gpu/shaders/`. The build compiles them with `gls
 To see where the time goes:
 
 ```sh
-MO_FRAME_STATS=1 build/MediaOverlay.app/Contents/MacOS/MediaOverlay   # frames per second, draw time per frame and per layer
-cargo run --release -p overlay-raster --example vinyl -- --bench      # the whole turntable, drawn on one canvas
-cargo run --release -p overlay-raster --example surface               # the vinyl's light, as it is redrawn while the record drifts
-cargo run --release -p overlay-raster --example halo                  # the scribble halo
+MO_FRAME_STATS=1 build/MediaOverlay.app/Contents/MacOS/MediaOverlay   # frames per second, GPU time per frame, layers drawn and their cost
 ```
+
+`MO_VULKAN=<path>` picks the Vulkan library (on a Mac the app looks in its own `Contents/Frameworks`, then Homebrew's).
 
 ### Linux
 
@@ -119,7 +119,7 @@ cargo run --release -- --terminal       # now playing + spectrum in the terminal
 
 Needs `playerctl`, `gtk4`, `gtk4-layer-shell`, a Vulkan driver with its loader, and `parec` or `pw-record` for the scribble. On Arch: `pacman -S playerctl gtk4 gtk4-layer-shell libpulse vulkan-icd-loader` (plus your GPU's Vulkan driver: `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`).
 
-Without Vulkan the app draws on the CPU instead (`overlay-raster`), as it also does with `MO_RENDERER=cpu`. `MO_GPU=<index or part of the name>` picks a GPU (by default an integrated one, then any), `MO_DMABUF=0` reads frames back instead of sharing them, and `MO_VK_VALIDATE=1` turns on the Vulkan validation layer when it is installed.
+Everything is drawn with Vulkan: without a usable GPU the record plays in the terminal instead. `MO_GPU=<index or part of the name>` picks a GPU (by default an integrated one, then any), `MO_DMABUF=0` reads frames back instead of sharing them, and `MO_VK_VALIDATE=1` turns on the Vulkan validation layer when it is installed.
 
 What each desktop gets:
 

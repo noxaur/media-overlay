@@ -64,3 +64,14 @@ pub fn on_main_after(seconds: f64, f: impl FnOnce() + 'static) {
     let when = DispatchTime::try_from(std::time::Duration::from_secs_f64(seconds.max(0.0))).unwrap_or(DispatchTime::NOW);
     let _ = DispatchQueue::main().after(when, move || f.run());
 }
+
+/// Shows a warning with one button and waits until it is dismissed.
+pub fn alert(title: &str, text: &str) {
+    let mtm = mtm();
+    let alert = objc2_app_kit::NSAlert::new(mtm);
+    alert.setAlertStyle(objc2_app_kit::NSAlertStyle::Critical);
+    alert.setMessageText(&objc2_foundation::NSString::from_str(title));
+    alert.setInformativeText(&objc2_foundation::NSString::from_str(text));
+    objc2_app_kit::NSApplication::sharedApplication(mtm).activate();
+    alert.runModal();
+}
