@@ -3,6 +3,7 @@
 // The records are SVG with web fonts, which only a browser draws faithfully, so this drives Google Chrome
 // through playwright-core. Run after build.mjs:
 //   npm i --prefix /tmp/pw playwright-core && PW=/tmp/pw/node_modules/playwright-core/index.mjs node docs/error-textures/raster.mjs
+// ONLY=playing (a comma-separated list of states) redraws just those and leaves every other record as it is.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,9 +18,11 @@ const page = await browser.newPage();
 await page.goto(pathToFileURL(join(here, 'dream.html')).href);
 await page.waitForFunction(() => typeof rasterSVG === 'function');
 const out = join(here, '../../assets/records');
-rmSync(out, { recursive: true, force: true });
+const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
+if (!only) rmSync(out, { recursive: true, force: true });
 let n = 0, bytes = 0;
-const jobs = await page.evaluate(() => DREAMS.map(d => d.id).flatMap(id => SEQ.map(s => [id, s.id])));
+const jobs = (await page.evaluate(() => DREAMS.map(d => d.id).flatMap(id => SEQ.map(s => [id, s.id]))))
+  .filter(([, state]) => !only || only.includes(state));
 for (const [style, state] of jobs) {
   const b64 = await page.evaluate(async ([style, state, size]) => {
     const svg = await rasterSVG(BY_ID[style].style, SEQ.find(s => s.id === state));
