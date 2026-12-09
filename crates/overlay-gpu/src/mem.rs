@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ash::vk;
+use overlay_draw::Image;
 
 use crate::device::{Gpu, SamplerKind, SAMPLER_KINDS};
 
@@ -53,9 +54,12 @@ impl Buffer {
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(offset as usize), bytes.len()) }
     }
 
-    pub fn read(&self, offset: u64, out: &mut [u8]) {
-        assert!(offset + out.len() as u64 <= self.size);
-        unsafe { std::ptr::copy_nonoverlapping(self.ptr.add(offset as usize), out.as_mut_ptr(), out.len()) }
+    /// The first `w × h` RGBA pixels, as a picture.
+    pub fn image(&self, w: u32, h: u32) -> Image {
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        assert!(px.len() as u64 <= self.size);
+        unsafe { std::ptr::copy_nonoverlapping(self.ptr, px.as_mut_ptr(), px.len()) }
+        Image::from_premultiplied(w, h, px)
     }
 }
 

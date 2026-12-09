@@ -149,9 +149,7 @@ impl Pipes {
         if let Some(p) = self.dreams.borrow().get(style).copied().flatten() {
             return Some(p);
         }
-        let bytes = DREAMS.get(style)?;
-        let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
-        let module = unsafe { self.gpu.device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }.ok()?;
+        let module = self.create_module(DREAMS.get(style)?).ok()?;
         let pipe = self.pipeline(self.full_v, module, vk::Format::R16G16B16A16_SFLOAT, None);
         unsafe { self.gpu.device.destroy_shader_module(module, None) };
         let pipe = pipe.map_err(|e| eprintln!("overlay-gpu: dream pressing {style}: {e}")).ok()?;
@@ -167,10 +165,15 @@ impl Pipes {
         self.fills.iter().any(|(k, _)| *k == b)
     }
 
-    fn module(&mut self, bytes: &[u8]) -> Result<vk::ShaderModule, String> {
+    fn create_module(&self, bytes: &[u8]) -> Result<vk::ShaderModule, String> {
         let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
-        let m = unsafe { self.gpu.device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }
-            .map_err(|e| format!("shader module: {e}"))?;
+        unsafe { self.gpu.device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }
+            .map_err(|e| format!("shader module: {e}"))
+    }
+
+    /// A module kept until the pipelines are dropped.
+    fn module(&mut self, bytes: &[u8]) -> Result<vk::ShaderModule, String> {
+        let m = self.create_module(bytes)?;
         self.modules.push(m);
         Ok(m)
     }

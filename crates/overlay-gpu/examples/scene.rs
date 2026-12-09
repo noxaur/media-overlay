@@ -61,14 +61,9 @@ fn main() {
         let other = load(path);
         assert_eq!((other.width, other.height), (gpu.width, gpu.height), "{path} is a different size");
         // The difference, amplified 4×, on black.
-        let (mut sum, mut max) = (0u64, 0u8);
-        let mut diff = vec![0u8; gpu.pixels.len()];
-        for (i, (a, b)) in gpu.pixels.iter().zip(other.pixels.iter()).enumerate() {
-            let d = a.abs_diff(*b);
-            sum += d as u64;
-            max = max.max(d);
-            diff[i] = if i % 4 == 3 { 255 } else { d.saturating_mul(4) };
-        }
+        let deltas = || gpu.pixels.iter().zip(other.pixels.iter()).map(|(a, b)| a.abs_diff(*b));
+        let (sum, max) = (deltas().map(u64::from).sum::<u64>(), deltas().max().unwrap_or(0));
+        let diff = deltas().enumerate().map(|(i, d)| if i % 4 == 3 { 255 } else { d.saturating_mul(4) }).collect();
         Image::from_premultiplied(gpu.width, gpu.height, diff).write_png(std::path::Path::new(&format!("{prefix}-diff.png"))).unwrap();
         println!("mean |gpu - other| {:.3}/255, max {max}/255; wrote {prefix}-{{diff,side}}.png", sum as f64 / gpu.pixels.len() as f64);
         // Side by side on grey (GPU left, the other right), cropped to MO_CROP="x,y,w,h" (pixels) when given.
