@@ -475,8 +475,8 @@ mod tests {
     #[test]
     fn page_size_matches_swiftui() {
         // Three sections (2 + 4 + 1 rows) plus the title bar: SwiftUI's window came out 340 x 656. The error
-        // records flag added a row since, one row (46) taller.
-        assert_eq!(view(&[]).size(), Size::new(340.0, 656.0 + 46.0));
+        // records and built-in record art flags added a row each since, each one row (46) taller.
+        assert_eq!(view(&[]).size(), Size::new(340.0, 656.0 + 2.0 * 46.0));
     }
 
     #[test]
