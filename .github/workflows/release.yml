@@ -63,28 +63,6 @@ jobs:
       - name: Install MoltenVK
         run: brew install molten-vk vulkan-loader
 
-      # TEMPORARY (PR #19): find the scene test's SIGSEGV. Reverted before merge.
-      - name: Debug scene crash
-        continue-on-error: true
-        run: |
-          # Runs a scene test binary 25 times, then (if any run crashed) under lldb until one crashes.
-          hammer() {
-            local bin=$1 label=$2 crashes=0
-            for i in $(seq 25); do "$bin" -q >/dev/null 2>&1 || crashes=$((crashes + 1)); done
-            echo "== $label: $crashes of 25 runs failed"
-            if [ "$crashes" -gt 0 ]; then
-              for i in $(seq 25); do
-                out=$(lldb --batch -o run -k "thread backtrace all" -k quit -- "$bin" -q 2>&1)
-                if echo "$out" | grep -q "stop reason"; then echo "$out" | tail -300; break; fi
-              done
-            fi
-          }
-          cargo test -p overlay-gpu --test scene --no-run 2>&1 | tee build.log
-          hammer "$(grep -o '(target/[^)]*scene-[^)]*)' build.log | tr -d '()' | head -1)" branch
-          git fetch -q origin main && git worktree add -q ../main-copy origin/main
-          (cd ../main-copy && cargo test -p overlay-gpu --test scene --no-run 2>&1 | tee build.log)
-          hammer "../main-copy/$(grep -o '(target/[^)]*scene-[^)]*)' ../main-copy/build.log | tr -d '()' | head -1)" main
-
       - name: Test
         run: cargo test --workspace
 
