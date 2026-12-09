@@ -407,76 +407,54 @@ impl Encoder {
                 d.cmd_set_viewport(cb, 0, &[vp]);
                 d.cmd_set_scissor(cb, 0, &[area]);
                 d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.gpu.pipeline_layout, 0, &[self.set], &[]);
-                let mut push = [0u8; 32];
-                push[0..4].copy_from_slice(&p.origin.0.to_le_bytes());
-                push[4..8].copy_from_slice(&p.origin.1.to_le_bytes());
-                push[8..12].copy_from_slice(&(t.width as f32).to_le_bytes());
-                push[12..16].copy_from_slice(&(t.height as f32).to_le_bytes());
-                let mut bound = vk::Pipeline::null();
-                let mut bound_set = vk::DescriptorSet::null();
-                let mut bind = |pipe: vk::Pipeline, set: vk::DescriptorSet| {
-                    if pipe != bound {
-                        d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipe);
-                        bound = pipe;
-                    }
-                    if set != bound_set {
-                        d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.gpu.pipeline_layout, 1, &[set], &[]);
-                        bound_set = set;
-                    }
-                };
+                let mut bound = (vk::Pipeline::null(), vk::DescriptorSet::null());
                 let dummy = self.dummy.set(SamplerKind::Clamp);
                 for c in &p.cmds {
-                    let mut push = push;
-                    match c {
-                        Cmd::Fill { blend, tex, first, count, scissor } => {
-                            let set = tex.as_ref().map_or(dummy, |s| s.tex.set(s.sampler));
-                            bind(pipes.fill(*blend), set);
-                            let (x0, y0) = ((scissor[0] - p.origin.0).max(0), (scissor[1] - p.origin.1).max(0));
-                            let (x1, y1) = ((scissor[2] - p.origin.0).min(t.width as i32), (scissor[3] - p.origin.1).min(t.height as i32));
+                    // Push constants: the target's origin and size, then the command's own four words.
+                    let mut push = [p.origin.0 as u32, p.origin.1 as u32, (t.width as f32).to_bits(), (t.height as f32).to_bits(), 0, 0, 0, 0];
+                    let mut scissor = area;
+                    // What to draw: pipeline, texture set, vertices, instances, first instance.
+                    let (pipe, set, verts, count, first) = match c {
+                        Cmd::Fill { blend, tex, first, count, scissor: s } => {
+                            let (x0, y0) = ((s[0] - p.origin.0).max(0), (s[1] - p.origin.1).max(0));
+                            let (x1, y1) = ((s[2] - p.origin.0).min(t.width as i32), (s[3] - p.origin.1).min(t.height as i32));
                             if x1 <= x0 || y1 <= y0 || *count == 0 {
                                 continue;
                             }
-                            let rect = vk::Rect2D {
+                            scissor = vk::Rect2D {
                                 offset: vk::Offset2D { x: x0, y: y0 },
                                 extent: vk::Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 },
                             };
-                            d.cmd_set_scissor(cb, 0, &[rect]);
-                            d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &push);
-                            d.cmd_draw(cb, 6, *count, 0, *first);
+                            (pipes.fill(*blend), tex.as_ref().map_or(dummy, |s| s.tex.set(s.sampler)), 6, *count, *first)
                         }
                         Cmd::Blur { src, words, dir } => {
-                            bind(pipes.blur, src.set(SamplerKind::Border));
-                            d.cmd_set_scissor(cb, 0, &[area]);
-                            push[16..20].copy_from_slice(&words.to_le_bytes());
-                            push[20..24].copy_from_slice(&dir.to_le_bytes());
-                            push[24..28].copy_from_slice(&(src.width as f32).to_le_bytes());
-                            push[28..32].copy_from_slice(&(src.height as f32).to_le_bytes());
-                            d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &push);
-                            d.cmd_draw(cb, 3, 1, 0, 0);
+                            push[4..8].copy_from_slice(&[*words, *dir, (src.width as f32).to_bits(), (src.height as f32).to_bits()]);
+                            (pipes.blur, src.set(SamplerKind::Border), 3, 1, 0)
                         }
                         Cmd::Dream { style, src, words } => {
                             let Some(pipe) = pipes.dream(*style as usize) else { continue };
-                            bind(pipe, src.set(SamplerKind::Clamp));
-                            d.cmd_set_scissor(cb, 0, &[area]);
-                            push[16..20].copy_from_slice(&words.to_le_bytes());
-                            d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &push);
-                            d.cmd_draw(cb, 3, 1, 0, 0);
+                            push[4] = *words;
+                            (pipe, src.set(SamplerKind::Clamp), 3, 1, 0)
                         }
                         Cmd::Composite { tex, words } => {
-                            bind(pipes.composite, tex.set(SamplerKind::Layer));
-                            d.cmd_set_scissor(cb, 0, &[area]);
-                            push[16..20].copy_from_slice(&words.to_le_bytes());
-                            d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &push);
-                            d.cmd_draw(cb, 6, 1, 0, 0);
+                            push[4] = *words;
+                            (pipes.composite, tex.set(SamplerKind::Layer), 6, 1, 0)
                         }
                         Cmd::Resolve { src, dither } => {
-                            bind(pipes.resolve, src.set(SamplerKind::Clamp));
-                            d.cmd_set_scissor(cb, 0, &[area]);
-                            push[16..20].copy_from_slice(&(*dither as u32).to_le_bytes());
-                            d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &push);
-                            d.cmd_draw(cb, 3, 1, 0, 0);
+                            push[4] = *dither as u32;
+                            (pipes.resolve, src.set(SamplerKind::Clamp), 3, 1, 0)
                         }
+                    };
+                    if pipe != bound.0 {
+                        d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipe);
                     }
+                    if set != bound.1 {
+                        d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.gpu.pipeline_layout, 1, &[set], &[]);
+                    }
+                    bound = (pipe, set);
+                    d.cmd_set_scissor(cb, 0, &[scissor]);
+                    d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::cast_slice(&push));
+                    d.cmd_draw(cb, verts, count, 0, first);
                 }
                 self.gpu.end_rendering(cb);
             }
