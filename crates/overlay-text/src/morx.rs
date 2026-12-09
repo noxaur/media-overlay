@@ -164,19 +164,40 @@ pub fn apply(face: &Face, buf: &mut Vec<GlyphInfo>, rtl: bool) -> bool {
     true
 }
 
+/// Drives an extended state machine over `buf`, one step per glyph (and one more at the end of
+/// text). Each entry is `entry_size` bytes; `step` gets the glyph index, the entry's offset and its flags.
+fn run_states(
+    t: &[u8],
+    st: &StateTable,
+    buf: &mut [GlyphInfo],
+    n: u16,
+    entry_size: usize,
+    mut step: impl FnMut(&mut [GlyphInfo], usize, usize, u16) -> Option<()>,
+) -> Option<()> {
+    let (mut state, mut i) = (0u16, 0usize);
+    for _ in 0..MAX_STEPS {
+        if i > buf.len() {
+            break;
+        }
+        let class = st.class(t, buf.get(i).map(|g| g.gid), n);
+        let e = st.entries + st.entry(t, state, class)? as usize * entry_size;
+        let (new_state, flags) = (u16_at(t, e)?, u16_at(t, e + 2)?);
+        step(buf, i, e, flags)?;
+        state = new_state;
+        if flags & 0x4000 == 0 || i == buf.len() {
+            i += 1;
+        }
+    }
+    Some(())
+}
+
 fn contextual(t: &[u8], body: usize, buf: &mut [GlyphInfo], n: u16) {
     (|| {
         let st = StateTable::parse(t, body)?;
         let subst = body + u32_at(t, body + 16)? as usize;
-        let mut state = 0u16;
         let mut mark: Option<usize> = None;
-        let mut i = 0usize;
-        let mut steps = 0;
-        while i <= buf.len() && steps < MAX_STEPS {
-            steps += 1;
-            let class = st.class(t, buf.get(i).map(|g| g.gid), n);
-            let e = st.entries + st.entry(t, state, class)? as usize * 8;
-            let (new_state, flags, mark_index, current_index) = (u16_at(t, e)?, u16_at(t, e + 2)?, u16_at(t, e + 4)?, u16_at(t, e + 6)?);
+        run_states(t, &st, buf, n, 8, |buf, i, e, flags| {
+            let (mark_index, current_index) = (u16_at(t, e + 4)?, u16_at(t, e + 6)?);
             let apply = |buf: &mut [GlyphInfo], at: usize, index: u16| {
                 if index == 0xFFFF || at >= buf.len() {
                     return;
@@ -194,12 +215,8 @@ fn contextual(t: &[u8], body: usize, buf: &mut [GlyphInfo], n: u16) {
             if flags & 0x8000 != 0 && i < buf.len() {
                 mark = Some(i);
             }
-            state = new_state;
-            if flags & 0x4000 == 0 || i == buf.len() {
-                i += 1;
-            }
-        }
-        Some(())
+            Some(())
+        })
     })();
 }
 
@@ -210,14 +227,8 @@ fn ligature(t: &[u8], body: usize, buf: &mut [GlyphInfo], n: u16) {
         let components = body + u32_at(t, body + 20)? as usize;
         let ligatures = body + u32_at(t, body + 24)? as usize;
         let mut stack: Vec<usize> = Vec::with_capacity(32);
-        let mut state = 0u16;
-        let mut i = 0usize;
-        let mut steps = 0;
-        while i <= buf.len() && steps < MAX_STEPS {
-            steps += 1;
-            let class = st.class(t, buf.get(i).map(|g| g.gid), n);
-            let e = st.entries + st.entry(t, state, class)? as usize * 6;
-            let (new_state, flags, mut action_index) = (u16_at(t, e)?, u16_at(t, e + 2)?, u16_at(t, e + 4)?);
+        run_states(t, &st, buf, n, 6, |buf, i, e, flags| {
+            let mut action_index = u16_at(t, e + 4)?;
             if flags & 0x8000 != 0 && i < buf.len() {
                 // Never mark the same glyph twice (after a don't-advance step).
                 if stack.last() == Some(&i) {
@@ -261,12 +272,8 @@ fn ligature(t: &[u8], body: usize, buf: &mut [GlyphInfo], n: u16) {
                     }
                 }
             }
-            state = new_state;
-            if flags & 0x4000 == 0 || i == buf.len() {
-                i += 1;
-            }
-        }
-        Some(())
+            Some(())
+        })
     })();
 }
 
