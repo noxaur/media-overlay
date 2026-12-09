@@ -275,6 +275,21 @@ mod tests {
     }
 
     #[test]
+    fn built_in_art_keeps_the_cover_off_everything() {
+        let (p, _, mut m) = setup();
+        *p.track.borrow_mut() = Some(TrackInfo::new("Song", "Band", Some(crate::Artwork::new(vec![1, 2, 3]))));
+        run(&mut m, 0.1);
+        assert!(m.info.artwork.is_some());
+        m.flags.set(FeatureFlag::BUILTIN_TEXTURES, true);
+        run(&mut m, 0.1);
+        assert!(m.info.artwork.is_none(), "the menu bar record and the tab draw from this too");
+        assert_eq!(m.info.title, "Song", "only the cover goes");
+        m.flags.set(FeatureFlag::BUILTIN_TEXTURES, false);
+        run(&mut m, 0.1);
+        assert!(m.info.artwork.is_some(), "off, the cover is back");
+    }
+
+    #[test]
     fn the_idle_record_holds_still() {
         let (_, _, mut m) = setup();
         run(&mut m, 4.0);
