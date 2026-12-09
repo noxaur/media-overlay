@@ -13,7 +13,7 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSEvent, NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy};
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect};
-use overlay_core::geom::{pt, Point, Size};
+use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::platform::{with_input, InputRef};
 use overlay_draw::{Canvas, Image, Response, View, ViewEvent};
 
@@ -30,6 +30,9 @@ pub trait CanvasContent {
 }
 
 pub type ContentRef = Rc<dyn CanvasContent>;
+
+/// Redraws a view the platform doesn't own (the status icon, the card); false once its owner is gone.
+pub type RedrawHandle = Box<dyn Fn() -> bool>;
 
 /// Hosts any `overlay_draw::View` as content.
 pub struct ViewContent<V: View>(pub RefCell<V>);
@@ -63,8 +66,6 @@ pub struct CanvasIvars {
     input: RefCell<Option<InputRef>>,
     /// Receives hover and clicks. Off for views that only draw (the status icon sits under the real button).
     interactive: bool,
-    /// Whether the left button is down, for views that care (unused by the drawing itself).
-    pressed: Cell<bool>,
 }
 
 define_class!(
@@ -129,7 +130,6 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
-            self.ivars().pressed.set(true);
             self.send(ViewEvent::Down(self.local(e)));
         }
 
@@ -140,7 +140,6 @@ define_class!(
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, e: &NSEvent) {
-            self.ivars().pressed.set(false);
             self.send(ViewEvent::Up(self.local(e)));
         }
 
@@ -189,7 +188,6 @@ impl CanvasView {
             id: Cell::new(""),
             input: RefCell::new(None),
             interactive,
-            pressed: Cell::new(false),
         });
         let frame = NSRect::new(NSPoint::ZERO, objc2_foundation::NSSize::new(size.width, size.height));
         let view: Retained<CanvasView> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -212,14 +210,10 @@ impl CanvasView {
     /// Shows a finished picture of the view, drawn from its top left.
     pub(crate) fn show(&self, img: Image) {
         let Some(layer) = self.layer() else { return };
-        let scale = crate::draw::scale_of(&img, overlay_core::geom::Rect::new(0.0, 0.0, self.bounds().size.width, self.bounds().size.height));
-        let image = crate::draw::cg_image(img);
+        let size = self.bounds().size;
         objc2_quartz_core::CATransaction::begin();
         objc2_quartz_core::CATransaction::setDisableActions(true);
-        // SAFETY: a CGImage is a valid CALayer contents object (CF types are toll-free bridged).
-        let obj: &AnyObject = unsafe { &*(&*image as *const objc2_core_graphics::CGImage as *const AnyObject) };
-        unsafe { layer.setContents(Some(obj)) };
-        layer.setContentsScale(scale);
+        crate::draw::set_contents(&layer, img, Rect::new(0.0, 0.0, size.width, size.height));
         // Pixels 1:1, from the top left: the picture rounds the view's size up to whole pixels.
         layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityTopLeft });
         objc2_quartz_core::CATransaction::commit();

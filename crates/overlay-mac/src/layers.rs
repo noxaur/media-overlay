@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_quartz_core::{CALayer, CATransaction, CATransform3D};
 use overlay_core::geom::Rect;
@@ -95,12 +94,7 @@ impl LayerCompositor {
         for d in drawn {
             // A layer that is gone by now doesn't need its picture.
             let (Some(entry), Some(img)) = (self.entries.get_mut(d.spec.id), d.image) else { continue };
-            let scale = crate::draw::scale_of(&img, d.spec.bounds);
-            let image = crate::draw::cg_image(img);
-            // SAFETY: a CGImage is a valid CALayer contents object (CF types are toll-free bridged).
-            let obj: &AnyObject = unsafe { &*(&*image as *const objc2_core_graphics::CGImage as *const AnyObject) };
-            unsafe { entry.layer.setContents(Some(obj)) };
-            entry.layer.setContentsScale(scale);
+            crate::draw::set_contents(&entry.layer, img, d.spec.bounds);
             entry.content = Some(d.spec.bounds);
             if entry.seen || !entry.holder.isHidden() {
                 place(entry, root);

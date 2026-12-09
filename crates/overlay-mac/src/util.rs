@@ -1,8 +1,17 @@
 //! Small conversions and helpers shared by the adapters.
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSEvent};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSEvent, NSPanel, NSWindowCollectionBehavior, NSWindowLevel,
+};
+use objc2_core_audio::{
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, AudioObjectGetPropertyData, AudioObjectID,
+    AudioObjectPropertyAddress,
+};
 use objc2_foundation::{NSArray, NSPoint, NSRect};
 use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::KeyPress;
@@ -39,6 +48,70 @@ pub fn is_dark(appearance: &NSAppearance) -> bool {
     // SAFETY: the two name constants are plain NSString globals.
     let names = unsafe { NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) };
     appearance.bestMatchFromAppearancesWithNames(&names).is_some_and(|n| &*n == unsafe { NSAppearanceNameDarkAqua })
+}
+
+/// Initialises a freshly allocated NSPanel subclass, borderless and non-activating, `size` big.
+macro_rules! new_panel {
+    ($this:expr, $size:expr) => {
+        unsafe {
+            objc2::msg_send![
+                super($this),
+                initWithContentRect: objc2_foundation::NSRect::new(objc2_foundation::NSPoint::ZERO, $size),
+                styleMask: objc2_app_kit::NSWindowStyleMask::Borderless | objc2_app_kit::NSWindowStyleMask::NonactivatingPanel,
+                backing: objc2_app_kit::NSBackingStoreType::Buffered,
+                defer: false
+            ]
+        }
+    };
+}
+pub(crate) use new_panel;
+
+/// Makes `panel` transparent and non-activating, floating at `level` and on every space; `extra` is what else its
+/// collection behaviour has.
+pub fn style_panel(panel: &NSPanel, shadow: bool, level: NSWindowLevel, extra: NSWindowCollectionBehavior) {
+    panel.setOpaque(false);
+    panel.setBackgroundColor(Some(&NSColor::clearColor()));
+    panel.setHasShadow(shadow);
+    panel.setLevel(level);
+    panel.setFloatingPanel(true);
+    panel.setHidesOnDeactivate(false);
+    panel.setMovable(false);
+    panel.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle
+            | extra,
+    );
+    // The window object outlives hide/show; AppKit must not free it on close.
+    unsafe { panel.setReleasedWhenClosed(false) };
+}
+
+/// The address of a property of an audio object in the global scope, main element.
+pub fn global_address(selector: u32) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress {
+        mSelector: selector,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain,
+    }
+}
+
+/// Reads the property at `addr` of `object` into `out`, which must be the type the property holds.
+/// False when Core Audio says no.
+pub fn get_property<T>(object: AudioObjectID, mut addr: AudioObjectPropertyAddress, out: &mut T) -> bool {
+    let mut size = size_of::<T>() as u32;
+    // SAFETY: all pointers are to live locals of the sizes Core Audio is told.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            NonNull::from(&mut addr),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(out).cast::<c_void>(),
+        )
+    };
+    status == 0
 }
 
 /// Lets a main-thread-only closure ride through GCD's `Send` bound. It only ever runs on the main queue.

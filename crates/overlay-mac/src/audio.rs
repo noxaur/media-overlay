@@ -2,13 +2,12 @@
 //! so the scribble can react to Spotify, YouTube or anything else.
 //! The first start asks for "System Audio Recording" permission; until granted the samples are silent.
 
-use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use block2::{DynBlock, RcBlock};
-use dispatch2::{DispatchQoS, DispatchQueue, DispatchQueueAttr, DispatchRetained, GlobalQueueIdentifier};
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchQueueAttr, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::AnyThread;
@@ -21,15 +20,17 @@ use objc2_core_audio::{
     kAudioSubTapUIDKey, kAudioTapPropertyFormat, AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID,
     AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
     AudioHardwareCreateProcessTap, AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
-    AudioObjectAddPropertyListenerBlock, AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
+    AudioObjectAddPropertyListenerBlock, AudioObjectID, AudioObjectPropertyAddress,
     CATapDescription, CATapMuteBehavior,
 };
 use objc2_core_audio_types::{
     kAudioFormatFlagIsNonInterleaved, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
 };
-use objc2_core_foundation::CFDictionary;
+use objc2_core_foundation::{CFDictionary, CFRetained, CFString};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
 use overlay_core::{AudioSource, SampleRing, Trouble};
+
+use crate::util::{get_property, global_address};
 
 struct TapState {
     tap: AudioObjectID,
@@ -69,7 +70,6 @@ impl ProcessTapAudio {
             trouble: AtomicU8::new(TROUBLE_NONE),
             io_queue: DispatchQueue::new("media-overlay.tap", Some(&io_attr)),
         });
-        let _ = GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility);
         let control = DispatchQueue::new("media-overlay.tap-control", None);
 
         // Starting the tap can block until the user answers the System Audio Recording prompt,
@@ -146,14 +146,6 @@ const TROUBLE_NONE: u8 = 0;
 const TROUBLE_TAP: u8 = 1;
 const TROUBLE_NO_OUTPUT: u8 = 2;
 
-fn global_address(selector: u32) -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress {
-        mSelector: selector,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
-    }
-}
-
 impl Shared {
     fn start(self: &Arc<Self>) {
         let mut st = self.state.lock().unwrap();
@@ -189,19 +181,8 @@ impl Shared {
             mBitsPerChannel: 0,
             mReserved: 0,
         };
-        let mut size = size_of::<AudioStreamBasicDescription>() as u32;
-        let mut addr = global_address(kAudioTapPropertyFormat);
-        // SAFETY: `asbd` is the struct this property holds.
-        unsafe {
-            AudioObjectGetPropertyData(
-                st.tap,
-                NonNull::from(&mut addr),
-                0,
-                std::ptr::null(),
-                NonNull::from(&mut size),
-                NonNull::from(&mut asbd).cast::<c_void>(),
-            );
-        }
+        // `asbd` is the struct this property holds; when it can't be read it stays zero and the defaults below apply.
+        get_property(st.tap, global_address(kAudioTapPropertyFormat), &mut asbd);
         let rate = if asbd.mSampleRate > 0.0 { asbd.mSampleRate } else { 48_000.0 };
         self.sample_rate.store(rate.to_bits(), Ordering::Relaxed);
         let channels = (asbd.mChannelsPerFrame as usize).max(1);
@@ -340,38 +321,16 @@ fn aggregate_description(output_uid: &str, tap_uuid: &str) -> Retained<NSDiction
 
 fn default_output_uid() -> Option<String> {
     let mut device: AudioObjectID = kAudioObjectUnknown;
-    let mut size = size_of::<AudioObjectID>() as u32;
-    let mut addr = global_address(kAudioHardwarePropertyDefaultSystemOutputDevice);
-    // SAFETY: pointers are to live locals of the sizes passed.
-    unsafe {
-        if AudioObjectGetPropertyData(
-            kAudioObjectSystemObject as AudioObjectID,
-            NonNull::from(&mut addr),
-            0,
-            std::ptr::null(),
-            NonNull::from(&mut size),
-            NonNull::from(&mut device).cast::<c_void>(),
-        ) != 0
-        {
-            return None;
-        }
-        let mut addr = global_address(kAudioDevicePropertyDeviceUID);
-        // The property hands back a retained CFString.
-        let mut uid: *const objc2_core_foundation::CFString = std::ptr::null();
-        let mut size = size_of::<*const c_void>() as u32;
-        if AudioObjectGetPropertyData(
-            device,
-            NonNull::from(&mut addr),
-            0,
-            std::ptr::null(),
-            NonNull::from(&mut size),
-            NonNull::from(&mut uid).cast::<c_void>(),
-        ) != 0
-        {
-            return None;
-        }
-        let uid: objc2_core_foundation::CFRetained<objc2_core_foundation::CFString> =
-            objc2_core_foundation::CFRetained::from_raw(NonNull::new(uid as *mut _)?);
-        Some(uid.to_string())
+    let system = kAudioObjectSystemObject as AudioObjectID;
+    if !get_property(system, global_address(kAudioHardwarePropertyDefaultSystemOutputDevice), &mut device) {
+        return None;
     }
+    // The property hands back a retained CFString.
+    let mut uid: *const CFString = std::ptr::null();
+    if !get_property(device, global_address(kAudioDevicePropertyDeviceUID), &mut uid) {
+        return None;
+    }
+    // SAFETY: the pointer is the retained string just handed back.
+    let uid: CFRetained<CFString> = unsafe { CFRetained::from_raw(NonNull::new(uid as *mut _)?) };
+    Some(uid.to_string())
 }

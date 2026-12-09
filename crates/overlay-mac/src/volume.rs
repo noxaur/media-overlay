@@ -6,25 +6,22 @@ use std::ptr::NonNull;
 
 use objc2_core_audio::{
     kAudioDevicePropertyScopeOutput, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, AudioObjectGetPropertyData, AudioObjectHasProperty,
-    AudioObjectID, AudioObjectIsPropertySettable, AudioObjectPropertyAddress, AudioObjectSetPropertyData,
+    kAudioObjectSystemObject, AudioObjectHasProperty, AudioObjectID, AudioObjectIsPropertySettable, AudioObjectPropertyAddress,
+    AudioObjectSetPropertyData,
 };
 use overlay_core::OutputVolume;
+
+use crate::util::{get_property, global_address};
 
 /// 'vmvc', kAudioHardwareServiceDeviceProperty_VirtualMainVolume: the volume the keyboard keys move.
 const VIRTUAL_MAIN_VOLUME: u32 = 0x766d_7663;
 
+#[derive(Default)]
 pub struct SystemVolume;
 
 impl SystemVolume {
     pub fn new() -> SystemVolume {
         SystemVolume
-    }
-}
-
-impl Default for SystemVolume {
-    fn default() -> Self {
-        SystemVolume::new()
     }
 }
 
@@ -38,47 +35,21 @@ fn address() -> AudioObjectPropertyAddress {
 
 fn device() -> Option<AudioObjectID> {
     let mut id: AudioObjectID = 0;
-    let mut size = size_of::<AudioObjectID>() as u32;
-    let mut addr = AudioObjectPropertyAddress {
-        mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
-    };
-    // SAFETY: all pointers are to live locals of the sizes Core Audio is told.
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            kAudioObjectSystemObject as AudioObjectID,
-            NonNull::from(&mut addr),
-            0,
-            std::ptr::null(),
-            NonNull::from(&mut size),
-            NonNull::from(&mut id).cast::<c_void>(),
-        )
-    };
-    (status == 0 && id != 0).then_some(id)
+    let system = kAudioObjectSystemObject as AudioObjectID;
+    (get_property(system, global_address(kAudioHardwarePropertyDefaultOutputDevice), &mut id) && id != 0).then_some(id)
 }
 
 impl OutputVolume for SystemVolume {
     fn level(&self) -> Option<f64> {
         let id = device()?;
         let mut addr = address();
-        // SAFETY: as above; `v` is the 4-byte float this property holds.
-        unsafe {
-            if !AudioObjectHasProperty(id, NonNull::from(&mut addr)) {
-                return None;
-            }
-            let mut v = 0f32;
-            let mut size = size_of::<f32>() as u32;
-            let status = AudioObjectGetPropertyData(
-                id,
-                NonNull::from(&mut addr),
-                0,
-                std::ptr::null(),
-                NonNull::from(&mut size),
-                NonNull::from(&mut v).cast::<c_void>(),
-            );
-            (status == 0).then_some(v as f64)
+        // SAFETY: a live address.
+        if !unsafe { AudioObjectHasProperty(id, NonNull::from(&mut addr)) } {
+            return None;
         }
+        // `v` is the 4-byte float this property holds.
+        let mut v = 0f32;
+        get_property(id, addr, &mut v).then_some(v as f64)
     }
 
     fn set(&self, level: f64) {
