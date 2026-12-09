@@ -440,20 +440,19 @@ impl Renderer {
         s.gpu_ms += gpu_ms;
         let span = start.elapsed().as_secs_f64();
         if span >= 2.0 {
+            let (frames, shown) = (s.frames.max(1) as f64, s.shown.max(1) as f64);
+            let (flatten, bin) = crate::canvas::prof::take();
+            let made = crate::mem::CREATED.with(|c| c.replace(0));
             let mut line = format!(
-                "gpu frames {:.0}/s, shown {:.0}/s, record {:.2} ms, submit+wait {:.2} ms",
+                "gpu frames {:.0}/s, shown {:.0}/s, record {:.2} ms, submit+wait {:.2} ms \
+                 (flatten+stroke {:.2} ms, cells {:.2} ms, {:.1} images made)",
                 s.frames as f64 / span,
                 s.shown as f64 / span,
-                s.record_ms / s.frames.max(1) as f64,
-                s.gpu_ms / s.shown.max(1) as f64
-            );
-            let (fl, bin) = crate::canvas::prof::take();
-            let made = crate::mem::CREATED.with(|c| c.replace(0));
-            line += &format!(
-                " (flatten+stroke {:.2} ms, cells {:.2} ms, {:.1} images made)",
-                fl / s.frames.max(1) as f64,
-                bin / s.frames.max(1) as f64,
-                made as f64 / s.frames.max(1) as f64
+                s.record_ms / frames,
+                s.gpu_ms / shown,
+                flatten / frames,
+                bin / frames,
+                made as f64 / frames
             );
             let mut drawn: Vec<_> = s.drawn.iter().collect();
             drawn.sort_by_key(|(id, _)| **id);
