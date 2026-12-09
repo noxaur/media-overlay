@@ -6,7 +6,7 @@ mod common;
 use std::rc::Rc;
 
 use overlay_core::platform::window_size;
-use overlay_core::{Model, NullMedia, SilentAudio, Vector};
+use overlay_core::{Lighting, Model, NullMedia, Place, SilentAudio, Vector};
 use overlay_draw::scene::draw_overlay;
 use overlay_draw::Image;
 use overlay_gpu::{Output, Presented, Renderer};
@@ -17,8 +17,15 @@ fn model(vinyl: bool) -> Model {
     for _ in 0..30 {
         m.tick(1.0 / 60.0, Vector::ZERO, None, None);
     }
+    // The model lights the record from the real sky, here and now, so the picture would depend on when and
+    // where the test runs. Pin it to when the references were made: night in Oslo (any night looks alike).
+    m.place = Place::for_zone("Europe/Oslo", 3600);
+    m.light = Lighting::at(REFERENCE_EPOCH, &m.place);
     m
 }
+
+/// 2026-12-09 00:46 UTC, when `tests/reference/scene-*.png` were drawn.
+const REFERENCE_EPOCH: f64 = 1_796_777_160.0;
 
 fn frame(r: &mut Renderer, m: &Model) -> Option<Image> {
     let size = window_size();
