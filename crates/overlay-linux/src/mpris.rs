@@ -5,11 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use futures_lite::StreamExt;
 use overlay_core::media::epoch_now;
 use overlay_core::{Artwork, MediaController, PlaybackClock, TrackInfo, Trouble};
 use zbus::fdo::{DBusProxy, PropertiesProxy};
+use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 use zbus::Connection;
 
@@ -186,7 +188,7 @@ impl MprisMedia {
             s.players.insert(instance.into(), p);
         }
         s.choose();
-        if s.current == before && before.as_deref() != Some(instance) {
+        if s.current == before && before.as_deref() != Some(instance) && s.track().is_some() {
             return;
         }
         let Some(p) = s.track().cloned() else {
@@ -239,7 +241,8 @@ impl MprisMedia {
     }
 
     /// Calls `method` on the followed player (or, with none, on any running one, as a stopped player has no track),
-    /// without waiting for the answer. When the player refuses, it is read again, so the record shows what it does.
+    /// without waiting for the answer. The player is read again afterwards, so the record shows what it did, even when
+    /// it refused or quietly ignored the command (a seek in a player that can't seek).
     fn call<B: serde::Serialize + zbus::zvariant::DynamicType + 'static>(&self, iface: &'static str, method: &'static str, body: B) {
         let instance = { self.state.borrow().current.clone().or_else(|| self.state.borrow().players.keys().min().cloned()) };
         let (Some(bus), Some(instance)) = (self.bus.borrow().clone(), instance) else { return };
@@ -248,9 +251,9 @@ impl MprisMedia {
             let name = format!("{PREFIX}{instance}");
             if let Err(e) = bus.call_method(Some(name.as_str()), PATH, Some(iface), method, &body).await {
                 eprintln!("media-overlay: {method} on {instance}: {e}");
-                if let (Ok(all), Some(m)) = (read_player(&bus, &name).await, me.upgrade()) {
-                    m.update(&instance, Some(Player::read(&instance, &all)));
-                }
+            }
+            if let (Ok(all), Some(m)) = (read_player(&bus, &name).await, me.upgrade()) {
+                m.update(&instance, Some(Player::read(&instance, &all)));
             }
         });
     }
@@ -277,27 +280,36 @@ async fn follow(media: Weak<MprisMedia>, bus: Connection) -> zbus::Result<()> {
     Ok(())
 }
 
-/// A player's `Player` properties, all at once.
+/// A player's `Player` properties, all at once. A player that doesn't answer within two seconds counts as failing.
 async fn read_player(bus: &Connection, name: &str) -> zbus::Result<HashMap<String, OwnedValue>> {
-    let reply = bus.call_method(Some(name), PATH, Some("org.freedesktop.DBus.Properties"), "GetAll", &(PLAYER,)).await?;
-    reply.body().deserialize()
+    let call = bus.call_method(Some(name), PATH, Some("org.freedesktop.DBus.Properties"), "GetAll", &(PLAYER,));
+    let deadline = async {
+        glib::timeout_future(Duration::from_secs(2)).await;
+        Err(zbus::Error::Failure(format!("{name} did not answer")))
+    };
+    futures_lite::future::or(call, deadline).await?.body().deserialize()
 }
 
 /// Reads one player whenever it says something changed (its properties, or a jump in position). A read that fails (a
-/// player that took its name before it put up its `Player` interface) is tried again with the next change.
+/// player that took its name before it put up its `Player` interface) is tried again with the next change, or soon.
 async fn watch(media: Weak<MprisMedia>, bus: Connection, instance: String) {
     let name = format!("{PREFIX}{instance}");
+    // No property caches: building one waits on the player, which may not be ready yet; the reads below are the ones
+    // that count.
     let run = async {
-        let props = PropertiesProxy::builder(&bus).destination(name.as_str())?.path(PATH)?.build().await?;
-        let player = zbus::Proxy::new(&bus, name.as_str(), PATH, PLAYER).await?;
+        let props = PropertiesProxy::builder(&bus).destination(name.as_str())?.path(PATH)?.cache_properties(CacheProperties::No).build().await?;
+        let player = zbus::proxy::Builder::<zbus::Proxy>::new(&bus).destination(name.as_str())?.path(PATH)?.interface(PLAYER)?;
+        let player = player.cache_properties(CacheProperties::No).build().await?;
         let mut news = props.receive_properties_changed().await?.map(drop).or(player.receive_signal("Seeked").await?.map(drop));
         loop {
             let Some(m) = media.upgrade() else { return Ok(()) };
-            if let Ok(all) = read_player(&bus, &name).await {
-                m.update(&instance, Some(Player::read(&instance, &all)));
-            }
+            let read = read_player(&bus, &name).await.inspect(|all| m.update(&instance, Some(Player::read(&instance, all))));
             drop(m);
-            if news.next().await.is_none() {
+            let retry = async {
+                glib::timeout_future(Duration::from_secs(if read.is_ok() { 3600 } else { 2 })).await;
+                true
+            };
+            if !futures_lite::future::or(async { news.next().await.is_some() }, retry).await {
                 return Ok::<(), zbus::Error>(());
             }
         }
@@ -527,6 +539,8 @@ mod tests {
             let log = || calls.lock().unwrap().clone();
             assert!(mainloop::spin_until(Duration::from_secs(5), || log().len() >= 3), "{:?}", log());
             assert_eq!(log(), ["PlayPause", "Next", "SetPosition /track/1 42500000"]);
+            // The fake ignores seeks: the record goes back to where the player says it is.
+            assert!(mainloop::spin_until(Duration::from_secs(5), || media.elapsed() < 10.0), "the ignored seek stuck");
 
             drop(player);
             assert!(mainloop::spin_until(Duration::from_secs(5), || media.app_name().is_none()), "the player outlived its quitting");
@@ -535,6 +549,22 @@ mod tests {
         let _ = daemon.kill();
         let _ = daemon.wait();
         let _ = std::fs::remove_file(cover);
+    }
+
+    #[test]
+    fn finds_a_player_that_names_itself_before_it_is_ready() {
+        let Some((mut daemon, address)) = private_bus() else { return eprintln!("skipped: no dbus-daemon on PATH") };
+        mainloop::in_own_context(|| {
+            let media = MprisMedia::following(connect(address.clone()));
+            let player = zbus::connection::Builder::address(address.as_str()).unwrap().name("org.mpris.MediaPlayer2.slow").unwrap();
+            let player = futures_lite::future::block_on(player.build()).unwrap();
+            mainloop::spin(Duration::from_millis(300));
+            // Only now does it put up its interface, and it says nothing about it.
+            futures_lite::future::block_on(player.object_server().at(PATH, Fake(Arc::default(), String::new()))).unwrap();
+            assert!(mainloop::spin_until(Duration::from_secs(5), || media.has_track()), "the player was never read again");
+        });
+        let _ = daemon.kill();
+        let _ = daemon.wait();
     }
 
     #[test]

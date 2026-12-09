@@ -1,11 +1,10 @@
 //! The default output's volume, for the turntable's knob: WirePlumber's `wpctl` when there is one, PulseAudio's
-//! `pactl` otherwise (PipeWire answers both). One worker thread runs them, so the main loop never waits on a process:
-//! `level` returns the last value read, and `set` hands the newest one to the worker, which skips what a quick turn of
-//! the knob has already passed and otherwise reads the volume again a few times a second, as the keyboard keys and
-//! other apps move it.
+//! `pactl` otherwise (PipeWire answers both). Both run on worker threads, so the main loop never waits on a process:
+//! `level` returns the last value read, and `set` hands the newest one to a writer that skips what a quick turn of the
+//! knob has already passed.
 
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
 /// The level shown, and how many times the knob has set it (a read started before a turn mustn't undo it).
@@ -53,27 +52,28 @@ impl SystemVolume {
         let first = [true, false].into_iter().find_map(|wpctl| read(wpctl).map(|v| (wpctl, v)));
         let level: Level = Arc::new(Mutex::new((first.map(|f| f.1), 0)));
         let Some((wpctl, _)) = first else { return SystemVolume { level, writer: None } };
-        let (tx, rx) = channel::<f64>();
-        let shared = level.clone();
+        // Follows the volume as the keyboard keys and other apps move it, on a thread of its own so a slow read never
+        // holds up a turn of the knob.
+        let shared = Arc::downgrade(&level);
         std::thread::spawn(move || loop {
-            match rx.recv_timeout(Duration::from_millis(400)) {
-                Ok(mut v) => {
-                    // Only the newest of a quick run of turns is worth a process.
-                    while let Ok(newer) = rx.try_recv() {
-                        v = newer;
-                    }
-                    write(wpctl, v);
-                    std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(400));
+            let Some(level) = shared.upgrade() else { return };
+            let turns = level.lock().unwrap().1;
+            let v = read(wpctl);
+            let mut l = level.lock().unwrap();
+            if v.is_some() && l.1 == turns {
+                l.0 = v;
+            }
+        });
+        let (tx, rx) = channel::<f64>();
+        std::thread::spawn(move || {
+            while let Ok(mut v) = rx.recv() {
+                // Only the newest of a quick run of turns is worth a process.
+                while let Ok(newer) = rx.try_recv() {
+                    v = newer;
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    let turns = shared.lock().unwrap().1;
-                    let v = read(wpctl);
-                    let mut l = shared.lock().unwrap();
-                    if v.is_some() && l.1 == turns {
-                        l.0 = v;
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => return,
+                write(wpctl, v);
+                std::thread::sleep(Duration::from_millis(25));
             }
         });
         SystemVolume { level, writer: Some(tx) }
