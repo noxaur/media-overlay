@@ -7,8 +7,8 @@ use objc2::rc::Retained;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearanceCustomization,
-    NSBackingStoreType, NSCursor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel, NSPanel, NSPopUpMenuWindowLevel,
-    NSScreen, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSCursor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel, NSPanel, NSPopUpMenuWindowLevel,
+    NSScreen, NSView, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
 use overlay_core::geom::Point;
@@ -19,7 +19,7 @@ use overlay_draw::Compositor;
 
 use crate::layers::LayerCompositor;
 use crate::menu::pop_up_context_menu;
-use crate::util::{is_dark, key_press, mtm, ns_point, point};
+use crate::util::{is_dark, key_press, mtm, new_panel, ns_point, point, style_panel};
 
 define_class!(
     /// A borderless, transparent, always-on-top panel that may sit partly off screen.
@@ -52,30 +52,8 @@ define_class!(
 impl OverlayPanel {
     fn new(mtm: MainThreadMarker, size: NSSize) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(());
-        let panel: Retained<Self> = unsafe {
-            msg_send![
-                super(this),
-                initWithContentRect: NSRect::new(NSPoint::ZERO, size),
-                styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-                backing: NSBackingStoreType::Buffered,
-                defer: false
-            ]
-        };
-        panel.setOpaque(false);
-        panel.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
-        panel.setHasShadow(false);
-        panel.setLevel(NSFloatingWindowLevel);
-        panel.setFloatingPanel(true);
-        panel.setHidesOnDeactivate(false);
-        panel.setMovable(false);
-        panel.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle,
-        );
-        // The window object outlives hide/show; AppKit must not free it on close.
-        unsafe { panel.setReleasedWhenClosed(false) };
+        let panel: Retained<Self> = new_panel!(this, size);
+        style_panel(&panel, false, NSFloatingWindowLevel, NSWindowCollectionBehavior::empty());
         panel
     }
 }

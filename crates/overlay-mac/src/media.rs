@@ -194,8 +194,12 @@ impl Inner {
     }
 }
 
+fn live(id: u64) -> Option<Rc<Inner>> {
+    LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade))
+}
+
 fn deliver(id: u64, line: String) {
-    let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) else { return };
+    let Some(inner) = live(id) else { return };
     let Ok(obj) = serde_json::from_str::<Value>(&line) else { return };
     let kind = obj.get("type").and_then(Value::as_str);
     // Running again after a restart; an `error` line is the bridge saying it couldn't start.
@@ -210,7 +214,7 @@ fn deliver(id: u64, line: String) {
 
 /// The bridge process ended: try again shortly, like the Swift version.
 fn exited(id: u64, generation: u64) {
-    let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) else { return };
+    let Some(inner) = live(id) else { return };
     if inner.generation.get() != generation {
         return;
     }
@@ -221,7 +225,7 @@ fn exited(id: u64, generation: u64) {
     // Quitting before a word means the library never loaded: retrying won't help, but keep trying anyway.
     inner.trouble.set(Some(if inner.spoke.get() { Trouble::Reconnecting } else { Trouble::NoBridge }));
     on_main_after(2.0, move || {
-        if let Some(inner) = LIVE.with(|l| l.borrow().get(&id).and_then(Weak::upgrade)) {
+        if let Some(inner) = live(id) {
             inner.launch();
         }
     });

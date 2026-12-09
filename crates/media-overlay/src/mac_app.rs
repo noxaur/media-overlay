@@ -1,27 +1,23 @@
 //! The macOS composition root: builds the platform, the model and the controller, and draws the scenes
 //! after every controller frame.
 
-use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
-use overlay_gpu::{Output, Presented, Renderer};
-use overlay_core::geom::{Size, Vector};
+use overlay_core::geom::Size;
 use overlay_core::platform::window_size;
 use overlay_core::{
-    ControllerRef, FeatureFlag, FeatureFlags, NullMedia, OutputVolume, OverlayController, Model, OverlaySurface, Platform,
-    SilentAudio,
+    ControllerRef, FeatureFlag, FeatureFlags, Model, OutputVolume, OverlayController, OverlaySurface as _, Platform as _,
 };
-use overlay_draw::menubar::{draw_icon, MenubarPanel, ICON_SIZE};
 use overlay_draw::scene::draw_overlay;
 use overlay_draw::settings::SettingsView;
 use overlay_draw::{Canvas, Response, ViewEvent};
+use overlay_gpu::{Output, Presented, Renderer};
 use overlay_mac::{CanvasContent, MacPlatform, MacSurface, SystemVolume, ViewContent};
 
-pub fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+use crate::common::{after, flag, fresh_model, new_slot, read, Card, Icon};
 
+pub fn main() {
     if let Some(path) = after("--render-icon") {
         render_icon(&path);
         return;
@@ -30,7 +26,7 @@ pub fn main() {
         render_scene(&path);
         return;
     }
-    if args.iter().any(|a| a == "--print-volume") {
+    if flag("--print-volume") {
         // Reads the system output volume the deck's knob turns (read-only).
         match SystemVolume::new().level() {
             Some(v) => println!("{v:.3}"),
@@ -58,12 +54,7 @@ fn render_icon(path: &str) {
 
 /// A default model ticked a few frames, composited as the overlay shows it: for headless checks of the scenes.
 fn render_scene(path: &str) {
-    let mut model = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
-    // MO_FLAG_vinyl=0 and friends pick the look.
-    model.apply_style_flags();
-    for _ in 0..30 {
-        model.tick(1.0 / 60.0, Vector::ZERO, None, None);
-    }
+    let model = fresh_model();
     let size = window_size();
     let frame = renderer().frame(size, 2.0, &Output::Pixels, |comp| {
         draw_overlay(&model, comp, size);
@@ -77,57 +68,24 @@ fn render_scene(path: &str) {
     img.write_png(std::path::Path::new(path)).expect("write the scene");
 }
 
-/// The controller isn't built yet when the views that read it are, so they reach it through this.
-type Slot = Rc<RefCell<Weak<RefCell<OverlayController>>>>;
-
-/// Reads the controller, unless it is gone or mid-frame (a draw that lands then is skipped; the next frame draws again).
-fn read<R>(slot: &Slot, f: impl FnOnce(&OverlayController) -> R) -> Option<R> {
-    let ctl = slot.borrow().upgrade()?;
-    let guard = ctl.try_borrow().ok()?;
-    Some(f(&guard))
-}
-
-fn write<R>(slot: &Slot, f: impl FnOnce(&mut OverlayController) -> R) -> Option<R> {
-    let ctl = slot.borrow().upgrade()?;
-    let mut guard = ctl.try_borrow_mut().ok()?;
-    Some(f(&mut guard))
-}
-
-/// The menu bar icon: the record, drawn from the model.
-struct IconContent(Slot);
-
-impl CanvasContent for IconContent {
+impl CanvasContent for Icon {
     fn size(&self) -> Size {
-        ICON_SIZE
+        self.size()
     }
     fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        read(&self.0, |c| draw_icon(canvas, &c.model, ICON_SIZE, dark));
+        self.draw(canvas, dark);
     }
 }
 
-/// The dropdown card.
-struct PanelContent {
-    ctl: Slot,
-    card: RefCell<MenubarPanel>,
-}
-
-impl CanvasContent for PanelContent {
+impl CanvasContent for Card {
     fn size(&self) -> Size {
-        self.card.borrow().size()
+        self.size()
     }
     fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        read(&self.ctl, |c| {
-            if let Ok(mut card) = self.card.try_borrow_mut() {
-                card.draw(canvas, &c.model, dark);
-            }
-        });
+        self.draw(canvas, dark, |_, _| {});
     }
     fn event(&self, e: ViewEvent) -> Response {
-        write(&self.ctl, |c| match self.card.try_borrow_mut() {
-            Ok(mut card) => card.event(e, &mut c.model),
-            Err(_) => Response::default(),
-        })
-        .unwrap_or_default()
+        self.event(e)
     }
 }
 
@@ -151,14 +109,14 @@ fn run() {
     }
 
     let platform = Rc::new(MacPlatform::new());
-    let slot: Slot = Rc::new(RefCell::new(Weak::new()));
+    let slot = new_slot();
 
     let mut model = Model::new(platform.make_media(), platform.make_audio());
     model.flags = Rc::new(FeatureFlags::new(platform.preferences()));
     let flags = model.flags.clone();
 
-    platform.set_status_icon(Rc::new(IconContent(slot.clone())));
-    platform.set_status_panel(Rc::new(PanelContent { ctl: slot.clone(), card: RefCell::new(MenubarPanel::new()) }));
+    platform.set_status_icon(Rc::new(Icon(slot.clone())));
+    platform.set_status_panel(Rc::new(Card::new(slot.clone())));
     let f = flags.clone();
     platform.set_prefers_glass(move || f.is_on(FeatureFlag::LIQUID_GLASS));
     platform.set_settings(ViewContent::new(SettingsView::new(flags.clone())));
@@ -217,9 +175,6 @@ fn run() {
     // Dropped only when the app quits.
     drop(controller);
 }
-
-#[allow(dead_code)]
-fn _assert_surface(_: &dyn OverlaySurface, _: &dyn Platform) {}
 
 /// With `MO_FRAME_STATS` set: frames per second and the average time to draw one, every two seconds.
 fn frame_stats(took: std::time::Duration) {

@@ -18,11 +18,11 @@ use overlay_core::platform::{Display, PlatformCapabilities, PreferenceStore, Sta
 use overlay_core::Platform;
 
 use crate::audio::ProcessTapAudio;
-use crate::canvas_view::ContentRef;
+use crate::canvas_view::{ContentRef, RedrawHandle};
 use crate::media::MediaRemoteMedia;
 use crate::settings::MacSettingsWindow;
-use crate::status_item::{MacStatusItem, StatusHandle};
-use crate::status_panel::{MacStatusPanel, PanelHandle, SharedPanel};
+use crate::status_item::MacStatusItem;
+use crate::status_panel::{MacStatusPanel, SharedPanel};
 use crate::util::{mtm, on_main_after, point, rect};
 use crate::volume::SystemVolume;
 
@@ -37,8 +37,8 @@ pub struct MacPlatform {
     prefers_glass: RefCell<Box<dyn Fn() -> bool>>,
     after_frame: Rc<RefCell<Option<AfterFrame>>>,
 
-    status: RefCell<Option<StatusHandle>>,
-    panel: RefCell<Option<PanelHandle>>,
+    status: RefCell<Option<RedrawHandle>>,
+    panel: RefCell<Option<RedrawHandle>>,
     settings: RefCell<Option<MacSettingsWindow>>,
     clock: RefCell<Option<FrameClock>>,
 }
@@ -84,23 +84,25 @@ impl MacPlatform {
     }
 
     pub fn redraw_status_icon(&self) {
-        let alive = self.status.borrow().as_ref().map(|h| h.redraw());
-        if alive == Some(false) {
-            *self.status.borrow_mut() = None;
-        }
+        redraw(&self.status);
     }
 
     pub fn redraw_status_panel(&self) {
-        let alive = self.panel.borrow().as_ref().map(|h| h.redraw());
-        if alive == Some(false) {
-            *self.panel.borrow_mut() = None;
-        }
+        redraw(&self.panel);
     }
 
     pub fn redraw_settings(&self) {
         if let Some(w) = self.settings.borrow().as_ref() {
             w.redraw();
         }
+    }
+}
+
+/// Redraws what `handle` is for, and forgets the handle once that is gone.
+fn redraw(handle: &RefCell<Option<RedrawHandle>>) {
+    let alive = handle.borrow().as_ref().map(|h| h());
+    if alive == Some(false) {
+        *handle.borrow_mut() = None;
     }
 }
 
@@ -166,9 +168,9 @@ impl Platform for MacPlatform {
     fn make_status_panel(&self) -> Option<Box<dyn StatusPanel>> {
         let content = self.status_panel_content.borrow().clone()?;
         let glass = (self.prefers_glass.borrow())();
-        let panel = Rc::new(MacStatusPanel::new(content, glass));
-        *self.panel.borrow_mut() = Some(PanelHandle::new(&panel));
-        Some(Box::new(SharedPanel(panel)))
+        let panel = SharedPanel(Rc::new(MacStatusPanel::new(content, glass)));
+        *self.panel.borrow_mut() = Some(panel.handle());
+        Some(Box::new(panel))
     }
 
     fn has_settings(&self) -> bool {

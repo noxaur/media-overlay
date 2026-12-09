@@ -1,16 +1,16 @@
 //! The dropdown under the menu bar icon: a borderless panel with a glass or frosted background and a drawn card on it.
 
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSColor, NSEvent, NSImage, NSImageResizingMode, NSPanel,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSColor, NSEvent, NSImage, NSImageResizingMode, NSPanel,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSWindowAnimationBehavior, NSPopUpMenuWindowLevel,
 };
 use objc2_foundation::{NSEdgeInsets, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use overlay_core::geom::{Point, Size};
@@ -18,8 +18,8 @@ use overlay_core::platform::{with_input, InputRef, StatusPanel};
 use overlay_core::KeyPress;
 use objc2_quartz_core::CAMediaTimingFunction;
 
-use crate::canvas_view::{CanvasView, ContentRef};
-use crate::util::{key_press, mtm};
+use crate::canvas_view::{CanvasView, ContentRef, RedrawHandle};
+use crate::util::{key_press, mtm, new_panel, style_panel};
 
 pub struct PanelIvars {
     input: RefCell<Option<InputRef>>,
@@ -63,32 +63,10 @@ define_class!(
 impl DropdownPanel {
     fn new(mtm: MainThreadMarker, size: NSSize) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(PanelIvars { input: RefCell::new(None) });
-        let panel: Retained<Self> = unsafe {
-            msg_send![
-                super(this),
-                initWithContentRect: NSRect::new(NSPoint::ZERO, size),
-                styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-                backing: NSBackingStoreType::Buffered,
-                defer: false
-            ]
-        };
-        panel.setOpaque(false);
-        panel.setBackgroundColor(Some(&NSColor::clearColor()));
-        panel.setHasShadow(true);
         // Just under the record's window (pop-up menu level), so the record drops in on top of the card.
-        panel.setLevel(objc2_app_kit::NSPopUpMenuWindowLevel - 1);
-        panel.setFloatingPanel(true);
-        panel.setHidesOnDeactivate(false);
-        panel.setMovable(false);
-        panel.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
-        panel.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle
-                | NSWindowCollectionBehavior::Transient,
-        );
-        unsafe { panel.setReleasedWhenClosed(false) };
+        let panel: Retained<Self> = new_panel!(this, size);
+        style_panel(&panel, true, NSPopUpMenuWindowLevel - 1, NSWindowCollectionBehavior::Transient);
+        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         panel
     }
 
@@ -104,10 +82,6 @@ pub struct MacStatusPanel {
     size: Size,
     hiding: Rc<Cell<bool>>,
 }
-
-/// A handle for redrawing the card each frame without owning the panel.
-#[derive(Clone)]
-pub struct PanelHandle(Weak<MacStatusPanel>);
 
 impl MacStatusPanel {
     pub fn new(content: ContentRef, glass: bool) -> MacStatusPanel {
@@ -169,28 +143,39 @@ impl Drop for MacStatusPanel {
     }
 }
 
-impl StatusPanel for MacStatusPanel {
+/// The controller owns the panel as a `Box<dyn StatusPanel>`; the platform keeps a handle to the same panel.
+pub struct SharedPanel(pub Rc<MacStatusPanel>);
+
+impl SharedPanel {
+    /// A handle the platform keeps to redraw the card each frame without owning the panel.
+    pub fn handle(&self) -> RedrawHandle {
+        let panel = Rc::downgrade(&self.0);
+        Box::new(move || panel.upgrade().map(|p| p.redraw()).is_some())
+    }
+}
+
+impl StatusPanel for SharedPanel {
     fn set_input(&self, input: InputRef) {
-        self.view.set_input(input.clone());
-        *self.panel.ivars().input.borrow_mut() = Some(input);
+        self.0.view.set_input(input.clone());
+        *self.0.panel.ivars().input.borrow_mut() = Some(input);
     }
 
     fn is_visible(&self) -> bool {
-        self.panel.isVisible() && !self.hiding.get()
+        self.0.panel.isVisible() && !self.0.hiding.get()
     }
 
     fn show(&self, top_center: Point) {
-        self.hiding.set(false);
-        let origin = NSPoint::new((top_center.x - self.size.width / 2.0).round(), (top_center.y - self.size.height).round());
-        let was_visible = self.panel.isVisible();
-        self.panel.setFrameOrigin(origin);
+        self.0.hiding.set(false);
+        let origin = NSPoint::new((top_center.x - self.0.size.width / 2.0).round(), (top_center.y - self.0.size.height).round());
+        let was_visible = self.0.panel.isVisible();
+        self.0.panel.setFrameOrigin(origin);
         if !was_visible {
-            self.panel.setAlphaValue(0.0);
+            self.0.panel.setAlphaValue(0.0);
         }
-        self.panel.orderFrontRegardless();
-        self.panel.makeKeyWindow();
-        self.view.redraw();
-        let panel = self.panel.clone();
+        self.0.panel.orderFrontRegardless();
+        self.0.panel.makeKeyWindow();
+        self.0.view.redraw();
+        let panel = self.0.panel.clone();
         let anim = RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
             let ctx = unsafe { ctx.as_ref() };
             ctx.setDuration(0.16);
@@ -203,11 +188,11 @@ impl StatusPanel for MacStatusPanel {
     }
 
     fn hide(&self) {
-        if !self.panel.isVisible() || self.hiding.get() {
+        if !self.0.panel.isVisible() || self.0.hiding.get() {
             return;
         }
-        self.hiding.set(true);
-        let panel = self.panel.clone();
+        self.0.hiding.set(true);
+        let panel = self.0.panel.clone();
         let anim = RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
             let ctx = unsafe { ctx.as_ref() };
             ctx.setDuration(0.14);
@@ -216,7 +201,7 @@ impl StatusPanel for MacStatusPanel {
             })));
             panel.animator().setAlphaValue(0.0);
         });
-        let (panel, hiding) = (self.panel.clone(), self.hiding.clone());
+        let (panel, hiding) = (self.0.panel.clone(), self.0.hiding.clone());
         let done = RcBlock::new(move || {
             if hiding.get() {
                 panel.orderOut(None);
@@ -224,38 +209,5 @@ impl StatusPanel for MacStatusPanel {
             }
         });
         NSAnimationContext::runAnimationGroup_completionHandler(&anim, Some(&done));
-    }
-}
-
-impl PanelHandle {
-    pub fn new(p: &Rc<MacStatusPanel>) -> PanelHandle {
-        PanelHandle(Rc::downgrade(p))
-    }
-    pub fn redraw(&self) -> bool {
-        match self.0.upgrade() {
-            Some(p) => {
-                p.redraw();
-                true
-            }
-            None => false,
-        }
-    }
-}
-
-/// The controller owns the panel as a `Box<dyn StatusPanel>`; the platform keeps a handle to the same panel.
-pub struct SharedPanel(pub Rc<MacStatusPanel>);
-
-impl StatusPanel for SharedPanel {
-    fn set_input(&self, input: InputRef) {
-        self.0.set_input(input)
-    }
-    fn is_visible(&self) -> bool {
-        self.0.is_visible()
-    }
-    fn show(&self, top_center: Point) {
-        self.0.show(top_center)
-    }
-    fn hide(&self) {
-        self.0.hide()
     }
 }
