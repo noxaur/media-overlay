@@ -98,6 +98,12 @@ pub fn even_stops(colors: &[Color]) -> Vec<Stop> {
     colors.iter().enumerate().map(|(i, c)| stop(i as f64 / n as f64, *c)).collect()
 }
 
+/// `count + 1` evenly spaced stops whose colour comes from `f(u)`, `u` the offset (0...1): a ring's colours
+/// sampled at angle `u` of a turn.
+pub fn sampled_stops(count: usize, f: impl Fn(f64) -> Color) -> Vec<Stop> {
+    (0..=count).map(|i| stop(i as f64 / count as f64, f(i as f64 / count as f64))).collect()
+}
+
 /// Colour worked out per pixel by scene code, for surfaces no gradient can describe (a record's grooves
 /// catching the light, brushed metal). The renderer calls it once per run of pixels it fills.
 pub trait SpanShader {
@@ -533,35 +539,45 @@ impl Path {
     // Shorthands.
 
     pub fn circle(c: Point, r: f64) -> Path {
-        let mut p = Path::new();
-        p.add_circle(c, r);
-        p
+        std::mem::take(Path::new().add_circle(c, r))
     }
     pub fn ellipse(r: Rect) -> Path {
-        let mut p = Path::new();
-        p.add_ellipse(r);
-        p
+        std::mem::take(Path::new().add_ellipse(r))
     }
     pub fn rect(r: Rect) -> Path {
-        let mut p = Path::new();
-        p.add_rect(r);
-        p
+        std::mem::take(Path::new().add_rect(r))
     }
     pub fn rounded_rect(r: Rect, radius: f64, continuous: bool) -> Path {
-        let mut p = Path::new();
-        p.add_rounded_rect(r, radius, continuous);
-        p
+        std::mem::take(Path::new().add_rounded_rect(r, radius, continuous))
     }
     pub fn polyline(pts: &[Point]) -> Path {
-        let mut p = Path::new();
-        p.add_lines(pts);
+        std::mem::take(Path::new().add_lines(pts))
+    }
+
+    /// A polyline's outline as a closed shape, to fill (or blur): `half(i)` is half its width at point `i`,
+    /// and the ends are butt.
+    pub fn ribbon(pts: &[Point], half: impl Fn(usize) -> f64) -> Path {
+        let n = pts.len();
+        let (mut left, mut right) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        for i in 0..n {
+            let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let len = dx.hypot(dy).max(1e-9);
+            let hw = half(i);
+            let (nx, ny) = (-dy / len * hw, dx / len * hw);
+            left.push(pt(pts[i].x + nx, pts[i].y + ny));
+            right.push(pt(pts[i].x - nx, pts[i].y - ny));
+        }
+        let mut p = Path::polyline(&left);
+        for q in right.iter().rev() {
+            p.line_to(*q);
+        }
+        p.close();
         p
     }
     /// A filled ring: fill it with `FillRule::EvenOdd`. `inner` is the inner radius as a fraction of `r`.
     pub fn ring(c: Point, r: f64, inner: f64) -> Path {
-        let mut p = Path::circle(c, r);
-        p.add_circle(c, r * inner);
-        p
+        std::mem::take(Path::circle(c, r).add_circle(c, r * inner))
     }
 
     /// Rough bounds (control points included).

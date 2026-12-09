@@ -1,6 +1,8 @@
 //! The floating record: shadow on the desk, the tilted disc (CD or vinyl turntable) with its scribble halo,
 //! and the tab it leaves on a screen edge.
 
+use std::sync::Mutex;
+
 use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::math::smoothstep;
 use overlay_core::{metrics, Dock, Model};
@@ -27,9 +29,46 @@ pub(crate) fn pose(m: &Model, center: Point, view: Size, pump: f64, scale: f64) 
     t.then(&Transform3D::translate(m.bob.width, m.bob.height, 0.0)).then(&Transform3D::scale_about(center, scale))
 }
 
-/// A key for a layer whose pixels depend only on `values`.
-fn content_key(values: &[f64]) -> u64 {
-    values.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, v| (h ^ v.to_bits()).wrapping_mul(0x0100_0000_01B3))
+/// Folds `v` into the hash `h`, for keys naming what a layer or a kept picture was drawn from.
+pub(crate) fn mix(h: u64, v: u64) -> u64 {
+    (h.rotate_left(7) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// `v` to the nearest `1/per`, as hash input: values closer than that give the same key.
+pub(crate) fn snap(v: f64, per: f64) -> u64 {
+    (v * per).round() as i64 as u64
+}
+
+/// A few kept results (a cover adjusted, a grain), the oldest dropped first.
+pub(crate) struct Lru<K, V> {
+    cap: usize,
+    items: Mutex<Vec<(K, V)>>,
+}
+
+impl<K: PartialEq, V: Clone> Lru<K, V> {
+    pub const fn new(cap: usize) -> Self {
+        Lru { cap, items: Mutex::new(Vec::new()) }
+    }
+
+    pub fn get(&self, key: &K) -> Option<V> {
+        self.items.lock().unwrap().iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
+    pub fn put(&self, key: K, v: V) {
+        let mut items = self.items.lock().unwrap();
+        if items.len() >= self.cap {
+            items.remove(0);
+        }
+        items.push((key, v));
+    }
+
+    pub fn get_or(&self, key: K, make: impl FnOnce() -> V) -> V {
+        self.get(&key).unwrap_or_else(|| {
+            let v = make();
+            self.put(key, v.clone());
+            v
+        })
+    }
 }
 
 /// Draws one frame of the overlay window (`size` is `metrics::WINDOW_WIDTH` × `WINDOW_HEIGHT`) as layers, back to front.
@@ -66,7 +105,7 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
             .opacity(shadow_opacity)
             // Where it falls, how strongly and how large are all the layer's transform and opacity: its pixels
             // only change with the blur, so they are drawn once per blur, not every frame.
-            .key(content_key(&[blur, d, center.x, center.y]));
+            .key([blur, d, center.x, center.y].iter().fold(0, |h, v| mix(h, v.to_bits())));
         comp.layer(&spec, &mut |c| {
             let ellipse = Path::ellipse(Rect::from_center(center, Size::new(d * 0.96, d * 0.93)));
             c.fill_blurred(&ellipse, Color::rgb(0.02, 0.03, 0.08), blur);

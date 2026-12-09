@@ -11,8 +11,9 @@ use overlay_core::{v3, Model, Vec3};
 use super::surface::{profile, Lighting as SurfaceLight, Vinyl};
 use super::label::{draw_cover_tinted, draw_dust, draw_printed_label};
 use super::util::*;
+use crate::scene::{mix, snap};
 use crate::canvas::Canvas;
-use crate::paint::{stop, BlendMode, Color, CustomPaint, FillRule, Paint, Path, Stop};
+use crate::paint::{sampled_stops, BlendMode, Color, CustomPaint, FillRule, Paint, Path, Stop};
 use std::rc::Rc;
 
 /// The disc's diameter in points.
@@ -69,39 +70,30 @@ pub fn draw_record(c: &mut dyn Canvas, m: &Model, n: Vec3) {
 /// record's turn is left out of the spinning parts: their layers turn them.)
 pub fn part_key(m: &Model, n: Vec3, part: Part) -> u64 {
     let light = &m.light;
-    let mut h = 0x84222325CBF29CE4u64 ^ (part as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let mut f = |v: f64| h = (h ^ ((v * 4096.0).round() as i64 as u64)).wrapping_mul(0x0100_0000_01B3).rotate_left(5);
     let (d, col) = (light.direction, light.color);
-    let dream = if part == Part::Top { (crate::scene::dream::cover(m) * 64.0).round() / 64.0 } else { 0.0 };
-    for v in [d.x, d.y, d.z, col.x, col.y, col.z, light.intensity, light.ambient, m.picture_disc as u8 as f64, dream] {
-        f(v);
+    let mut h = mix(0, part as u64);
+    let mut f = |v: f64, per: f64| h = mix(h, snap(v, per));
+    for v in [d.x, d.y, d.z, col.x, col.y, col.z, light.intensity, light.ambient, m.picture_disc as u8 as f64] {
+        f(v, 4096.0);
     }
-    match part {
-        // The platter and the record's edge only slide with the tilt (by three points at most), so a
-        // sixty-fourth of the normal (a twentieth of a point) is as fine as anyone could see.
-        Part::Base => {
-            for v in [n.x, n.y] {
-                f((v * 64.0).round() / 64.0);
-            }
-        }
-        Part::Surface => {
-            for v in [n.x, n.y, n.z] {
-                f(v);
-            }
-        }
-        _ => {}
+    f(if part == Part::Top { crate::scene::dream::cover(m) } else { 0.0 }, 64.0);
+    // The platter and the record's edge only slide with the tilt (by three points at most), so a
+    // sixty-fourth of the normal (a twentieth of a point) is as fine as anyone could see.
+    let (tilt, per): (&[f64], f64) = match part {
+        Part::Base => (&[n.x, n.y], 64.0),
+        Part::Surface => (&[n.x, n.y, n.z], 4096.0),
+        _ => (&[], 1.0),
+    };
+    for v in tilt {
+        f(*v, per);
     }
     if matches!(part, Part::Surface | Part::Print | Part::Label) {
-        // The track: its words, its cover and the grooves cut for it.
-        let art = crate::scene::cover::art_id(&m.info);
-        // Hashed as two fields with a strong hash: the label shows both, so no two tracks may look alike here.
-        let words = {
-            use std::hash::{Hash, Hasher};
-            let mut s = std::collections::hash_map::DefaultHasher::new();
-            (&m.info.artist, &m.info.title).hash(&mut s);
-            s.finish()
-        };
-        h = (h ^ words).wrapping_mul(0x0100_0000_01B3) ^ art;
+        // The track: its words, its cover and the grooves cut for it. Hashed as two fields with a strong hash:
+        // the label shows both, so no two tracks may look alike here.
+        use std::hash::{Hash, Hasher};
+        let mut s = std::collections::hash_map::DefaultHasher::new();
+        (&m.info.artist, &m.info.title).hash(&mut s);
+        h = mix(mix(h, s.finish()), crate::scene::cover::art_id(&m.info));
     }
     h
 }
@@ -208,17 +200,13 @@ fn draw_spindle(c: &mut dyn Canvas, lc: f64, ls: f64, i: f64) {
 
 /// Polished aluminium: bright arcs facing the light and opposite it, darker between.
 fn metal_stops(center: f64, strength: f64, tint: Color) -> Vec<Stop> {
-    let count = 72;
-    (0..=count)
-        .map(|i| {
-            let a = i as f64 / count as f64 * TAU;
-            let near = remainder(a - center, TAU);
-            let far = remainder(a - center - std::f64::consts::PI, TAU);
-            let w = (-near * near / 0.12).exp() + 0.65 * (-far * far / 0.12).exp();
-            let v = 0.30 + 0.30 * w * strength + 0.02 * (a * 9.0).sin();
-            stop(i as f64 / count as f64, gray(v.min(1.0)).multiply(tint))
-        })
-        .collect()
+    sampled_stops(72, |u| {
+        let a = u * TAU;
+        let near = remainder(a - center, TAU);
+        let far = remainder(a - center - std::f64::consts::PI, TAU);
+        let w = (-near * near / 0.12).exp() + 0.65 * (-far * far / 0.12).exp();
+        gray((0.30 + 0.30 * w * strength + 0.02 * (a * 9.0).sin()).min(1.0)).multiply(tint)
+    })
 }
 
 /// A ring round the origin painted like a conic gradient from angle 0, as `n` short arcs of solid colour.

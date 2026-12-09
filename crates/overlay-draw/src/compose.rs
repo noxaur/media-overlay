@@ -9,8 +9,8 @@
 use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::platform::MenuEntry;
 
-use crate::canvas::Canvas;
-use crate::paint::{Affine, BlendMode, Color, FillRule, Paint, Path};
+use crate::canvas::{fill, Canvas};
+use crate::paint::{Affine, BlendMode, Color, FillRule, Path};
 
 /// A 4×4 transform acting on row vectors `[x y z 1]` (CATransform3D's layout), in scene points (y down).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,61 +122,32 @@ impl Transform3D {
     /// shifts the layer's apparent centre; the point at the centre lands slightly off.
     pub fn affine_fit(&self, r: Rect) -> Affine {
         let (c, rad) = (r.center(), r.width.min(r.height) / 2.0);
-        let (mut n, mut sx, mut sy, mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        let mut rhs = [[0.0f64; 3]; 2]; // for each output axis: [Σx·o, Σy·o, Σo]
+        // The samples sit symmetrically about the centre, so the normal equations come apart: each of the
+        // two axes' slopes is its own ratio, and the offset is the mean.
+        let (mut n, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+        let (mut sx, mut sy) = ([0.0; 2], [0.0; 2]); // Σx·o and Σy·o for each output axis
+        let mut so = [0.0; 2];
         let k = 12;
         for i in 0..=k {
             for j in 0..=k {
-                let p = pt(c.x + (i as f64 / k as f64 * 2.0 - 1.0) * rad, c.y + (j as f64 / k as f64 * 2.0 - 1.0) * rad);
-                if p.distance(c) > rad {
+                let (x, y) = ((i as f64 / k as f64 * 2.0 - 1.0) * rad, (j as f64 / k as f64 * 2.0 - 1.0) * rad);
+                if x.hypot(y) > rad {
                     continue;
                 }
-                let o = self.apply(p);
-                let (x, y) = (p.x - c.x, p.y - c.y);
+                let o = self.apply(pt(c.x + x, c.y + y));
                 n += 1.0;
-                sx += x;
-                sy += y;
                 sxx += x * x;
-                sxy += x * y;
                 syy += y * y;
                 for (a, v) in [o.x, o.y].into_iter().enumerate() {
-                    rhs[a][0] += x * v;
-                    rhs[a][1] += y * v;
-                    rhs[a][2] += v;
+                    sx[a] += x * v;
+                    sy[a] += y * v;
+                    so[a] += v;
                 }
             }
         }
-        // Solve [sxx sxy sx; sxy syy sy; sx sy n] · [a c t] = rhs by Cramer's rule.
-        let m = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]];
-        let det3 = |m: [[f64; 3]; 3]| {
-            m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-        };
-        let det = det3(m);
-        if det.abs() < 1e-9 {
-            return self.affine_at(c);
-        }
-        let solve = |b: [f64; 3]| {
-            let mut out = [0.0; 3];
-            for col in 0..3 {
-                let mut mm = m;
-                for row in 0..3 {
-                    mm[row][col] = b[row];
-                }
-                out[col] = det3(mm) / det;
-            }
-            out
-        };
-        let (ox, oy) = (solve(rhs[0]), solve(rhs[1]));
-        // x' = a·(x - cx) + c·(y - cy) + tx  →  express with absolute coordinates.
-        Affine {
-            a: ox[0],
-            b: oy[0],
-            c: ox[1],
-            d: oy[1],
-            tx: ox[2] - ox[0] * c.x - ox[1] * c.y,
-            ty: oy[2] - oy[0] * c.x - oy[1] * c.y,
-        }
+        // x' = a·x + c·y + t about the centre, as absolute coordinates.
+        let (a, b, cc, d) = (sx[0] / sxx, sx[1] / sxx, sy[0] / syy, sy[1] / syy);
+        Affine { a, b, c: cc, d, tx: so[0] / n - a * c.x - cc * c.y, ty: so[1] / n - b * c.x - d * c.y }
     }
 
     /// Exactly a 2D affine map (no perspective, nothing out of plane).
@@ -230,7 +201,7 @@ pub trait Compositor {
     fn shapes(&mut self, spec: &LayerSpec, shapes: &[(Path, Color)]) {
         self.layer(spec, &mut |c| {
             for (path, color) in shapes {
-                c.fill(path, FillRule::NonZero, &Paint::Solid(*color));
+                fill(c, path, *color);
             }
         });
     }

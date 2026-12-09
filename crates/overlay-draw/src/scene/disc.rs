@@ -2,14 +2,15 @@
 //!
 
 use std::f64::consts::PI;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::math::{remainder, v3};
 use overlay_core::{Model, Vec3};
 
 use crate::canvas::{Canvas, Font, Image};
-use crate::paint::{stop, BlendMode, Color, FillRule, Paint, Path, Shadow, Stop, StrokeStyle};
+use crate::paint::{sampled_stops, stop, BlendMode, Color, FillRule, Paint, Path, Shadow, Stop, StrokeStyle};
+use crate::scene::Lru;
 use crate::scene::cover::{self, adjusted, cover_image, draw_image_fill, grain_image};
 
 /// The disc's surface normal for a tilt (degrees about each axis), for lighting.
@@ -44,18 +45,8 @@ fn adjust_color(col: Color, saturation: f64, contrast: f64) -> Color {
 
 /// Covers are printed with a bit more punch; adjusting pixels costs, so the result is kept per image.
 fn printed(img: &Image) -> Image {
-    static CACHE: OnceLock<Mutex<Vec<(u64, Image)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    if let Some((_, out)) = cache.lock().unwrap().iter().find(|(id, _)| *id == img.id) {
-        return out.clone();
-    }
-    let out = adjusted(&shrunk(img, 768), 1.25, 1.08);
-    let mut c = cache.lock().unwrap();
-    if c.len() >= 4 {
-        c.remove(0);
-    }
-    c.push((img.id, out.clone()));
-    out
+    static CACHE: Lru<u64, Image> = Lru::new(4);
+    CACHE.get_or(img.id, || adjusted(&shrunk(img, 768), 1.25, 1.08))
 }
 
 /// Box-filters a big cover down so its longest side is at most `max` pixels.
@@ -125,39 +116,31 @@ fn draw_label(c: &mut dyn Canvas, m: &Model, ctr: Point, d: f64) {
 }
 
 fn rainbow_stops(center: f64, phase: f64, strength: f64) -> Vec<Stop> {
-    let count = 64;
     let width = 0.42;
-    (0..=count)
-        .map(|i| {
-            let a = i as f64 / count as f64 * 2.0 * PI;
-            let (mut best, mut hue) = (0.0, 0.0);
-            for cc in [center, center + PI] {
-                let d = remainder(a - cc, 2.0 * PI);
-                let w = (-(d * d) / (2.0 * width * width)).exp();
-                if w > best {
-                    best = w;
-                    hue = (d / width * 0.35 + 0.5 + phase) % 1.0;
-                }
+    sampled_stops(64, |u| {
+        let a = u * 2.0 * PI;
+        let (mut best, mut hue) = (0.0, 0.0);
+        for cc in [center, center + PI] {
+            let d = remainder(a - cc, 2.0 * PI);
+            let w = (-(d * d) / (2.0 * width * width)).exp();
+            if w > best {
+                best = w;
+                hue = (d / width * 0.35 + 0.5 + phase) % 1.0;
             }
-            if hue < 0.0 {
-                hue += 1.0;
-            }
-            stop(i as f64 / count as f64, Color::hsb(hue, 0.75, 1.0).opacity(best * strength))
-        })
-        .collect()
+        }
+        if hue < 0.0 {
+            hue += 1.0;
+        }
+        Color::hsb(hue, 0.75, 1.0).opacity(best * strength)
+    })
 }
 
 fn rim_stops(center: f64, color: Color, strength: f64) -> Vec<Stop> {
-    let count = 48;
-    (0..=count)
-        .map(|i| {
-            let a = i as f64 / count as f64 * 2.0 * PI;
-            let d = remainder(a - center, 2.0 * PI);
-            let w = (-(d * d) / 0.5).exp();
-            let col = if w > 0.08 { color.opacity(0.95 * w * strength) } else { Color::BLACK.opacity(0.18 * (1.0 - w)) };
-            stop(i as f64 / count as f64, col)
-        })
-        .collect()
+    sampled_stops(48, |u| {
+        let d = remainder(u * 2.0 * PI - center, 2.0 * PI);
+        let w = (-(d * d) / 0.5).exp();
+        if w > 0.08 { color.opacity(0.95 * w * strength) } else { Color::BLACK.opacity(0.18 * (1.0 - w)) }
+    })
 }
 
 /// Draws the CD, `d` points across, centred on `ctr`. `n` is its surface normal (see `surface_normal`).

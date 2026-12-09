@@ -1,10 +1,8 @@
 //! The paper label, printed like a real one: the cover in the middle, a black ring round it with the
 //! song, artist, speed and side set along the edge. Plus the cover with SwiftUI's `.saturation`, and the dust.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use overlay_core::geom::{pt, Rect};
@@ -14,6 +12,7 @@ use overlay_core::SplitMix;
 use super::util::*;
 use crate::canvas::{Canvas, Font, Image};
 use crate::paint::{BlendMode, Color, FillRule, Path};
+use crate::scene::Lru;
 use crate::scene::cover::{adjusted, cover_image, default_cover, draw_image_fill};
 
 /// The cover with `.saturation(s)` applied, scaled to fill `rect` (the caller clips it).
@@ -26,10 +25,7 @@ pub fn draw_cover_saturated(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, sa
 /// tint into the kept pixels costs nothing per frame, where a multiply over the drawn cover is a second pass.
 pub fn draw_cover_tinted(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, saturation: f64, tint: Color) {
     /// Tinted covers by (source, saturation, tint).
-    type Tinted = Vec<((u64, u32, u32), Image)>;
-    thread_local! {
-        static CACHE: RefCell<Tinted> = const { RefCell::new(Vec::new()) };
-    }
+    static CACHE: Lru<(u64, u32, u32), Image> = Lru::new(6);
     let (src, fill_rect) = match cover_image(info) {
         Some(img) => (img, true),
         None => (default_cover().clone(), false),
@@ -38,19 +34,10 @@ pub fn draw_cover_tinted(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, satur
     let q = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
     let tint_key = (q(tint.r) << 16) | (q(tint.g) << 8) | q(tint.b);
     let key = (src.id, (saturation * 1000.0) as u32, tint_key);
-    let img = CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if let Some((_, img)) = c.iter().find(|(k, _)| *k == key) {
-            return img.clone();
-        }
+    let img = CACHE.get_or(key, || {
         // Cropped square once here, so a spinning cover needs no clip (a turning clip is a new mask every frame).
         let src = if fill_rect && rect.width == rect.height { square(&src) } else { src.clone() };
-        let img = tinted(&adjusted(&src, saturation, 1.0), [q(tint.r), q(tint.g), q(tint.b)]);
-        if c.len() >= 6 {
-            c.remove(0);
-        }
-        c.push((key, img.clone()));
-        img
+        tinted(&adjusted(&src, saturation, 1.0), [q(tint.r), q(tint.g), q(tint.b)])
     });
     if fill_rect {
         draw_image_fill(c, &img, rect);
@@ -165,23 +152,9 @@ fn layout(c: &mut dyn Canvas, info: &TrackInfo, big_r: f64) -> Ring {
     Ring { glyph_size: set_fs, font_size: fs, ascent, descent, glyphs, dots }
 }
 
-fn ring_for(c: &mut dyn Canvas, info: &TrackInfo, big_r: f64) -> Rc<Ring> {
-    thread_local! {
-        static CACHE: RefCell<HashMap<(String, String), Rc<Ring>>> = RefCell::new(HashMap::new());
-    }
-    let key = (info.title.clone(), info.artist.clone());
-    if let Some(r) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
-        return r;
-    }
-    let r = Rc::new(layout(c, info, big_r));
-    CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() >= 8 {
-            c.clear();
-        }
-        c.insert(key, r.clone());
-    });
-    r
+fn ring_for(c: &mut dyn Canvas, info: &TrackInfo, big_r: f64) -> Arc<Ring> {
+    static CACHE: Lru<(String, String), Arc<Ring>> = Lru::new(8);
+    CACHE.get_or((info.title.clone(), info.artist.clone()), || Arc::new(layout(c, info, big_r)))
 }
 
 /// The label of diameter `d`, around the origin and not yet rotated. On a picture disc the middle is a window
@@ -190,23 +163,20 @@ fn ring_for(c: &mut dyn Canvas, info: &TrackInfo, big_r: f64) -> Rc<Ring> {
 pub fn draw_printed_label(c: &mut dyn Canvas, info: &TrackInfo, d: f64, picture_diameter: Option<f64>, tint: Color) {
     // The print only changes with the track, so it is drawn once and stamped (turned) every frame;
     // the arc of text alone cost a third of the frame.
-    thread_local! {
-        static CACHE: std::cell::RefCell<Option<(String, crate::canvas::Image)>> = const { std::cell::RefCell::new(None) };
-    }
+    static CACHE: Lru<String, Image> = Lru::new(1);
     let art = crate::scene::cover::art_id(info);
     // The light's tint is baked in (to the nearest 1/256, so it only redraws when that shows), where a
     // multiply over the turning label would be a second pass every frame.
     let q = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
     let tint_q = [q(tint.r), q(tint.g), q(tint.b)];
     let key = format!("{}:{}|{}|{art}|{d}|{picture_diameter:?}|{}|{tint_q:?}", info.title.len(), info.title, info.artist, c.pixel_scale());
-    let cached = CACHE.with(|cc| cc.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, img)| img.clone()));
-    let image = cached.or_else(|| {
+    let image = CACHE.get(&key).or_else(|| {
         let img = c.snapshot(d, d, &mut |o: &mut dyn Canvas| {
             o.translate(d / 2.0, d / 2.0);
             draw_print(o, info, d, picture_diameter);
         })?;
         let img = tinted(&img, tint_q);
-        CACHE.with(|cc| *cc.borrow_mut() = Some((key, img.clone())));
+        CACHE.put(key, img.clone());
         Some(img)
     });
     c.save();

@@ -4,7 +4,10 @@
 //! so it looks the same every time it's drawn, until something about it changes and it's drawn again.
 //!
 
+use std::collections::HashMap;
 use std::f64::consts::PI;
+use std::hash::Hash;
+use std::time::Instant;
 
 use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::SplitMix;
@@ -49,9 +52,6 @@ pub fn hand_baseline(top: f64, size: f64) -> f64 {
 
 // MARK: outlines
 
-/// One stretch of the outline: its length, and where a distance along it lands.
-type Seg<'a> = (f64, Box<dyn Fn(f64) -> Point + 'a>);
-
 /// A rounded rectangle traced by hand, as points along the line.
 pub fn outline(rect: Rect, radius: f64, seed: u64, wobble: f64) -> Vec<Point> {
     let r = radius.min(rect.width / 2.0).min(rect.height / 2.0);
@@ -66,28 +66,26 @@ pub fn outline(rect: Rect, radius: f64, seed: u64, wobble: f64) -> Vec<Point> {
     let corner = |c: Point, a: f64| pt(c.x + a.cos() * r, c.y + a.sin() * r);
 
     // Clockwise from the top-left corner's end, in screen coordinates (y down).
+    let lengths = [w, arc, h, arc, w, arc, h, arc];
+    let at = |i: usize, d: f64| match i {
+        0 => pt(rect.min_x() + r + d, rect.min_y()),
+        1 => corner(pt(rect.max_x() - r, rect.min_y() + r), -PI / 2.0 + d / rr),
+        2 => pt(rect.max_x(), rect.min_y() + r + d),
+        3 => corner(pt(rect.max_x() - r, rect.max_y() - r), d / rr),
+        4 => pt(rect.max_x() - r - d, rect.max_y()),
+        5 => corner(pt(rect.min_x() + r, rect.max_y() - r), PI / 2.0 + d / rr),
+        6 => pt(rect.min_x(), rect.max_y() - r - d),
+        _ => corner(pt(rect.min_x() + r, rect.min_y() + r), PI + d / rr),
+    };
     let point = |s: f64| -> Point {
-        let mut s = s % perimeter;
-        if s < 0.0 {
-            s += perimeter;
-        }
-        let segs: [Seg; 8] = [
-            (w, Box::new(|d| pt(rect.min_x() + r + d, rect.min_y()))),
-            (arc, Box::new(|d| corner(pt(rect.max_x() - r, rect.min_y() + r), -PI / 2.0 + d / rr))),
-            (h, Box::new(|d| pt(rect.max_x(), rect.min_y() + r + d))),
-            (arc, Box::new(|d| corner(pt(rect.max_x() - r, rect.max_y() - r), d / rr))),
-            (w, Box::new(|d| pt(rect.max_x() - r - d, rect.max_y()))),
-            (arc, Box::new(|d| corner(pt(rect.min_x() + r, rect.max_y() - r), PI / 2.0 + d / rr))),
-            (h, Box::new(|d| pt(rect.min_x(), rect.max_y() - r - d))),
-            (arc, Box::new(|d| corner(pt(rect.min_x() + r, rect.min_y() + r), PI + d / rr))),
-        ];
-        for (length, at) in &segs {
+        let mut s = s.rem_euclid(perimeter);
+        for (i, length) in lengths.iter().enumerate() {
             if s <= *length {
-                return at(s);
+                return at(i, s);
             }
             s -= length;
         }
-        segs[0].1(0.0)
+        at(0, 0.0)
     };
 
     let mut rng = SplitMix::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D).wrapping_add(7));
@@ -118,44 +116,20 @@ pub fn outline(rect: Rect, radius: f64, seed: u64, wobble: f64) -> Vec<Point> {
         .collect()
 }
 
-pub fn path(pts: &[Point]) -> Path {
-    Path::polyline(pts)
-}
-
 /// A pen line that's thin at both ends and fuller in the middle, like the halo's strokes.
 pub fn tapered(pts: &[Point], width: f64) -> Path {
     if pts.len() <= 2 {
-        return path(pts);
+        return Path::polyline(pts);
     }
-    let n = pts.len() - 1;
-    let mut left = Vec::with_capacity(pts.len());
-    let mut right = Vec::with_capacity(pts.len());
-    for i in 0..=n {
-        let a = pts[i.saturating_sub(1)];
-        let b = pts[(i + 1).min(n)];
-        let (mut nx, mut ny) = (-(b.y - a.y), b.x - a.x);
-        let len = nx.hypot(ny).max(0.0001);
-        nx /= len;
-        ny /= len;
-        let u = i as f64 / n as f64;
-        let half = width / 2.0 * (PI * u).sin().max(0.0).powf(0.5);
-        left.push(pt(pts[i].x + nx * half, pts[i].y + ny * half));
-        right.push(pt(pts[i].x - nx * half, pts[i].y - ny * half));
-    }
-    let mut p = Path::new();
-    p.add_lines(&left);
-    for q in right.iter().rev() {
-        p.line_to(*q);
-    }
-    p.close();
-    p
+    let n = (pts.len() - 1) as f64;
+    Path::ribbon(pts, |i| width / 2.0 * (PI * (i as f64 / n)).sin().max(0.0).powf(0.5))
 }
 
 /// A box drawn twice over, the second pass lighter, the way a pen goes round a shape.
 pub fn sketch_box(rect: Rect, radius: f64, seed: u64, wobble: f64, passes: u32) -> Path {
-    let mut p = path(&outline(rect, radius, seed, wobble));
+    let mut p = Path::polyline(&outline(rect, radius, seed, wobble));
     if passes > 1 {
-        p.add_path(&path(&outline(rect.inset(0.6, 0.6), radius, seed.wrapping_add(101), wobble * 0.8)));
+        p.add_path(&Path::polyline(&outline(rect.inset(0.6, 0.6), radius, seed.wrapping_add(101), wobble * 0.8)));
     }
     p
 }
@@ -331,6 +305,49 @@ impl Spr {
     pub fn settled(&self) -> bool {
         (self.x - self.target).abs() < 1e-3 && self.v.abs() < 1e-2
     }
+}
+
+/// How far each control is pressed in (0...1), springing: shared by the card and the settings page.
+pub struct Presses<K>(HashMap<K, Spr>);
+
+impl<K> Default for Presses<K> {
+    fn default() -> Self {
+        Presses(HashMap::new())
+    }
+}
+
+impl<K: Copy + Eq + Hash> Presses<K> {
+    /// Lets go of everything, and presses `k` in (if any).
+    pub fn press(&mut self, k: Option<K>) {
+        for s in self.0.values_mut() {
+            s.target = 0.0;
+        }
+        if let Some(k) = k {
+            self.0.entry(k).or_insert_with(|| Spr::new(0.0, 0.2, 0.65)).target = 1.0;
+        }
+    }
+
+    pub fn step(&mut self, dt: f64) {
+        for s in self.0.values_mut() {
+            s.step(dt);
+        }
+        self.0.retain(|_, s| !(s.settled() && s.target == 0.0));
+    }
+
+    pub fn settled(&self) -> bool {
+        self.0.values().all(Spr::settled)
+    }
+
+    /// How far `k` is pressed in.
+    pub fn get(&self, k: &K) -> f64 {
+        self.0.get(k).map_or(0.0, |s| s.x)
+    }
+}
+
+/// Seconds since `last` (at most a tenth, so a stall doesn't leap), and `last` set to now.
+pub fn lap(last: &mut Option<Instant>) -> f64 {
+    let now = Instant::now();
+    last.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f64().min(0.1))
 }
 
 #[cfg(test)]
