@@ -20,16 +20,3 @@ pub fn write_scene_png(path: &str, size: overlay_core::geom::Size, scale: f64, s
 pub fn image(width: f64, height: f64, scale: f64, draw: impl FnOnce(&mut dyn Canvas)) -> Option<Image> {
     crate::gpu::with(|g| g.image(width, height, scale, draw)).flatten()
 }
-
-/// Premultiplied RGBA as Cairo's ARGB32 (premultiplied BGRA in memory on little-endian machines).
-pub fn argb32(img: &Image) -> Vec<u8> {
-    let mut out = img.pixels.as_ref().clone();
-    for p in out.as_chunks_mut::<4>().0.iter_mut() {
-        if cfg!(target_endian = "little") {
-            p.swap(0, 2);
-        } else {
-            p.rotate_right(1);
-        }
-    }
-    out
-}

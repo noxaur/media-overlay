@@ -1,672 +1,410 @@
-//! A StatusNotifierItem (the freedesktop/KDE tray protocol) with a com.canonical.dbusmenu menu, served over
-//! D-Bus with GIO. Waybar, the Omarchy shell (Quickshell), KDE and most GNOME tray extensions show these.
+//! The record's home in the tray: a StatusNotifierItem (the freedesktop/KDE tray protocol, with a dbusmenu menu)
+//! whose icon is the spinning record, drawn by the app. Waybar, the Omarchy shell (Quickshell), KDE and most GNOME
+//! tray extensions show these. Left click drops the record out of the bar, right click shows the core's menu.
 //!
-//! The item owns a bus name, exports `/StatusNotifierItem` and `/MenuBar`, and registers itself with the
-//! StatusNotifierWatcher whenever one is on the bus. Everything runs on the GLib main loop.
+//! ksni serves the item on a D-Bus connection and thread of its own, and registers it with the
+//! StatusNotifierWatcher whenever one is on the bus. What the host does comes back to the main loop over a
+//! channel; what the item shows is pushed to ksni from the main loop.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::future::Future;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
-use gio::prelude::*;
-use gio::{BusNameWatcherFlags, BusType, DBusCallFlags, DBusConnection, DBusMethodInvocation, DBusNodeInfo};
-use glib::prelude::ToVariant;
-use glib::{Variant, VariantTy};
+use ksni::menu::{CheckmarkItem, StandardItem};
+use ksni::{Handle, MenuItem, TrayMethods};
+use overlay_core::geom::{pt, Point};
+use overlay_core::platform::{Action, MenuEntry, MenuKind, Platform, StatusAreaItem};
 
-const ITEM_PATH: &str = "/StatusNotifierItem";
-const MENU_PATH: &str = "/MenuBar";
-const ITEM_IFACE: &str = "org.kde.StatusNotifierItem";
-const MENU_IFACE: &str = "com.canonical.dbusmenu";
-const WATCHER: &str = "org.kde.StatusNotifierWatcher";
-/// Separators get ids from here up, so they never clash with the rows the core numbers from 1.
-const SEPARATOR_BASE: i32 = 100_000;
+use crate::mainloop;
+use crate::platform::LinuxPlatform;
 
-const SNI_XML: &str = "<node><interface name='org.kde.StatusNotifierItem'>\
-<property name='Category' type='s' access='read'/>\
-<property name='Id' type='s' access='read'/>\
-<property name='Title' type='s' access='read'/>\
-<property name='Status' type='s' access='read'/>\
-<property name='WindowId' type='i' access='read'/>\
-<property name='IconName' type='s' access='read'/>\
-<property name='IconPixmap' type='a(iiay)' access='read'/>\
-<property name='OverlayIconName' type='s' access='read'/>\
-<property name='AttentionIconName' type='s' access='read'/>\
-<property name='ToolTip' type='(sa(iiay)ss)' access='read'/>\
-<property name='ItemIsMenu' type='b' access='read'/>\
-<property name='Menu' type='o' access='read'/>\
-<method name='ContextMenu'><arg name='x' type='i' direction='in'/><arg name='y' type='i' direction='in'/></method>\
-<method name='Activate'><arg name='x' type='i' direction='in'/><arg name='y' type='i' direction='in'/></method>\
-<method name='SecondaryActivate'><arg name='x' type='i' direction='in'/><arg name='y' type='i' direction='in'/></method>\
-<method name='Scroll'><arg name='delta' type='i' direction='in'/><arg name='orientation' type='s' direction='in'/></method>\
-<signal name='NewTitle'/><signal name='NewIcon'/><signal name='NewAttentionIcon'/>\
-<signal name='NewOverlayIcon'/><signal name='NewToolTip'/>\
-<signal name='NewStatus'><arg name='status' type='s'/></signal>\
-</interface></node>";
+/// The pixmap's side. The host scales it to its slot.
+const ICON_PIXELS: u32 = 64;
+/// The icon is redrawn this often (seconds): a few times a second is enough for a slowly turning record.
+const ICON_PERIOD: f64 = 0.2;
+const TITLE: &str = "Media Overlay";
 
-const MENU_XML: &str = "<node><interface name='com.canonical.dbusmenu'>\
-<property name='Version' type='u' access='read'/>\
-<property name='TextDirection' type='s' access='read'/>\
-<property name='Status' type='s' access='read'/>\
-<property name='IconThemePath' type='as' access='read'/>\
-<method name='GetLayout'><arg type='i' name='parentId' direction='in'/><arg type='i' name='recursionDepth' direction='in'/>\
-<arg type='as' name='propertyNames' direction='in'/><arg type='u' name='revision' direction='out'/>\
-<arg type='(ia{sv}av)' name='layout' direction='out'/></method>\
-<method name='GetGroupProperties'><arg type='ai' name='ids' direction='in'/><arg type='as' name='propertyNames' direction='in'/>\
-<arg type='a(ia{sv})' name='properties' direction='out'/></method>\
-<method name='GetProperty'><arg type='i' name='id' direction='in'/><arg type='s' name='name' direction='in'/>\
-<arg type='v' name='value' direction='out'/></method>\
-<method name='Event'><arg type='i' name='id' direction='in'/><arg type='s' name='eventId' direction='in'/>\
-<arg type='v' name='data' direction='in'/><arg type='u' name='timestamp' direction='in'/></method>\
-<method name='EventGroup'><arg type='a(isvu)' name='events' direction='in'/><arg type='ai' name='idErrors' direction='out'/></method>\
-<method name='AboutToShow'><arg type='i' name='id' direction='in'/><arg type='b' name='needUpdate' direction='out'/></method>\
-<method name='AboutToShowGroup'><arg type='ai' name='ids' direction='in'/><arg type='ai' name='updatesNeeded' direction='out'/>\
-<arg type='ai' name='idErrors' direction='out'/></method>\
-<signal name='ItemsPropertiesUpdated'><arg type='a(ia{sv})' name='updatedProps'/><arg type='a(ia{s})' name='removedProps'/></signal>\
-<signal name='LayoutUpdated'><arg type='u' name='revision'/><arg type='i' name='parent'/></signal>\
-<signal name='ItemActivationRequested'><arg type='i' name='id'/><arg type='u' name='timestamp'/></signal>\
-</interface></node>";
-
-// MARK: menu rows
+/// What the tray host did, for the main loop.
+#[derive(Debug, PartialEq)]
+enum Event {
+    Activate(i32, i32),
+    SecondaryActivate,
+    /// The menu row at this index was chosen.
+    Menu(usize),
+    MenuAboutToShow,
+}
 
 /// One row of the flat menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MenuRow {
-    pub id: i32,
-    pub label: String,
-    pub enabled: bool,
-    /// None: not a toggle. Some(checked).
-    pub toggle: Option<bool>,
-    pub separator: bool,
+#[derive(Clone, Debug, PartialEq)]
+enum Row {
+    Separator,
+    Label(String),
+    Action { label: String, checked: bool },
 }
 
-impl MenuRow {
-    pub fn separator(index: usize) -> MenuRow {
-        MenuRow { id: SEPARATOR_BASE + index as i32, label: String::new(), enabled: false, toggle: None, separator: true }
+/// The item as ksni serves it: whatever the main loop last pushed.
+struct Sni {
+    icon: Vec<ksni::Icon>,
+    tooltip: (String, String),
+    rows: Vec<Row>,
+    events: async_channel::Sender<Event>,
+}
+
+impl Sni {
+    fn send(&self, e: Event) {
+        let _ = self.events.try_send(e);
     }
 }
 
-/// A row's dbusmenu properties.
-fn row_props_map(r: &MenuRow) -> HashMap<String, Variant> {
-    let mut p: HashMap<String, Variant> = HashMap::new();
-    if r.separator {
-        p.insert("type".into(), "separator".to_variant());
-    } else {
-        p.insert("label".into(), r.label.to_variant());
-        p.insert("enabled".into(), r.enabled.to_variant());
-        if let Some(checked) = r.toggle {
-            p.insert("toggle-type".into(), "checkmark".to_variant());
-            p.insert("toggle-state".into(), i32::from(checked).to_variant());
-        }
-    }
-    p.insert("visible".into(), true.to_variant());
-    p
-}
-
-/// A row's dbusmenu properties as an `a{sv}`.
-fn row_props(r: &MenuRow) -> Variant {
-    row_props_map(r).to_variant()
-}
-
-/// `(ia{sv}av)`: a row with no children.
-fn row_layout(r: &MenuRow) -> Variant {
-    Variant::tuple_from_iter([r.id.to_variant(), row_props(r), Vec::<Variant>::new().to_variant()])
-}
-
-/// `(ia{sv}av)`: the root, with every row under it.
-fn root_layout(rows: &[MenuRow]) -> Variant {
-    let mut p: HashMap<String, Variant> = HashMap::new();
-    p.insert("children-display".into(), "submenu".to_variant());
-    let kids: Vec<Variant> = rows.iter().map(row_layout).collect();
-    Variant::tuple_from_iter([0i32.to_variant(), p.to_variant(), kids.to_variant()])
-}
-
-/// `(ia{sv})` for each of `rows`.
-fn group_properties(rows: &[&MenuRow]) -> Variant {
-    let items = rows.iter().map(|r| Variant::tuple_from_iter([r.id.to_variant(), row_props(r)]));
-    let array = Variant::array_from_iter_with_type(VariantTy::new("(ia{sv})").unwrap(), items);
-    Variant::tuple_from_iter([array])
-}
-
-/// Cairo's premultiplied ARGB32 words into the tray protocol's straight-alpha A, R, G, B bytes.
-pub fn argb_to_straight(argb: &[u8], width: usize, height: usize, stride: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(width * height * 4);
-    for y in 0..height {
-        for x in 0..width {
-            let v = u32::from_ne_bytes(argb[y * stride + x * 4..][..4].try_into().unwrap());
-            let (a, mut r, mut g, mut b) = (v >> 24, (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
-            if a > 0 && a < 255 {
-                r = (r * 255 / a).min(255);
-                g = (g * 255 / a).min(255);
-                b = (b * 255 / a).min(255);
-            }
-            out.extend_from_slice(&[a as u8, r as u8, g as u8, b as u8]);
-        }
-    }
-    out
-}
-
-// MARK: the item
-
-/// What the host asks of the item. Each runs on the main loop, with no borrows held.
-pub struct Callbacks {
-    /// Left click. x and y are what the host passed, often 0.
-    pub activate: Box<dyn Fn(i32, i32)>,
-    /// Middle click.
-    pub secondary_activate: Box<dyn Fn(i32, i32)>,
-    /// delta, horizontal
-    pub scroll: Box<dyn Fn(i32, bool)>,
-    /// The host is about to show the menu: refresh it with `set_menu` now.
-    pub menu_about_to_show: Box<dyn Fn()>,
-    /// A menu row was chosen.
-    pub menu_clicked: Box<dyn Fn(i32)>,
-    /// The tray host (the watcher) accepted the item (true) or went away (false).
-    pub host_changed: Box<dyn Fn(bool)>,
-}
-
-impl Default for Callbacks {
-    fn default() -> Self {
-        Callbacks {
-            activate: Box::new(|_, _| {}),
-            secondary_activate: Box::new(|_, _| {}),
-            scroll: Box::new(|_, _| {}),
-            menu_about_to_show: Box::new(|| {}),
-            menu_clicked: Box::new(|_| {}),
-            host_changed: Box::new(|_| {}),
-        }
-    }
-}
-
-struct Pixmap {
-    width: i32,
-    height: i32,
-    /// A, R, G, B, straight alpha.
-    argb: Vec<u8>,
-}
-
-struct State {
-    id: String,
-    title: String,
-    status: String,
-    tip_title: String,
-    tip_body: String,
-    icon: Option<Pixmap>,
-    rows: Vec<MenuRow>,
-    revision: u32,
-    registered: bool,
-}
-
-struct Inner {
-    bus: DBusConnection,
-    bus_name: String,
-    state: RefCell<State>,
-    callbacks: Callbacks,
-    regs: RefCell<Vec<gio::RegistrationId>>,
-    watcher: RefCell<Option<gio::WatcherId>>,
-    /// Cancels a registration call still in flight when the item goes away.
-    cancel: gio::Cancellable,
-}
-
-pub struct Tray {
-    inner: Rc<Inner>,
-}
-
-thread_local! {
-    static COUNTER: Cell<u32> = const { Cell::new(0) };
-}
-
-impl Tray {
-    /// Exports the item on the session bus. None when there is no session bus.
-    pub fn new(id: &str, title: &str, callbacks: Callbacks) -> Option<Tray> {
-        let bus = match gio::bus_get_sync(BusType::Session, gio::Cancellable::NONE) {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("media-overlay: no session bus: {e}");
-                return None;
-            }
-        };
-        Tray::on(bus, id, title, callbacks)
+impl ksni::Tray for Sni {
+    fn id(&self) -> String {
+        "media-overlay".into()
     }
 
-    pub fn on(bus: DBusConnection, id: &str, title: &str, callbacks: Callbacks) -> Option<Tray> {
-        let n = COUNTER.with(|c| {
-            c.set(c.get() + 1);
-            c.get()
-        });
-        let inner = Rc::new(Inner {
-            bus: bus.clone(),
-            bus_name: format!("{ITEM_IFACE}-{}-{n}", std::process::id()),
-            state: RefCell::new(State {
-                id: id.into(),
-                title: title.into(),
-                status: "Active".into(),
-                tip_title: String::new(),
-                tip_body: String::new(),
-                icon: None,
-                rows: Vec::new(),
-                revision: 1,
-                registered: false,
-            }),
-            callbacks,
-            regs: RefCell::new(Vec::new()),
-            watcher: RefCell::new(None),
-            cancel: gio::Cancellable::new(),
-        });
-        let tray = Tray { inner };
-        if let Err(e) = tray.export() {
-            eprintln!("media-overlay: could not export the tray item: {e}");
-            return None;
-        }
-        Some(tray)
+    fn title(&self) -> String {
+        TITLE.into()
     }
 
-    fn export(&self) -> Result<(), glib::Error> {
-        let inner = &self.inner;
-        export_object(inner, ITEM_PATH, SNI_XML, item_method, item_property)?;
-        export_object(inner, MENU_PATH, MENU_XML, menu_method, menu_property)?;
-
-        // Our own name, so hosts can find the item by it. (Asked for directly: gio-rs's own-name helper
-        // panics inside a C callback when the bus goes away.)
-        let weak = Rc::downgrade(inner);
-        call_bus(&inner.bus, "RequestName", (inner.bus_name.as_str(), 0u32), Some(&inner.cancel), move |result| {
-            let Some(i) = weak.upgrade() else { return };
-            match result {
-                Ok(_) => watch_for_host(&i),
-                Err(e) if e.matches(gio::IOErrorEnum::Cancelled) => {}
-                Err(e) => eprintln!("media-overlay: could not take the tray bus name: {e}"),
-            }
-        });
-        Ok(())
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.icon.clone()
     }
 
-    /// The bus name the item registered under.
-    pub fn bus_name(&self) -> &str {
-        &self.inner.bus_name
+    fn tool_tip(&self) -> ksni::ToolTip {
+        let title = if self.tooltip.0.is_empty() { TITLE.into() } else { self.tooltip.0.clone() };
+        ksni::ToolTip { title, description: self.tooltip.1.clone(), ..Default::default() }
     }
 
-    /// True once a watcher has accepted the item.
-    pub fn is_registered(&self) -> bool {
-        self.inner.state.borrow().registered
+    fn activate(&mut self, x: i32, y: i32) {
+        self.send(Event::Activate(x, y));
     }
 
-    /// The icon, as Cairo ARGB32 pixels (premultiplied, host byte order). Announced only when it changed.
-    pub fn set_icon(&self, width: i32, height: i32, stride: i32, argb: &[u8]) {
-        if width <= 0 || height <= 0 || argb.len() < (stride * height) as usize {
-            return;
-        }
-        let straight = argb_to_straight(argb, width as usize, height as usize, stride as usize);
-        {
-            let mut s = self.inner.state.borrow_mut();
-            if s.icon.as_ref().is_some_and(|p| p.width == width && p.height == height && p.argb == straight) {
-                return;
-            }
-            s.icon = Some(Pixmap { width, height, argb: straight });
-        }
-        self.inner.emit(ITEM_PATH, ITEM_IFACE, "NewIcon", None);
+    fn secondary_activate(&mut self, _: i32, _: i32) {
+        self.send(Event::SecondaryActivate);
     }
 
-    pub fn set_tooltip(&self, title: &str, body: &str) {
-        {
-            let mut s = self.inner.state.borrow_mut();
-            if s.tip_title == title && s.tip_body == body {
-                return;
-            }
-            s.tip_title = title.into();
-            s.tip_body = body.into();
-        }
-        self.inner.emit(ITEM_PATH, ITEM_IFACE, "NewToolTip", None);
+    fn menu_about_to_show(&mut self) {
+        self.send(Event::MenuAboutToShow);
     }
 
-    /// Replaces the whole (flat) menu, telling the host only when something changed.
-    pub fn set_menu(&self, rows: Vec<MenuRow>) {
-        let revision = {
-            let mut s = self.inner.state.borrow_mut();
-            if s.rows == rows {
-                return;
-            }
-            s.rows = rows;
-            s.revision += 1;
-            s.revision
-        };
-        self.inner.emit(MENU_PATH, MENU_IFACE, "LayoutUpdated", Some(&(revision, 0i32).to_variant()));
-    }
-}
-
-impl Drop for Tray {
-    fn drop(&mut self) {
-        let inner = &self.inner;
-        inner.cancel.cancel();
-        if let Some(w) = inner.watcher.borrow_mut().take() {
-            gio::bus_unwatch_name(w);
-        }
-        // Let go of the name now, not whenever the connection closes.
-        call_bus(&inner.bus, "ReleaseName", (inner.bus_name.as_str(),), None, |_| {});
-        for r in inner.regs.borrow_mut().drain(..) {
-            let _ = inner.bus.unregister_object(r);
-        }
-    }
-}
-
-impl Inner {
-    fn emit(&self, path: &str, iface: &str, signal: &str, args: Option<&Variant>) {
-        let _ = self.bus.emit_signal(None, path, iface, signal, args);
-    }
-}
-
-/// Registers `path` on the bus as the interface `xml` describes, its calls going to `method` and `prop`.
-fn export_object(
-    inner: &Rc<Inner>,
-    path: &str,
-    xml: &str,
-    method: fn(&Rc<Inner>, &str, &Variant, DBusMethodInvocation),
-    prop: fn(&Rc<Inner>, &str) -> Variant,
-) -> Result<(), glib::Error> {
-    let iface = DBusNodeInfo::for_xml(xml)?.interfaces().iter().next().expect("one interface").clone();
-    let (weak, w2) = (Rc::downgrade(inner), Rc::downgrade(inner));
-    let reg = inner
-        .bus
-        .register_object(path, &iface)
-        .method_call(move |_, _, _, _, name, params, inv| {
-            if let Some(i) = weak.upgrade() {
-                method(&i, name, &params, inv);
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        let rows = self.rows.iter().enumerate();
+        rows.map(|(i, row)| {
+            let activate = Box::new(move |s: &mut Sni| s.send(Event::Menu(i)));
+            match row {
+                Row::Separator => MenuItem::Separator,
+                Row::Label(label) => StandardItem { label: label.clone(), enabled: false, ..Default::default() }.into(),
+                Row::Action { label, checked: true } => CheckmarkItem { label: label.clone(), checked: true, activate, ..Default::default() }.into(),
+                Row::Action { label, .. } => StandardItem { label: label.clone(), activate, ..Default::default() }.into(),
             }
         })
-        .property(move |_, _, _, _, name| w2.upgrade().map(|i| prop(&i, name)).unwrap_or_else(|| "".to_variant()))
-        .build()?;
-    inner.regs.borrow_mut().push(reg);
-    Ok(())
-}
-
-/// A call to the bus daemon itself.
-fn call_bus(
-    bus: &DBusConnection,
-    method: &str,
-    args: impl ToVariant,
-    cancel: Option<&gio::Cancellable>,
-    done: impl FnOnce(Result<Variant, glib::Error>) + 'static,
-) {
-    let (dest, path) = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
-    bus.call(Some(dest), path, dest, method, Some(&args.to_variant()), None, DBusCallFlags::NONE, -1, cancel, done);
-}
-
-// MARK: registering with the watcher
-
-fn watch_for_host(inner: &Rc<Inner>) {
-    if inner.watcher.borrow().is_some() {
-        return;
+        .collect()
     }
-    let (appeared, vanished) = (Rc::downgrade(inner), Rc::downgrade(inner));
-    let id = gio::bus_watch_name_on_connection(
-        &inner.bus,
-        WATCHER,
-        BusNameWatcherFlags::NONE,
-        move |conn, _, _| {
-            if let Some(i) = appeared.upgrade() {
-                register(&i, &conn);
-            }
-        },
-        move |_, _| {
-            if let Some(i) = vanished.upgrade() {
-                let was = std::mem::replace(&mut i.state.borrow_mut().registered, false);
-                if was {
-                    (i.callbacks.host_changed)(false);
+}
+
+/// Premultiplied RGBA into the tray protocol's straight-alpha A, R, G, B bytes.
+fn straight_argb(rgba: &[u8]) -> Vec<u8> {
+    let pixel = |p: &[u8; 4]| {
+        let a = u32::from(p[3]);
+        let c = |v: u8| if a == 0 || a == 255 { v } else { (u32::from(v) * 255 / a).min(255) as u8 };
+        [p[3], c(p[0]), c(p[1]), c(p[2])]
+    };
+    rgba.as_chunks::<4>().0.iter().flat_map(pixel).collect()
+}
+
+/// The core's menu entries as rows, with the action behind each row.
+fn rows(entries: &[MenuEntry]) -> (Vec<Row>, Vec<Option<Action>>) {
+    entries
+        .iter()
+        .map(|e| match &e.kind {
+            MenuKind::Separator => (Row::Separator, None),
+            MenuKind::Label => (Row::Label(e.title.clone()), None),
+            MenuKind::Action(run) => (Row::Action { label: e.title.clone(), checked: e.checked }, Some(run.clone())),
+        })
+        .unzip()
+}
+
+fn spawn_local(f: impl Future<Output = ()> + 'static) {
+    mainloop::init();
+    glib::MainContext::ref_thread_default().spawn_local(f);
+}
+
+/// Serves `sni` on the session bus, handing its handle to `served` (None when there is no session bus).
+fn serve(sni: Sni, served: impl FnOnce(Option<Handle<Sni>>) + 'static) {
+    // A watcher (the tray host) may come later, or go and come back: ksni registers with it whenever it is there.
+    spawn_local(async move {
+        let handle = sni.assume_sni_available(true).spawn().await;
+        if let Err(e) = &handle {
+            eprintln!("media-overlay: could not put the record in the tray: {e}");
+        }
+        served(handle.ok());
+    });
+}
+
+pub(crate) struct TrayItem {
+    me: Weak<TrayItem>,
+    platform: Weak<LinuxPlatform>,
+    handle: RefCell<Option<Handle<Sni>>>,
+    /// What ksni was last given, so only changes are pushed.
+    shown: RefCell<Shown>,
+    on_click: RefCell<Option<Rc<dyn Fn()>>>,
+    on_context_menu: RefCell<Option<MenuProvider>>,
+    /// The action behind each menu row.
+    actions: RefCell<Vec<Option<Action>>>,
+    highlighted: Cell<bool>,
+    /// Where the icon was last clicked. Wayland can't tell us where the bar put it, so before the first
+    /// click this is a guess: the top-right of the focused monitor, where Omarchy and Waybar keep the tray.
+    clicked_at: Cell<Option<Point>>,
+    last_icon: Cell<f64>,
+    /// What the renderer draws the icon under.
+    gpu_id: Cell<&'static str>,
+}
+
+type MenuProvider = Rc<dyn Fn() -> Vec<MenuEntry>>;
+/// The icon's pixels, the tooltip and the menu rows.
+type Shown = (Vec<u8>, (String, String), Vec<Row>);
+
+/// What the controller holds; dropping it takes the icon out of the tray.
+pub(crate) struct TrayHandle(pub Rc<TrayItem>);
+
+impl TrayItem {
+    pub fn new(platform: Weak<LinuxPlatform>) -> Option<Rc<TrayItem>> {
+        let item = Rc::new_cyclic(|me| TrayItem {
+            me: me.clone(),
+            platform,
+            handle: RefCell::new(None),
+            shown: RefCell::default(),
+            on_click: RefCell::new(None),
+            on_context_menu: RefCell::new(None),
+            actions: RefCell::new(Vec::new()),
+            highlighted: Cell::new(false),
+            clicked_at: Cell::new(None),
+            last_icon: Cell::new(-1.0),
+            gpu_id: Cell::new(""),
+        });
+        let (tx, rx) = async_channel::unbounded();
+        let me = item.me.clone();
+        mainloop::listen(rx, move |e| me.upgrade().map(|i| i.heard(e)).is_some());
+        let me = item.me.clone();
+        serve(Sni { icon: Vec::new(), tooltip: Default::default(), rows: Vec::new(), events: tx }, move |handle| {
+            let Some(h) = handle else { return };
+            // Out of the tray already: take the item off the bus again.
+            let Some(i) = me.upgrade() else { return drop(h.shutdown()) };
+            *i.handle.borrow_mut() = Some(h);
+            i.last_icon.set(-1.0);
+            i.refresh_menu();
+        });
+        let view: Rc<dyn crate::gpu::GpuView> = item.clone();
+        item.gpu_id.set(crate::gpu::register(Rc::downgrade(&view)));
+        Some(item)
+    }
+
+    fn heard(&self, e: Event) {
+        match e {
+            Event::Activate(x, y) => self.activated(x, y),
+            Event::SecondaryActivate => self.click(),
+            Event::MenuAboutToShow => self.refresh_menu(),
+            // Later, not inside this dispatch: an action may take the record out of the tray and free it.
+            Event::Menu(i) => {
+                if let Some(run) = self.actions.borrow().get(i).cloned().flatten() {
+                    mainloop::after(Duration::ZERO, move || run());
                 }
             }
-        },
-    );
-    *inner.watcher.borrow_mut() = Some(id);
-}
+        }
+    }
 
-fn register(inner: &Rc<Inner>, conn: &DBusConnection) {
-    let weak: Weak<Inner> = Rc::downgrade(inner);
-    conn.call(
-        Some(WATCHER),
-        "/StatusNotifierWatcher",
-        WATCHER,
-        "RegisterStatusNotifierItem",
-        Some(&(inner.bus_name.as_str(),).to_variant()),
-        None,
-        DBusCallFlags::NONE,
-        -1,
-        Some(&inner.cancel),
-        move |result| {
-            // Cancelled: the item is gone.
-            let Some(i) = weak.upgrade() else { return };
-            match result {
-                Ok(_) => {
-                    i.state.borrow_mut().registered = true;
-                    (i.callbacks.host_changed)(true);
+    /// Hands ksni what changed. Nothing is remembered before the item is on the bus, so it all goes once it is.
+    fn push(&self, icon: Option<Vec<u8>>, tooltip: Option<(String, String)>, rows: Option<Vec<Row>>) {
+        let Some(handle) = self.handle.borrow().clone() else { return };
+        let mut shown = self.shown.borrow_mut();
+        let icon = icon.filter(|v| *v != shown.0).inspect(|v| shown.0 = v.clone());
+        let tooltip = tooltip.filter(|v| *v != shown.1).inspect(|v| shown.1 = v.clone());
+        let rows = rows.filter(|v| *v != shown.2).inspect(|v| shown.2 = v.clone());
+        if icon.is_none() && tooltip.is_none() && rows.is_none() {
+            return;
+        }
+        spawn_local(async move {
+            handle
+                .update(move |s| {
+                    if let Some(data) = icon {
+                        s.icon = vec![ksni::Icon { width: ICON_PIXELS as i32, height: ICON_PIXELS as i32, data }];
+                    }
+                    if let Some(t) = tooltip {
+                        s.tooltip = t;
+                    }
+                    if let Some(r) = rows {
+                        s.rows = r;
+                    }
+                })
+                .await;
+        });
+    }
+
+    fn click(&self) {
+        // Later: the click may take the record out of the tray and free this item.
+        let f = self.on_click.borrow().clone();
+        if let Some(f) = f {
+            mainloop::after(Duration::ZERO, move || f());
+        }
+    }
+
+    fn activated(&self, x: i32, y: i32) {
+        if let Some(p) = self.platform.upgrade() {
+            // The host's coordinates are usually 0, 0 (Quickshell, Waybar); the pointer is on the icon right now.
+            if x != 0 || y != 0 {
+                self.clicked_at.set(Some(p.screen_space().to_core(pt(f64::from(x), f64::from(y)))));
+            } else if p.tracks_pointer_globally() {
+                let mut at = p.mouse_location();
+                // Centre it on the bar, whatever height the click landed at.
+                if let Some(d) = p.display_at(at) {
+                    if let Some(bar) = d.menu_bar_bottom {
+                        at.y = bar + (d.frame.max_y() - bar) / 2.0;
+                    }
                 }
-                Err(e) if e.matches(gio::IOErrorEnum::Cancelled) => {}
-                Err(e) => eprintln!("media-overlay: tray registration failed: {e}"),
-            }
-        },
-    );
-}
-
-// MARK: org.kde.StatusNotifierItem
-
-fn item_method(inner: &Rc<Inner>, method: &str, params: &Variant, inv: DBusMethodInvocation) {
-    // Reply first: a callback may take the whole record out of the tray.
-    inv.return_value(None);
-    let cb = &inner.callbacks;
-    match method {
-        "Activate" | "SecondaryActivate" => {
-            let (x, y) = params.get::<(i32, i32)>().unwrap_or((0, 0));
-            if method == "Activate" {
-                (cb.activate)(x, y)
-            } else {
-                (cb.secondary_activate)(x, y)
+                self.clicked_at.set(Some(at));
             }
         }
-        "Scroll" => {
-            let (delta, orientation) = params.get::<(i32, String)>().unwrap_or((0, String::new()));
-            (cb.scroll)(delta, orientation.eq_ignore_ascii_case("horizontal"));
+        self.click();
+    }
+
+    fn refresh_menu(&self) {
+        let provider = self.on_context_menu.borrow().clone();
+        let (rows, actions) = rows(&provider.map(|f| f()).unwrap_or_default());
+        *self.actions.borrow_mut() = actions;
+        self.push(None, None, Some(rows));
+    }
+
+    /// Called every frame by the platform; redraws the icon (and refreshes the menu) a few times a second.
+    pub fn frame(&self, now: f64) {
+        let last = self.last_icon.get();
+        if last >= 0.0 && now - last < ICON_PERIOD {
+            return;
         }
-        // ContextMenu: the host shows the dbusmenu itself.
-        _ => {}
+        self.last_icon.set(now);
+        let Some(platform) = self.platform.upgrade() else { return };
+        let Some(content) = platform.tray_content() else { return };
+        self.push(None, Some(content.tooltip()), None);
+        // The menu too, so a host that shows it straight away shows it current. Later: not inside the frame.
+        let me = self.me.clone();
+        mainloop::after(Duration::ZERO, move || me.upgrade().into_iter().for_each(|i| i.refresh_menu()));
+
+        // Drawn with the GPU's next batch, and handed to the tray once it is done.
+        crate::gpu::request(self.gpu_id.get());
     }
 }
 
-fn pixmaps(icon: &Option<Pixmap>) -> Variant {
-    let list: Vec<(i32, i32, Vec<u8>)> = icon.iter().map(|p| (p.width, p.height, p.argb.clone())).collect();
-    list.to_variant()
-}
-
-fn item_property(inner: &Rc<Inner>, prop: &str) -> Variant {
-    let s = inner.state.borrow();
-    match prop {
-        "Category" => "ApplicationStatus".to_variant(),
-        "Id" => s.id.to_variant(),
-        "Title" => s.title.to_variant(),
-        "Status" => s.status.to_variant(),
-        "WindowId" => 0i32.to_variant(),
-        "IconName" | "OverlayIconName" | "AttentionIconName" => "".to_variant(),
-        "IconPixmap" => pixmaps(&s.icon),
-        "ToolTip" => {
-            let title = if s.tip_title.is_empty() { &s.title } else { &s.tip_title };
-            Variant::tuple_from_iter([String::new().to_variant(), pixmaps(&None), title.to_variant(), s.tip_body.to_variant()])
+impl Drop for TrayItem {
+    fn drop(&mut self) {
+        if let Some(h) = self.handle.take() {
+            // Asked now; the bus name goes as soon as ksni's thread gets to it.
+            drop(h.shutdown());
         }
-        "ItemIsMenu" => false.to_variant(),
-        "Menu" => glib::variant::ObjectPath::try_from(MENU_PATH).expect("a valid path").to_variant(),
-        _ => "".to_variant(),
     }
 }
 
-// MARK: com.canonical.dbusmenu
+/// The icon keeps its own proportions, centred in a square of `ICON_PIXELS`; the host scales the square.
+impl crate::gpu::GpuView for TrayItem {
+    fn frame(&self) -> Option<(overlay_core::geom::Size, f64)> {
+        let size = self.platform.upgrade()?.tray_content()?.size();
+        let s = f64::from(ICON_PIXELS) / size.width.max(size.height).max(1.0);
+        let side = f64::from(ICON_PIXELS) / s;
+        Some((overlay_core::geom::Size::new(side, side), s))
+    }
 
-fn menu_property(_: &Rc<Inner>, prop: &str) -> Variant {
-    match prop {
-        "Version" => 3u32.to_variant(),
-        "TextDirection" => "ltr".to_variant(),
-        "Status" => "normal".to_variant(),
-        "IconThemePath" => Vec::<String>::new().to_variant(),
-        _ => "".to_variant(),
+    fn draw(&self, c: &mut dyn overlay_draw::Canvas) {
+        let Some(platform) = self.platform.upgrade() else { return };
+        let Some(content) = platform.tray_content() else { return };
+        let size = content.size();
+        let dark = platform.prefers_dark();
+        c.translate((size.width.max(size.height) - size.width) / 2.0, (size.width.max(size.height) - size.height) / 2.0);
+        content.draw(c, dark);
+    }
+
+    fn show(&self, img: overlay_draw::Image) {
+        if img.width == ICON_PIXELS && img.height == ICON_PIXELS {
+            self.push(Some(straight_argb(&img.pixels)), None, None);
+        }
     }
 }
 
-fn menu_click(inner: &Rc<Inner>, id: i32, event: &str) {
-    if event == "clicked" && id > 0 && id < SEPARATOR_BASE {
-        (inner.callbacks.menu_clicked)(id);
+impl StatusAreaItem for TrayHandle {
+    fn anchor(&self) -> Option<Point> {
+        let item = &self.0;
+        if let Some(p) = item.clicked_at.get() {
+            return Some(p);
+        }
+        let d = item.platform.upgrade()?.main_display()?;
+        Some(match d.menu_bar_bottom {
+            // No bar geometry either: the top-right corner of the usable area.
+            None => pt(d.visible_frame.max_x() - 140.0, d.visible_frame.max_y() - 1.0),
+            Some(bar) => pt(d.frame.max_x() - 140.0, bar + (d.frame.max_y() - bar) / 2.0),
+        })
+    }
+
+    fn is_highlighted(&self) -> bool {
+        self.0.highlighted.get()
+    }
+
+    fn set_highlighted(&self, on: bool) {
+        self.0.highlighted.set(on);
+    }
+
+    fn set_on_click(&self, f: Box<dyn Fn()>) {
+        *self.0.on_click.borrow_mut() = Some(Rc::from(f));
+    }
+
+    fn set_on_context_menu(&self, f: Box<dyn Fn() -> Vec<MenuEntry>>) {
+        // Not asked for entries here: the controller may be mid-setup. The host asks when it shows the menu.
+        *self.0.on_context_menu.borrow_mut() = Some(Rc::from(f));
     }
 }
-
-fn menu_method(inner: &Rc<Inner>, method: &str, params: &Variant, inv: DBusMethodInvocation) {
-    match method {
-        "GetLayout" => {
-            let (parent, _depth, _props) = params.get::<(i32, i32, Vec<String>)>().unwrap_or((0, -1, Vec::new()));
-            if parent == 0 {
-                (inner.callbacks.menu_about_to_show)();
-            }
-            let s = inner.state.borrow();
-            let layout = if parent == 0 {
-                root_layout(&s.rows)
-            } else if let Some(r) = s.rows.iter().find(|r| r.id == parent) {
-                row_layout(r)
-            } else {
-                drop(s);
-                inv.return_dbus_error("com.canonical.dbusmenu.Error", "no such item");
-                return;
-            };
-            let reply = Variant::tuple_from_iter([s.revision.to_variant(), layout]);
-            drop(s);
-            inv.return_value(Some(&reply));
-        }
-        "GetGroupProperties" => {
-            let (ids, _names) = params.get::<(Vec<i32>, Vec<String>)>().unwrap_or_default();
-            let s = inner.state.borrow();
-            // An empty id list means every item.
-            let rows: Vec<&MenuRow> =
-                if ids.is_empty() { s.rows.iter().collect() } else { ids.iter().filter_map(|id| s.rows.iter().find(|r| r.id == *id)).collect() };
-            let reply = group_properties(&rows);
-            drop(s);
-            inv.return_value(Some(&reply));
-        }
-        "GetProperty" => {
-            let (id, name) = params.get::<(i32, String)>().unwrap_or_default();
-            let value = {
-                let s = inner.state.borrow();
-                s.rows.iter().find(|r| r.id == id).and_then(|r| row_props_map(r).remove(&name))
-            };
-            match value {
-                // The reply is a `v`, so the value goes in a box of its own.
-                Some(v) => inv.return_value(Some(&Variant::tuple_from_iter([v.to_variant()]))),
-                None => inv.return_dbus_error("com.canonical.dbusmenu.Error", "no such property"),
-            }
-        }
-        "Event" => {
-            let (id, event, _data, _ts) = params.get::<(i32, String, Variant, u32)>().unwrap_or((0, String::new(), 0u8.to_variant(), 0));
-            // Reply first: the handler may rebuild the menu.
-            inv.return_value(None);
-            menu_click(inner, id, &event);
-        }
-        "EventGroup" => {
-            let events = params.get::<(Vec<(i32, String, Variant, u32)>,)>().map(|t| t.0).unwrap_or_default();
-            inv.return_value(Some(&Variant::tuple_from_iter([Vec::<i32>::new().to_variant()])));
-            for (id, event, _, _) in events {
-                menu_click(inner, id, &event);
-            }
-        }
-        "AboutToShow" => {
-            let before = inner.state.borrow().revision;
-            (inner.callbacks.menu_about_to_show)();
-            let changed = inner.state.borrow().revision != before;
-            inv.return_value(Some(&(changed,).to_variant()));
-        }
-        "AboutToShowGroup" => {
-            (inner.callbacks.menu_about_to_show)();
-            let none = Vec::<i32>::new().to_variant();
-            inv.return_value(Some(&Variant::tuple_from_iter([none.clone(), none])));
-        }
-        _ => inv.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method),
-    }
-}
-
-// MARK: finding a host
 
 /// A StatusNotifierWatcher on the session bus means a tray will show our icon (Waybar, the Omarchy shell, KDE...).
 pub fn host_present() -> bool {
-    let Ok(bus) = gio::bus_get_sync(BusType::Session, gio::Cancellable::NONE) else { return false };
+    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return false };
+    let (dbus, watcher) = ("org.freedesktop.DBus", "org.kde.StatusNotifierWatcher");
     let reply = bus.call_sync(
-        Some("org.freedesktop.DBus"),
+        Some(dbus),
         "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
+        dbus,
         "NameHasOwner",
-        Some(&(WATCHER,).to_variant()),
-        Some(VariantTy::new("(b)").unwrap()),
-        DBusCallFlags::NONE,
+        Some(&glib::prelude::ToVariant::to_variant(&(watcher,))),
+        Some(glib::VariantTy::new("(b)").unwrap()),
+        gio::DBusCallFlags::NONE,
         500,
         gio::Cancellable::NONE,
     );
-    reply.ok().and_then(|v| v.get::<(bool,)>()).map(|t| t.0).unwrap_or(false)
+    reply.ok().and_then(|v| v.get::<(bool,)>()).is_some_and(|t| t.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mainloop;
+    use std::collections::HashMap;
     use std::io::{BufRead, BufReader};
-    use std::process::{Child, Command, Stdio};
-    use std::time::Duration;
+    use std::process::{Command, Stdio};
 
-    fn row(id: i32, label: &str, enabled: bool, toggle: Option<bool>) -> MenuRow {
-        MenuRow { id, label: label.into(), enabled, toggle, separator: false }
-    }
-
-    #[test]
-    fn rows_become_dbusmenu_properties() {
-        assert_eq!(row_props(&row(3, "Vinyl", true, Some(true))).type_().to_string(), "a{sv}");
-        let p = row_props_map(&row(3, "Vinyl", true, Some(true)));
-        assert_eq!(p.get("label").cloned().unwrap().get::<String>().unwrap(), "Vinyl");
-        assert_eq!(p.get("toggle-type").cloned().unwrap().get::<String>().unwrap(), "checkmark");
-        assert_eq!(p.get("toggle-state").cloned().unwrap().get::<i32>().unwrap(), 1);
-        assert!(p.get("enabled").cloned().unwrap().get::<bool>().unwrap());
-
-        let plain = row_props_map(&row(4, "Quit", false, None));
-        assert!(plain.get("toggle-type").cloned().is_none());
-        let sep = row_props_map(&MenuRow::separator(2));
-        assert_eq!(sep.get("type").cloned().unwrap().get::<String>().unwrap(), "separator");
-        assert!(sep.get("label").cloned().is_none());
-    }
-
-    #[test]
-    fn the_root_layout_has_the_dbusmenu_shape() {
-        let l = root_layout(&[row(1, "A", true, None), MenuRow::separator(1)]);
-        assert_eq!(l.type_().to_string(), "(ia{sv}av)");
-        let (id, props, kids) = l.get::<(i32, HashMap<String, Variant>, Vec<Variant>)>().unwrap();
-        assert_eq!(id, 0);
-        assert_eq!(props["children-display"].get::<String>().unwrap(), "submenu");
-        assert_eq!(kids.len(), 2);
-        assert_eq!(kids[0].type_().to_string(), "(ia{sv}av)");
-        assert_eq!(kids[0].get::<(i32, HashMap<String, Variant>, Vec<Variant>)>().unwrap().0, 1);
-        assert_eq!(kids[1].get::<(i32, HashMap<String, Variant>, Vec<Variant>)>().unwrap().0, SEPARATOR_BASE + 1);
-        assert_eq!(group_properties(&[]).type_().to_string(), "(a(ia{sv}))");
-    }
+    use glib::prelude::ToVariant;
+    use glib::Variant;
 
     #[test]
     fn pixels_are_made_straight_and_reordered() {
-        // One half-transparent red pixel and one opaque green one, as Cairo stores them.
-        let words: [u32; 2] = [0x8080_0000, 0xFF00_FF00];
-        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
-        let out = argb_to_straight(&bytes, 2, 1, 8);
-        assert_eq!(&out[..4], &[0x80, 255, 0, 0]);
-        assert_eq!(&out[4..], &[255, 0, 255, 0]);
-        // Stride padding is skipped.
-        let padded: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes().into_iter().chain([9u8; 4])).collect();
-        assert_eq!(argb_to_straight(&padded, 1, 2, 8)[4..], [255, 0, 255, 0]);
+        // A half-transparent red pixel and an opaque green one, premultiplied RGBA.
+        assert_eq!(straight_argb(&[0x80, 0, 0, 0x80, 0, 255, 0, 255]), [0x80, 255, 0, 0, 255, 0, 255, 0]);
     }
 
-    struct Daemon(Child);
-    impl Drop for Daemon {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
+    #[test]
+    fn menu_entries_become_rows() {
+        let entries = [MenuEntry::label("Song"), MenuEntry::separator(), MenuEntry::action("Vinyl", || {}).checked(true), MenuEntry::action("Quit", || {})];
+        let (rows, actions) = rows(&entries);
+        let action = |label: &str, checked| Row::Action { label: label.into(), checked };
+        assert_eq!(rows, [Row::Label("Song".into()), Row::Separator, action("Vinyl", true), action("Quit", false)]);
+        assert_eq!(actions.iter().map(Option::is_some).collect::<Vec<_>>(), [false, false, true, true]);
     }
 
     /// A private session bus, so the test never touches the real one. None when dbus-daemon isn't installed.
-    fn private_bus() -> Option<(Daemon, String)> {
+    fn private_bus() -> Option<(std::process::Child, String)> {
         let exe = crate::process::which("dbus-daemon")?;
-        // Our own tiny config: the system's session.conf may listen on launchd, or include files that aren't there.
         let conf = std::env::temp_dir().join(format!("media-overlay-test-bus-{}.conf", std::process::id()));
         std::fs::write(
             &conf,
@@ -675,164 +413,113 @@ mod tests {
              <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
         )
         .ok()?;
-        let mut child = Command::new(exe)
-            .arg(format!("--config-file={}", conf.display()))
-            .args(["--nofork", "--print-address"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .ok()?;
+        let mut child =
+            Command::new(exe).arg(format!("--config-file={}", conf.display())).args(["--nofork", "--print-address"]).stdout(Stdio::piped()).spawn().ok()?;
         let mut address = String::new();
         BufReader::new(child.stdout.take()?).read_line(&mut address).ok()?;
-        Some((Daemon(child), address.trim().to_string()))
+        Some((child, address.trim().to_string()))
     }
 
-    fn client(address: &str) -> DBusConnection {
-        gio::DBusConnection::for_address_sync(
-            address,
-            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
-            None,
-            gio::Cancellable::NONE,
-        )
-        .expect("connect to the private bus")
-    }
-
-    /// A call whose reply is waited for by spinning the main loop (the server is on this thread).
-    fn call(conn: &DBusConnection, dest: &str, path: &str, iface: &str, method: &str, args: Option<Variant>) -> Result<Variant, glib::Error> {
-        let slot: Rc<RefCell<Option<Result<Variant, glib::Error>>>> = Rc::new(RefCell::new(None));
+    /// A call whose reply is waited for by spinning the main loop.
+    fn call(conn: &gio::DBusConnection, dest: &str, path: &str, iface: &str, method: &str, args: Variant) -> Variant {
+        let slot: Rc<RefCell<Option<Result<Variant, glib::Error>>>> = Rc::default();
         let out = slot.clone();
-        conn.call(Some(dest), path, iface, method, args.as_ref(), None, DBusCallFlags::NONE, 5000, gio::Cancellable::NONE, move |r| {
+        conn.call(Some(dest), path, iface, method, Some(&args), None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE, move |r| {
             *out.borrow_mut() = Some(r)
         });
         assert!(mainloop::spin_until(Duration::from_secs(6), || slot.borrow().is_some()), "{method} got no reply");
-        let result = slot.borrow_mut().take().unwrap();
-        result
-    }
-
-    fn get(conn: &DBusConnection, dest: &str, iface: &str, prop: &str) -> Variant {
-        let path = if iface == ITEM_IFACE { ITEM_PATH } else { MENU_PATH };
-        let r = call(conn, dest, path, "org.freedesktop.DBus.Properties", "Get", Some((iface, prop).to_variant())).unwrap();
-        r.child_value(0).as_variant().unwrap()
+        let reply = slot.borrow_mut().take().unwrap();
+        reply.unwrap_or_else(|e| panic!("{method}: {e}"))
     }
 
     #[test]
     fn serves_an_item_and_a_menu_and_registers_with_a_watcher() {
-        let Some((_daemon, address)) = private_bus() else {
+        let Some((mut daemon, address)) = private_bus() else {
             eprintln!("skipped: no dbus-daemon on PATH");
             return;
         };
+        // ksni connects to the session bus it finds here; no other test uses it.
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &address);
         mainloop::in_own_context(|| {
-            // Nothing owns the watcher yet.
-            let us = client(&address);
-            assert!(!host_present_on(&us));
+            let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
+            let us = gio::DBusConnection::for_address_sync(&address, flags, None, gio::Cancellable::NONE).unwrap();
 
-            // A stand-in watcher on another connection.
-            let watcher_bus = client(&address);
+            // A stand-in watcher.
             let registered: Rc<RefCell<Vec<String>>> = Rc::default();
-            let node = DBusNodeInfo::for_xml(
+            let node = gio::DBusNodeInfo::for_xml(
                 "<node><interface name='org.kde.StatusNotifierWatcher'><method name='RegisterStatusNotifierItem'>\
                  <arg type='s' name='service' direction='in'/></method></interface></node>",
             )
             .unwrap();
-            let iface = node.interfaces().iter().next().unwrap().clone();
             let seen = registered.clone();
-            let _reg = watcher_bus
-                .register_object("/StatusNotifierWatcher", &iface)
+            let _reg = us
+                .register_object("/StatusNotifierWatcher", &node.interfaces()[0])
                 .method_call(move |_, _, _, _, _, params, inv| {
                     seen.borrow_mut().push(params.get::<(String,)>().unwrap().0);
                     inv.return_value(None);
                 })
                 .build()
                 .unwrap();
-            call(&watcher_bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", Some((WATCHER, 0u32).to_variant())).unwrap();
+            let dbus = "org.freedesktop.DBus";
+            call(&us, dbus, "/org/freedesktop/DBus", dbus, "RequestName", ("org.kde.StatusNotifierWatcher", 0u32).to_variant());
 
-            // The item, on its own connection, with its callbacks writing to a log.
-            let item_bus = client(&address);
-            let log: Rc<RefCell<Vec<String>>> = Rc::default();
-            let (l1, l2, l3, l4, l5) = (log.clone(), log.clone(), log.clone(), log.clone(), log.clone());
-            let tray = Tray::on(
-                item_bus,
-                "media-overlay",
-                "Media Overlay",
-                Callbacks {
-                    activate: Box::new(move |x, y| l1.borrow_mut().push(format!("activate {x},{y}"))),
-                    secondary_activate: Box::new(move |_, _| l2.borrow_mut().push("secondary".into())),
-                    scroll: Box::new(move |d, h| l3.borrow_mut().push(format!("scroll {d} {h}"))),
-                    menu_about_to_show: Box::new(move || l4.borrow_mut().push("about".into())),
-                    menu_clicked: Box::new(move |id| l5.borrow_mut().push(format!("clicked {id}"))),
-                    host_changed: Box::new(|_| {}),
-                },
-            )
-            .expect("export");
-            let name = tray.bus_name().to_string();
-            assert!(mainloop::spin_until(Duration::from_secs(6), || tray.is_registered()), "the item never registered");
-            assert_eq!(*registered.borrow(), vec![name.clone()]);
+            let (tx, rx) = async_channel::unbounded();
+            let handle: Rc<RefCell<Option<Handle<Sni>>>> = Rc::default();
+            let h = handle.clone();
+            let rows = vec![Row::Label("Song".into()), Row::Separator, Row::Action { label: "Vinyl".into(), checked: true }, Row::Action { label: "Next".into(), checked: false }];
+            let icon = vec![ksni::Icon { width: 1, height: 1, data: vec![255, 1, 2, 3] }];
+            serve(Sni { icon, tooltip: ("Song".into(), "Band".into()), rows, events: tx }, move |r| *h.borrow_mut() = r);
+            assert!(mainloop::spin_until(Duration::from_secs(6), || !registered.borrow().is_empty()), "the item never registered");
+            let name = registered.borrow()[0].clone();
 
-            // Properties.
-            assert_eq!(get(&us, &name, ITEM_IFACE, "Title").get::<String>().unwrap(), "Media Overlay");
-            assert_eq!(get(&us, &name, ITEM_IFACE, "Id").get::<String>().unwrap(), "media-overlay");
-            assert_eq!(get(&us, &name, ITEM_IFACE, "Status").get::<String>().unwrap(), "Active");
-            assert_eq!(get(&us, &name, ITEM_IFACE, "Menu").str().unwrap(), MENU_PATH);
-            assert_eq!(get(&us, &name, ITEM_IFACE, "IconPixmap").n_children(), 0);
-            assert_eq!(get(&us, &name, MENU_IFACE, "Version").get::<u32>().unwrap(), 3);
-
-            // The icon: a 2x1 pixmap, half-transparent red then opaque green.
-            let words: [u32; 2] = [0x8080_0000, 0xFF00_FF00];
-            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
-            tray.set_icon(2, 1, 8, &bytes);
-            let px = get(&us, &name, ITEM_IFACE, "IconPixmap");
-            let (w, h, data) = px.child_value(0).get::<(i32, i32, Vec<u8>)>().unwrap();
-            assert_eq!((w, h), (2, 1));
-            assert_eq!(data, vec![0x80, 255, 0, 0, 255, 0, 255, 0]);
-
-            tray.set_tooltip("Song", "Band");
-            let tip = get(&us, &name, ITEM_IFACE, "ToolTip").get::<(String, Vec<(i32, i32, Vec<u8>)>, String, String)>().unwrap();
+            let get = |iface: &str, prop: &str| {
+                let path = if iface.ends_with("dbusmenu") { "/MenuBar" } else { "/StatusNotifierItem" };
+                call(&us, &name, path, "org.freedesktop.DBus.Properties", "Get", (iface, prop).to_variant()).child_value(0).as_variant().unwrap()
+            };
+            let item = "org.kde.StatusNotifierItem";
+            assert_eq!(get(item, "Title").get::<String>().unwrap(), TITLE);
+            assert_eq!(get(item, "Id").get::<String>().unwrap(), "media-overlay");
+            let (w, h, data) = get(item, "IconPixmap").child_value(0).get::<(i32, i32, Vec<u8>)>().unwrap();
+            assert_eq!((w, h, data), (1, 1, vec![255, 1, 2, 3]));
+            let tip = get(item, "ToolTip").get::<(String, Vec<(i32, i32, Vec<u8>)>, String, String)>().unwrap();
             assert_eq!((tip.2.as_str(), tip.3.as_str()), ("Song", "Band"));
 
-            // The menu.
-            tray.set_menu(vec![row(1, "Play", true, None), MenuRow::separator(1), row(2, "Vinyl", true, Some(false)), row(3, "Now playing", false, None)]);
-            let layout = call(&us, &name, MENU_PATH, MENU_IFACE, "GetLayout", Some((0i32, -1i32, Vec::<String>::new()).to_variant())).unwrap();
-            assert!(log.borrow().contains(&"about".to_string()), "GetLayout should ask the app to refresh first");
-            let (revision, root) = layout.get::<(u32, (i32, HashMap<String, Variant>, Vec<Variant>))>().unwrap();
-            assert!(revision >= 2);
-            assert_eq!(root.2.len(), 4);
-            let (id, props, _) = root.2[2].get::<(i32, HashMap<String, Variant>, Vec<Variant>)>().unwrap();
-            assert_eq!(id, 2);
-            assert_eq!(props["label"].get::<String>().unwrap(), "Vinyl");
-            assert_eq!(props["toggle-state"].get::<i32>().unwrap(), 0);
+            let menu = "com.canonical.dbusmenu";
+            let layout = call(&us, &name, "/MenuBar", menu, "GetLayout", (0i32, -1i32, Vec::<String>::new()).to_variant());
+            let (_, (_, _, kids)) = layout.get::<(u32, (i32, HashMap<String, Variant>, Vec<Variant>))>().unwrap();
+            let props: Vec<(i32, HashMap<String, Variant>)> =
+                kids.iter().map(|k| k.as_variant().unwrap_or(k.clone()).get::<(i32, HashMap<String, Variant>, Vec<Variant>)>().map(|t| (t.0, t.1)).unwrap()).collect();
+            assert_eq!(props.len(), 4);
+            assert_eq!(props[0].1["enabled"].get::<bool>(), Some(false));
+            assert_eq!(props[1].1["type"].get::<String>().unwrap(), "separator");
+            assert_eq!(props[2].1["label"].get::<String>().unwrap(), "Vinyl");
+            assert_eq!(props[2].1["toggle-state"].get::<i32>(), Some(1));
 
-            let group = call(&us, &name, MENU_PATH, MENU_IFACE, "GetGroupProperties", Some((vec![1i32, 3], Vec::<String>::new()).to_variant())).unwrap();
-            assert_eq!(group.child_value(0).n_children(), 2);
-            let all = call(&us, &name, MENU_PATH, MENU_IFACE, "GetGroupProperties", Some((Vec::<i32>::new(), Vec::<String>::new()).to_variant())).unwrap();
-            assert_eq!(all.child_value(0).n_children(), 4);
-            let one = call(&us, &name, MENU_PATH, MENU_IFACE, "GetProperty", Some((3i32, "enabled").to_variant())).unwrap();
-            assert!(!one.child_value(0).as_variant().unwrap().get::<bool>().unwrap());
-            assert!(call(&us, &name, MENU_PATH, MENU_IFACE, "GetProperty", Some((99i32, "label").to_variant())).is_err());
+            // Clicks and the menu come back as events, in order.
+            call(&us, &name, "/MenuBar", menu, "Event", (props[3].0, "clicked", 0i32.to_variant(), 0u32).to_variant());
+            call(&us, &name, "/StatusNotifierItem", item, "Activate", (10i32, 20i32).to_variant());
+            call(&us, &name, "/StatusNotifierItem", item, "SecondaryActivate", (0i32, 0i32).to_variant());
+            let events: Rc<RefCell<Vec<Event>>> = Rc::default();
+            let log = events.clone();
+            mainloop::listen(rx, move |e| {
+                log.borrow_mut().push(e);
+                true
+            });
+            assert!(mainloop::spin_until(Duration::from_secs(3), || events.borrow().len() >= 3));
+            assert_eq!(*events.borrow(), [Event::Menu(3), Event::Activate(10, 20), Event::SecondaryActivate]);
 
-            // Clicks.
-            let click = |id: i32, event: &str| {
-                call(&us, &name, MENU_PATH, MENU_IFACE, "Event", Some((id, event, 0u8.to_variant(), 0u32).to_variant())).unwrap();
-            };
-            click(2, "clicked");
-            click(2, "hovered");
-            click(SEPARATOR_BASE + 1, "clicked");
-            assert!(mainloop::spin_until(Duration::from_secs(3), || log.borrow().contains(&"clicked 2".to_string())));
-            assert_eq!(log.borrow().iter().filter(|l| l.starts_with("clicked")).count(), 1);
-
-            call(&us, &name, ITEM_PATH, ITEM_IFACE, "Activate", Some((10i32, 20i32).to_variant())).unwrap();
-            call(&us, &name, ITEM_PATH, ITEM_IFACE, "Scroll", Some((-1i32, "horizontal").to_variant())).unwrap();
-            assert!(mainloop::spin_until(Duration::from_secs(3), || log.borrow().iter().any(|l| l == "scroll -1 true")));
-            assert!(log.borrow().contains(&"activate 10,20".to_string()));
-
-            // The host going away is noticed.
-            watcher_bus.close_sync(gio::Cancellable::NONE).unwrap();
-            assert!(mainloop::spin_until(Duration::from_secs(6), || !tray.is_registered()), "losing the watcher should clear the registration");
-
-            assert!(!host_present_on(&us));
+            // What the main loop pushes is what the host reads next.
+            let h = handle.borrow().clone().expect("served");
+            let done = Rc::new(Cell::new(false));
+            let d = done.clone();
+            spawn_local(async move {
+                h.update(|s| s.tooltip = ("Other".into(), String::new())).await;
+                d.set(true);
+            });
+            assert!(mainloop::spin_until(Duration::from_secs(3), || done.get()));
+            assert_eq!(get(item, "ToolTip").get::<(String, Vec<(i32, i32, Vec<u8>)>, String, String)>().unwrap().2, "Other");
         });
-    }
-
-    fn host_present_on(conn: &DBusConnection) -> bool {
-        let reply = call(conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", Some((WATCHER,).to_variant())).unwrap();
-        reply.get::<(bool,)>().unwrap().0
+        let _ = daemon.kill();
+        let _ = daemon.wait();
     }
 }
