@@ -63,6 +63,18 @@ jobs:
       - name: Install MoltenVK
         run: brew install molten-vk vulkan-loader
 
+      # TEMPORARY (PR #19): find the scene test's SIGSEGV. Reverted before merge.
+      - name: Debug scene crash
+        continue-on-error: true
+        run: |
+          cargo test -p overlay-gpu --test scene --no-run 2>&1 | tee build.log
+          BIN=$(grep -o '(target/[^)]*scene-[^)]*)' build.log | tr -d '()' | head -1)
+          echo "binary: $BIN"
+          for t in the_overlay_matches_the_reference_and_idles layers_are_handed_over_once_and_match batches_run_without_waiting_and_lose_nothing frames_sent_without_waiting_match_and_lose_nothing a_batch_carries_a_frame_and_views_together; do
+            echo "== $t"; "$BIN" --exact "$t" --test-threads=1 || echo "== FAILED $t: $?"
+          done
+          lldb --batch -o run -k "thread backtrace all" -k quit -- "$BIN" --test-threads=1 2>&1 | tail -400
+
       - name: Test
         run: cargo test --workspace
 
