@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skipped Tracks</title>
+<meta name="description" content="Record textures for every way Media Overlay can fail, in dozens of styles, with morphs and transitions between any two.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Archivo:wght@400;600;800&family=Big+Shoulders+Display:wght@900&family=Fredoka:wght@700&family=Instrument+Serif:ital@0;1&family=Monoton&family=Permanent+Marker&family=Saira+Stencil+One&family=Silkscreen:wght@400;700&family=Space+Mono:wght@400;700&family=Unbounded:wght@800&family=Pacifico&display=swap">
+<style>
+@font-face { font-family: 'Excalifont'; src: url(data:font/ttf;base64,/*EXCALI*/) format('truetype'); font-display: swap; }
+:root {
+  --bg: #0b0b0a; --panel: #141412; --line: #2a2925; --ink: #ece6d8; --muted: #8d877a; --chip: #1b1a17;
+  --ok: #ffd23d; --info: #9fd3ff; --warn: #ffb21e; --fatal: #ff4b2b; --catch: #c8ff2e;
+  --sans: 'Archivo', Helvetica, sans-serif; --mono: 'Space Mono', ui-monospace, monospace; --display: 'Anton', Impact, sans-serif;
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: #efe8da; --panel: #e7dfcf; --line: #cfc5b0; --ink: #1b1a17; --muted: #6f6858; --chip: #e3dac7;
+  --ok: #b8860b; --info: #2f6fd6; --warn: #c26a00; --fatal: #d1301c; --catch: #5b8f00; color-scheme: light;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #efe8da; --panel: #e7dfcf; --line: #cfc5b0; --ink: #1b1a17; --muted: #6f6858; --chip: #e3dac7;
+    --ok: #b8860b; --info: #2f6fd6; --warn: #c26a00; --fatal: #d1301c; --catch: #5b8f00; color-scheme: light;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
+button { font: inherit; color: inherit; }
+.wrap { max-width: 1320px; margin: 0 auto; padding: 0 16px; }
+@media (min-width: 720px) { .wrap { padding: 0 32px; } }
+.eyebrow { font: 700 11px/1.2 var(--mono); letter-spacing: .22em; text-transform: uppercase; color: var(--muted); }
+
+/* Records */
+.spin { transform-box: view-box; transform-origin: 200px 200px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.stage { width: 100%; height: auto; display: block; overflow: hidden; }
+.stage .spin { animation: none !important; }
+
+/* Hero */
+header { padding: 40px 0 8px; display: grid; gap: 36px; align-items: center; }
+@media (min-width: 900px) { header { grid-template-columns: 1.1fr 1fr; padding: 64px 0 24px; } }
+h1 { font: 400 clamp(64px, 12vw, 164px)/.86 var(--display); margin: 14px 0 18px; text-transform: uppercase; }
+h1 em { font-style: normal; color: var(--fatal); }
+.lede { max-width: 34em; color: var(--muted); font-size: 17px; margin: 0; }
+.lede b { color: var(--ink); font-weight: 600; }
+.stats { display: flex; gap: 26px; margin-top: 24px; flex-wrap: wrap; }
+.stat b { display: block; font: 400 40px/1 var(--display); }
+.stat span { font: 700 10px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--muted); }
+.hero-disc { width: min(100%, 470px); justify-self: center; }
+.hero-disc .stage { filter: drop-shadow(0 24px 40px rgba(0,0,0,.45)); }
+.hero-cap { margin-top: 10px; text-align: center; min-height: 2.6em; }
+.hero-cap b { display: block; font: 700 11px/1.3 var(--mono); letter-spacing: .16em; text-transform: uppercase; }
+.hero-cap span { font: 400 11px/1.3 var(--mono); color: var(--muted); letter-spacing: .08em; }
+
+/* Tabs and controls */
+.tabs { position: sticky; top: 0; z-index: 6; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); margin-top: 36px; }
+.tabs .wrap { display: grid; gap: 10px; padding-top: 12px; padding-bottom: 12px; }
+.row { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; align-items: center; }
+.row::-webkit-scrollbar { display: none; }
+.row .lab { font: 700 10px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--muted); flex: none; width: 52px; }
+.tab { flex: none; border: 0; background: none; color: var(--muted); font: 400 22px/1 var(--display); text-transform: uppercase; letter-spacing: .02em; padding: 4px 10px 4px 0; cursor: pointer; }
+.tab sup { font: 700 9px/1 var(--mono); letter-spacing: .1em; margin-left: 3px; vertical-align: top; }
+.tab[aria-selected="true"] { color: var(--ink); }
+.chip { flex: none; border: 1px solid var(--line); background: var(--chip); color: var(--ink); font: 600 12px/1 var(--sans); padding: 8px 11px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+.chip:hover { border-color: var(--muted); }
+.chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.chip .c { font-family: var(--mono); opacity: .6; margin-right: 6px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; flex: none; }
+.seg button { border: 0; background: none; color: var(--muted); font: 600 12px/1 var(--sans); padding: 7px 12px; border-radius: 999px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.right { margin-left: auto; }
+.btn { flex: none; border: 1px solid var(--line); background: var(--chip); color: var(--ink); border-radius: 999px; padding: 9px 14px; font: 600 12px/1 var(--sans); cursor: pointer; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.btn[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+
+/* Sections and cards */
+main { padding: 12px 0 80px; min-height: 60vh; }
+section.group { padding: 36px 0 18px; border-bottom: 1px solid var(--line); }
+.ghead { display: grid; grid-template-columns: auto 1fr; gap: 6px 18px; align-items: start; margin-bottom: 22px; }
+.gcode { font: 400 64px/.8 var(--display); grid-row: span 3; color: var(--sev, var(--ink)); min-width: 1.4ch; }
+.gtitle { font: 400 26px/1 var(--display); text-transform: uppercase; margin: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.pill { font: 700 9px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; padding: 5px 8px; border-radius: 999px; border: 1px solid var(--sev, var(--muted)); color: var(--sev, var(--muted)); }
+.gline { color: var(--muted); margin: 0; max-width: 62em; font-size: 14px; }
+.gwhere { font: 400 11px/1.4 var(--mono); color: var(--muted); margin: 0; }
+.gwhere code { color: var(--ink); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 22px 18px; min-height: 200px; }
+@media (min-width: 720px) { .grid { grid-template-columns: repeat(auto-fill, minmax(188px, 1fr)); gap: 30px 24px; } }
+.grid.big { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 36px 28px; }
+.card { all: unset; display: grid; gap: 10px; cursor: pointer; border-radius: 10px; align-content: start; }
+.card:focus-visible { outline: 2px solid var(--ink); outline-offset: 6px; }
+.card > svg { width: 100%; height: auto; display: block; transition: transform .35s cubic-bezier(.2,.8,.2,1); filter: drop-shadow(0 10px 18px rgba(0,0,0,.35)); }
+.card:hover > svg { transform: translateY(-4px) scale(1.02); }
+.card > svg .spin { animation: spin 1.8s linear infinite paused; }
+.card:hover > svg .spin, .card:focus-visible > svg .spin { animation-play-state: running; }
+.cap { display: flex; justify-content: space-between; gap: 8px; font: 700 10px/1.25 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.cap b { color: var(--ink); font-weight: 700; }
+.cap .m { color: var(--catch); }
+.tcard { display: grid; gap: 10px; }
+.tcard .stage { filter: drop-shadow(0 10px 18px rgba(0,0,0,.35)); }
+.tcard p { margin: 0; color: var(--muted); font-size: 13px; }
+.empty { padding: 80px 0; text-align: center; color: var(--muted); }
+
+/* Playground */
+.play { display: grid; gap: 28px; padding: 36px 0; border-bottom: 1px solid var(--line); }
+@media (min-width: 900px) { .play { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; } }
+.play .stage { max-width: 520px; margin: 0 auto; filter: drop-shadow(0 26px 44px rgba(0,0,0,.45)); }
+.pick { display: grid; grid-template-columns: 60px 1fr 1fr; gap: 8px; align-items: center; margin-bottom: 10px; }
+.pick span { font: 700 10px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--muted); }
+select { width: 100%; min-width: 0; background: var(--chip); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; font: 600 13px/1.2 var(--sans); }
+.wrapchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0; }
+.ctrl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+input[type=range] { flex: 1 1 160px; accent-color: var(--ink); }
+.tnote { color: var(--muted); font-size: 14px; min-height: 1.5em; margin: 6px 0 0; }
+
+/* Lightbox */
+dialog { border: 0; padding: 0; background: transparent; color: var(--ink); max-width: none; max-height: none; width: 100%; height: 100%; }
+dialog::backdrop { background: color-mix(in srgb, var(--bg) 93%, transparent); backdrop-filter: blur(8px); }
+.lb { min-height: 100%; display: grid; align-content: center; gap: 24px; padding: 64px 16px 24px; max-width: 1100px; margin: 0 auto; }
+@media (min-width: 860px) { .lb { grid-template-columns: 1.1fr 1fr; align-items: center; gap: 48px; padding: 40px; } }
+.lb-disc svg { width: 100%; max-width: 520px; display: block; margin: 0 auto; filter: drop-shadow(0 30px 50px rgba(0,0,0,.5)); }
+.lb-disc .spin { animation: spin 1.8s linear infinite; }
+.lb h2 { font: 400 clamp(36px, 6vw, 64px)/.9 var(--display); text-transform: uppercase; margin: 10px 0 12px; }
+.lb p { color: var(--muted); margin: 0 0 12px; }
+.meta { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font: 400 12px/1.4 var(--mono); margin: 18px 0 22px; }
+.meta dt { color: var(--muted); text-transform: uppercase; letter-spacing: .12em; font-size: 10px; padding-top: 2px; }
+.meta dd { margin: 0; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.close { position: fixed; top: 14px; right: 14px; }
+.kbd { font: 400 11px/1 var(--mono); color: var(--muted); margin-top: 14px; }
+footer { padding: 32px 0 60px; color: var(--muted); font: 400 12px/1.6 var(--mono); }
+@media (prefers-reduced-motion: reduce) { .card > svg .spin, .lb-disc .spin { animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow">Media Overlay · error-state textures</div>
+      <h1>Skipped<br><em>Tracks</em></h1>
+      <p class="lede">When the record can't play, it should still look like a record. Here is a texture for <b>every way Media Overlay can fail</b>, pressed in dozens of styles, plus <b>morphs</b> that glide from any state to any other and <b>transitions</b> that work between any two records at all. The record on the right is mixing through them on its own.</p>
+      <div class="stats"><div class="stat"><b id="n-states"></b><span>error states</span></div><div class="stat"><b id="n-styles"></b><span>styles</span></div><div class="stat"><b id="n-total"></b><span>records</span></div><div class="stat"><b id="n-tr"></b><span>transitions</span></div></div>
+    </div>
+    <div class="hero-disc"><div id="hero"></div><div class="hero-cap" id="hero-cap"></div></div>
+  </header>
+</div>
+
+<div class="tabs"><div class="wrap">
+  <div class="row" role="tablist">
+    <button class="tab" role="tab" data-tab="library" aria-selected="true">Library<sup id="t-lib"></sup></button>
+    <button class="tab" role="tab" data-tab="morphs" aria-selected="false">Morphs<sup id="t-mor"></sup></button>
+    <button class="tab" role="tab" data-tab="transitions" aria-selected="false">Transitions<sup id="t-tr"></sup></button>
+    <button class="btn right" id="theme" type="button">Light</button>
+  </div>
+  <div id="lib-controls">
+    <div class="row"><span class="lab">Group</span><div class="seg" role="group" aria-label="Group by"><button data-group="state" aria-pressed="true">By state</button><button data-group="style" aria-pressed="false">By style</button></div></div>
+    <div class="row" id="state-chips" style="margin-top:10px"><span class="lab">State</span></div>
+    <div class="row" id="style-chips" style="margin-top:10px"><span class="lab">Style</span></div>
+  </div>
+</div></div>
+
+<main class="wrap" id="main"></main>
+<footer class="wrap">Every record is drawn from code: <code>textures.js</code> and <code>more.js</code> hold the static styles, <code>morph.js</code> the morph styles and transitions. A new state or style is one entry in a list. Downloads are SVG and load their fonts from Google Fonts.</footer>
+
+<dialog id="lb" aria-label="Record detail">
+  <button class="btn close" id="lb-close" type="button">Close</button>
+  <div class="lb">
+    <div class="lb-disc" id="lb-disc"></div>
+    <div>
+      <div class="eyebrow" id="lb-eyebrow"></div>
+      <h2 id="lb-title"></h2>
+      <p id="lb-line"></p>
+      <dl class="meta"><dt>Style</dt><dd id="lb-style"></dd><dt>Severity</dt><dd id="lb-sev"></dd><dt>Source</dt><dd id="lb-where"></dd><dt>Trigger</dt><dd id="lb-trigger"></dd></dl>
+      <div class="actions"><button class="btn primary" id="lb-dl" type="button">Download SVG</button><button class="btn" id="lb-try" type="button">Use in transitions</button><button class="btn" id="lb-prev" type="button">← Previous</button><button class="btn" id="lb-next" type="button">Next →</button></div>
+      <div class="kbd">← → to flip through · Esc to close</div>
+    </div>
+  </div>
+</dialog>
+
+<script>
+/*TEXTURES*/
+
+const $ = s => document.querySelector(s);
+const SEV = { ok: 'Playing', info: 'Info', warn: 'Warning', fatal: 'Fatal', catch: 'Catch-all' };
+const ALL = [...STYLES, ...MORE_STYLES, ...MORPH_STYLES];
+const EVERY = [PLAYING, ...STATES];
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let uid = 0;
+const safe = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+const cap1 = s => s.charAt(0) + s.slice(1).toLowerCase();
+const rand = a => a[Math.floor(Math.random() * a.length)];
+
+$('#n-states').textContent = STATES.length;
+$('#n-styles').textContent = ALL.length;
+$('#n-total').textContent = STATES.length * ALL.length;
+$('#n-tr').textContent = TRANSITIONS.length;
+$('#t-lib').textContent = STATES.length * ALL.length;
+$('#t-mor').textContent = MORPH_STYLES.length;
+$('#t-tr').textContent = TRANSITIONS.length;
+
+// ───────────── Stage: two records, a transition between them ─────────────
+const stages = new Set();
+function makeStage(host) {
+  const id = 's' + (uid++);
+  host.innerHTML = `<svg class="stage" viewBox="0 0 400 400" xmlns="http://www.w3.org/2000/svg"><defs></defs><g class="root"><g class="la"></g><g class="lb"></g><g class="over"></g></g><g class="fx" pointer-events="none"></g></svg>`;
+  const svg = host.firstChild;
+  const st = { id, svg, defs: svg.querySelector('defs'), root: svg.querySelector('.root'), A: svg.querySelector('.la'), B: svg.querySelector('.lb'),
+    over: svg.querySelector('.over'), fx: svg.querySelector('.fx'), extraSpin: 0, visible: true, cur: null, anim: null, t0: performance.now() };
+  new IntersectionObserver(([e]) => { st.visible = e.isIntersecting; }, { rootMargin: '200px' }).observe(svg);
+  stages.add(st);
+  return st;
+}
+function put(layer, st, rec, which, P) {
+  layer.innerHTML = record(rec.state, rec.style, st.id + which + (uid++), P);
+  const s = layer.firstElementChild;
+  s.setAttribute('id', st.id + which); s.setAttribute('width', 400); s.setAttribute('height', 400); s.setAttribute('x', 0); s.setAttribute('y', 0);
+}
+function clean(st) {
+  st.defs.innerHTML = ''; st.over.innerHTML = ''; st.fx.innerHTML = '';
+  st.root.removeAttribute('filter'); st.extraSpin = 0;
+  for (const L of [st.A, st.B]) { L.removeAttribute('mask'); L.removeAttribute('style'); L.removeAttribute('transform'); }
+}
+function show(st, rec) { clean(st); st.B.innerHTML = ''; put(st.A, st, rec, 'A'); st.cur = rec; }
+const morphable = (a, b) => a.style === b.style && !!a.style.render;
+function transition(st, to, tr, dur) {
+  return new Promise(done => {
+    if (st.anim) finish(st);
+    const from = st.cur;
+    clean(st);
+    put(st.A, st, from, 'A'); put(st.B, st, to, 'B');
+    let t = tr;
+    if (tr.id === 'morph') {
+      if (morphable(from, to)) { st.B.style.display = 'none'; }
+      else t = TRANSITIONS[0];
+    }
+    t.setup(st);
+    t.frame(st, 0);
+    st.anim = { tr: t, from, to, start: performance.now(), dur: (dur || t.dur) * (reduced ? 0.01 : 1), done, p: 0, scrub: null,
+      PA: t.id === 'morph' ? from.style.params(from.state) : null, PB: t.id === 'morph' ? to.style.params(to.state) : null };
+  });
+}
+function finish(st) { const a = st.anim; st.anim = null; show(st, a.to); a.done(); }
+function frameAt(st, p) {
+  const a = st.anim;
+  a.p = p;
+  if (a.tr.id === 'morph') {
+    const P = tween(a.PA, a.PB, ease.inOut(p), a.to.style.text);
+    put(st.A, st, { state: p < 0.5 ? a.from.state : a.to.state, style: a.to.style }, 'A', P);
+  } else a.tr.frame(st, p);
+}
+function tick(now) {
+  for (const st of stages) {
+    if (!st.svg.isConnected) { stages.delete(st); continue; }
+    if (!st.visible) continue;
+    const a = st.anim;
+    if (a) {
+      if (a.scrub != null) frameAt(st, a.scrub);
+      else { const p = Math.min(1, (now - a.start) / a.dur); frameAt(st, p); if (p >= 1) { finish(st); } }
+    }
+    if (!reduced) {
+      const ang = ((now - st.t0) / 1800) * 360 + st.extraSpin;
+      st.svg.querySelectorAll('.spin').forEach(s => { s.style.transform = `rotate(${ang % 360}deg)`; });
+    }
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+const randomRec = () => ({ state: rand(EVERY), style: rand(ALL) });
+const pickTransition = (a, b) => morphable(a, b) && Math.random() < 0.7 ? TRANSITIONS.find(t => t.id === 'morph') : rand(TRANSITIONS.filter(t => t.id !== 'morph' && t.id !== 'crossfade'));
+
+// ───────────── Hero: an endless mix ─────────────
+const hero = makeStage($('#hero'));
+show(hero, { state: STATES.find(s => s.id === 'unknown'), style: STYLES[0] });
+function heroCap(rec, tr) {
+  $('#hero-cap').innerHTML = `<b>Err ${rec.state.code === '▶' ? '▶' : rec.state.code} · ${rec.state.title}</b><span>${rec.style.name}${tr ? ' · via ' + tr.name.toLowerCase() : ''}</span>`;
+}
+heroCap(hero.cur);
+async function heroLoop() {
+  while (true) {
+    await new Promise(r => setTimeout(r, 1700));
+    if (reduced || document.hidden) continue;
+    let next = randomRec();
+    if (Math.random() < 0.3 && hero.cur.style.render) next = { state: rand(EVERY.filter(s => s !== hero.cur.state)), style: hero.cur.style };
+    const tr = pickTransition(hero.cur, next);
+    heroCap(next, tr);
+    await transition(hero, next, tr);
+  }
+}
+heroLoop();
+
+// ───────────── Tabs ─────────────
+const view = { tab: 'library', group: 'state', state: null, style: null };
+document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => { view.tab = b.dataset.tab; render(); }));
+document.querySelectorAll('[data-group]').forEach(b => b.addEventListener('click', () => { view.group = b.dataset.group; render(); }));
+
+function chips(el, items, key, label) {
+  const all = document.createElement('button'); all.className = 'chip'; all.textContent = 'All'; all.dataset.v = ''; el.append(all);
+  for (const it of items) { const b = document.createElement('button'); b.className = 'chip'; b.dataset.v = it.id; b.innerHTML = label(it); el.append(b); }
+  el.addEventListener('click', e => { const b = e.target.closest('.chip'); if (!b) return; view[key] = b.dataset.v || null; render(); });
+}
+chips($('#state-chips'), STATES, 'state', s => `<span class="c">${s.code}</span>${cap1(s.title)}`);
+chips($('#style-chips'), ALL, 'style', s => s.render ? `${s.name} <span class="c" style="margin:0 0 0 4px">⟲</span>` : s.name);
+
+let shown = [];
+const lazy = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.innerHTML = e.target._html(); lazy.unobserve(e.target); } }), { rootMargin: '900px' });
+function card(st, sy) {
+  const i = shown.push({ st, sy }) - 1;
+  return `<button class="card" data-i="${i}" aria-label="${sy.name}: ${st.title.toLowerCase()}">${record(st, sy, 'c' + (uid++))}
+    <span class="cap"><b>${view.group === 'state' ? sy.name : cap1(st.title)}</b><span>${sy.render ? '<span class="m">⟲</span> ' : ''}${st.code}</span></span></button>`;
+}
+
+function render() {
+  for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-selected', t.dataset.tab === view.tab);
+  $('#lib-controls').style.display = view.tab === 'library' ? '' : 'none';
+  ({ library: renderLibrary, morphs: renderMorphs, transitions: renderTransitions })[view.tab]();
+}
+
+function renderLibrary() {
+  document.querySelectorAll('[data-group]').forEach(b => b.setAttribute('aria-pressed', b.dataset.group === view.group));
+  for (const [id, key] of [['#state-chips', 'state'], ['#style-chips', 'style']])
+    document.querySelectorAll(id + ' .chip').forEach(b => b.setAttribute('aria-pressed', (b.dataset.v || null) === view[key]));
+  shown = [];
+  const states = STATES.filter(s => !view.state || s.id === view.state);
+  const styles = ALL.filter(s => !view.style || s.id === view.style);
+  const main = $('#main');
+  main.innerHTML = '';
+  const outer = view.group === 'state' ? states : styles;
+  if (!outer.length) { main.innerHTML = '<p class="empty">Nothing matches. Clear a filter.</p>'; return; }
+  for (const o of outer) {
+    const sec = document.createElement('section');
+    sec.className = 'group';
+    if (view.group === 'state') {
+      sec.style.setProperty('--sev', `var(--${o.sev})`);
+      sec.innerHTML = `<div class="ghead"><div class="gcode">${o.code}</div><h2 class="gtitle">${o.title}<span class="pill">${SEV[o.sev]}</span></h2>
+        <p class="gline">${o.line}. ${o.trigger}</p><p class="gwhere">↳ <code>${o.where}</code></p></div><div class="grid"></div>`;
+    } else {
+      sec.innerHTML = `<div class="ghead"><div class="gcode">${String(ALL.indexOf(o) + 1).padStart(2, '0')}</div><h2 class="gtitle">${o.name}${o.render ? '<span class="pill" style="--sev:var(--catch)">Morph</span>' : ''}</h2>
+        <p class="gline">${o.note}</p><p class="gwhere">${states.length} records</p></div><div class="grid"></div>`;
+    }
+    const grid = sec.querySelector('.grid');
+    grid._html = () => (view.group === 'state' ? styles.map(sy => card(o, sy)) : states.map(st => card(st, o))).join('');
+    lazy.observe(grid);
+    main.append(sec);
+  }
+}
+
+// Morphs: every morph style, cycling through every state on its own.
+function renderMorphs() {
+  const main = $('#main');
+  main.innerHTML = `<section class="group"><div class="ghead"><div class="gcode" style="color:var(--catch)">⟲</div><h2 class="gtitle">Morph styles</h2>
+    <p class="gline">These keep the same geometry for every state, so moving between two is a tween of their parameters: angles and heights glide, colours blend, and text flips, scrambles or retypes. Each one here walks through all ${EVERY.length} states, music included, and never cuts.</p><p class="gwhere">↳ <code>MORPH_STYLES</code> in morph.js</p></div>
+    <div class="grid big" id="mgrid"></div></section>`;
+  const g = $('#mgrid');
+  MORPH_STYLES.forEach((sy, k) => {
+    const c = document.createElement('div'); c.className = 'tcard';
+    c.innerHTML = `<div class="host"></div><div class="cap"><b>${sy.name}</b><span class="now"></span></div><p>${sy.note}</p>`;
+    g.append(c);
+    const st = makeStage(c.querySelector('.host'));
+    let i = k % EVERY.length;
+    const label = () => { c.querySelector('.now').textContent = `${EVERY[i].code} ${cap1(EVERY[i].title)}`; };
+    show(st, { state: EVERY[i], style: sy }); label();
+    (async () => {
+      await new Promise(r => setTimeout(r, 400 + k * 160));
+      while (st.svg.isConnected) {
+        if (!st.visible || document.hidden) { await new Promise(r => setTimeout(r, 400)); continue; }
+        i = (i + 1) % EVERY.length; label();
+        await transition(st, { state: EVERY[i], style: sy }, TRANSITIONS.find(t => t.id === 'morph'), 1300);
+        await new Promise(r => setTimeout(r, 1100));
+      }
+    })();
+  });
+}
+
+// Transitions: a playground, then every transition looping on its own.
+let pg = null;
+const pgState = { from: { state: PLAYING, style: STYLES[2] }, to: { state: STATES[4], style: STYLES[12] }, tr: TRANSITIONS[2], auto: false };
+function renderTransitions() {
+  const main = $('#main');
+  const opt = (arr, sel, f) => arr.map((x, i) => `<option value="${i}" ${x === sel ? 'selected' : ''}>${f(x)}</option>`).join('');
+  main.innerHTML = `<section class="play">
+      <div id="pg-host"></div>
+      <div>
+        <div class="eyebrow">Playground</div>
+        <h2 class="gtitle" style="font-size:40px;margin:8px 0 18px">Any record to any record</h2>
+        <div class="pick"><span>From</span><select id="f-state">${opt(EVERY, pgState.from.state, s => `${s.code} ${cap1(s.title)}`)}</select><select id="f-style">${opt(ALL, pgState.from.style, s => s.name + (s.render ? ' ⟲' : ''))}</select></div>
+        <div class="pick"><span>To</span><select id="t-state">${opt(EVERY, pgState.to.state, s => `${s.code} ${cap1(s.title)}`)}</select><select id="t-style">${opt(ALL, pgState.to.style, s => s.name + (s.render ? ' ⟲' : ''))}</select></div>
+        <div class="wrapchips" id="tr-chips">${TRANSITIONS.map((t, i) => `<button class="chip" data-i="${i}" aria-pressed="${t === pgState.tr}">${t.name}</button>`).join('')}</div>
+        <div class="ctrl"><button class="btn primary" id="pg-play" type="button">Play ▶</button><button class="btn" id="pg-back" type="button">Play back ◀</button><button class="btn" id="pg-shuffle" type="button">Shuffle</button><button class="btn" id="pg-auto" type="button" aria-pressed="${pgState.auto}">Auto mix</button></div>
+        <div class="ctrl" style="margin-top:14px"><span class="eyebrow">Scrub</span><input type="range" id="pg-scrub" min="0" max="1000" value="0" aria-label="Scrub the transition"></div>
+        <p class="tnote" id="pg-note"></p>
+      </div>
+    </section>
+    <section class="group"><div class="ghead"><div class="gcode">${TRANSITIONS.length}</div><h2 class="gtitle">Transitions</h2>
+      <p class="gline">Each works between any two records, whatever their styles: masks, flips and cuts on a stage that holds both. Every card loops between music and a failure.</p><p class="gwhere">↳ <code>TRANSITIONS</code> in morph.js</p></div>
+      <div class="grid big" id="tgrid"></div></section>`;
+  pg = makeStage($('#pg-host'));
+  show(pg, pgState.from);
+  const note = () => { $('#pg-note').textContent = pgState.tr.note + (pgState.tr.id === 'morph' && !morphable(pgState.from, pgState.to) ? ' Pick the same ⟲ style on both sides to see it.' : ''); };
+  note();
+  const read = () => {
+    pgState.from = { state: EVERY[$('#f-state').value], style: ALL[$('#f-style').value] };
+    pgState.to = { state: EVERY[$('#t-state').value], style: ALL[$('#t-style').value] };
+    if (!pg.anim) show(pg, pgState.from); note();
+  };
+  ['#f-state', '#f-style', '#t-state', '#t-style'].forEach(s => $(s).addEventListener('change', read));
+  $('#tr-chips').addEventListener('click', e => { const b = e.target.closest('.chip'); if (!b) return; pgState.tr = TRANSITIONS[b.dataset.i]; document.querySelectorAll('#tr-chips .chip').forEach(c => c.setAttribute('aria-pressed', c === b)); note(); playPg(); });
+  const playPg = async (back) => { const [a, b] = back ? [pgState.to, pgState.from] : [pgState.from, pgState.to]; show(pg, a); $('#pg-scrub').value = 0; await transition(pg, b, pgState.tr); };
+  $('#pg-play').onclick = () => playPg(false);
+  $('#pg-back').onclick = () => playPg(true);
+  $('#pg-shuffle').onclick = () => {
+    const a = randomRec(), b = Math.random() < 0.35 && a.style.render ? { state: rand(EVERY), style: a.style } : randomRec();
+    $('#f-state').value = EVERY.indexOf(a.state); $('#f-style').value = ALL.indexOf(a.style); $('#t-state').value = EVERY.indexOf(b.state); $('#t-style').value = ALL.indexOf(b.style);
+    read(); playPg();
+  };
+  const scrub = $('#pg-scrub');
+  scrub.addEventListener('input', () => {
+    if (!pg.anim) { show(pg, pgState.from); transition(pg, pgState.to, pgState.tr); }
+    pg.anim.scrub = scrub.value / 1000;
+  });
+  scrub.addEventListener('change', () => { if (pg.anim) { const p = pg.anim.scrub ?? 0; pg.anim.scrub = null; pg.anim.start = performance.now() - p * pg.anim.dur; } });
+  $('#pg-auto').onclick = async () => {
+    pgState.auto = !pgState.auto; $('#pg-auto').setAttribute('aria-pressed', pgState.auto);
+    while (pgState.auto && pg.svg.isConnected) {
+      const next = Math.random() < 0.35 && pg.cur.style.render ? { state: rand(EVERY), style: pg.cur.style } : randomRec();
+      const tr = pickTransition(pg.cur, next);
+      $('#pg-note').textContent = `${tr.name}: ${pg.cur.style.name} → ${next.style.name}, ${cap1(next.state.title)}`;
+      await transition(pg, next, tr);
+      await new Promise(r => setTimeout(r, 900));
+    }
+  };
+
+  const g = $('#tgrid');
+  TRANSITIONS.forEach((tr, k) => {
+    const c = document.createElement('div'); c.className = 'tcard';
+    c.innerHTML = `<div class="host"></div><div class="cap"><b>${tr.name}</b><span>${(tr.dur / 1000).toFixed(1)}s</span></div><p>${tr.note}</p>`;
+    g.append(c);
+    const st = makeStage(c.querySelector('.host'));
+    const morphStyle = MORPH_STYLES[k % MORPH_STYLES.length];
+    const err = STATES[(k * 5) % STATES.length];
+    const A = tr.id === 'morph' ? { state: PLAYING, style: morphStyle } : { state: PLAYING, style: ALL[(k * 7) % ALL.length] };
+    const B = tr.id === 'morph' ? { state: err, style: morphStyle } : { state: err, style: ALL[(k * 7 + 11) % ALL.length] };
+    show(st, A);
+    (async () => {
+      await new Promise(r => setTimeout(r, 300 + k * 120));
+      let fwd = true;
+      while (st.svg.isConnected) {
+        if (!st.visible || document.hidden) { await new Promise(r => setTimeout(r, 400)); continue; }
+        await transition(st, fwd ? B : A, tr);
+        fwd = !fwd;
+        await new Promise(r => setTimeout(r, 1200));
+      }
+    })();
+  });
+}
+
+// ───────────── Lightbox ─────────────
+let cur = 0;
+function openLb(i) {
+  cur = (i + shown.length) % shown.length;
+  const { st, sy } = shown[cur];
+  $('#lb-disc').innerHTML = record(st, sy, 'lb' + (uid++));
+  $('#lb-eyebrow').textContent = `Err ${st.code} · ${sy.name}`;
+  $('#lb-title').textContent = st.title;
+  $('#lb-line').textContent = `${st.line}. Hint on the record: ${st.hint}.`;
+  $('#lb-style').textContent = `${sy.name}: ${sy.note}`;
+  $('#lb-sev').textContent = SEV[st.sev];
+  $('#lb-where').textContent = st.where;
+  $('#lb-trigger').textContent = st.trigger;
+  if (!$('#lb').open) $('#lb').showModal();
+}
+$('#main').addEventListener('click', e => { const c = e.target.closest('.card'); if (c) openLb(+c.dataset.i); });
+$('#lb-close').onclick = () => $('#lb').close();
+$('#lb-prev').onclick = () => openLb(cur - 1);
+$('#lb-next').onclick = () => openLb(cur + 1);
+$('#lb').addEventListener('click', e => { if (e.target.classList.contains('lb')) $('#lb').close(); });
+document.addEventListener('keydown', e => { if (!$('#lb').open) return; if (e.key === 'ArrowRight') openLb(cur + 1); if (e.key === 'ArrowLeft') openLb(cur - 1); });
+$('#lb-dl').onclick = () => {
+  const { st, sy } = shown[cur];
+  const svg = record(st, sy, 'x').replace('<g class="spin">', `<style>@import url('${FONTS_URL.replace(/&/g, '&amp;')}');</style><g class="spin">`);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  a.download = `err-${st.code === '??' ? 'xx' : st.code}-${st.id}-${sy.id}.svg`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('#lb-try').onclick = () => {
+  const { st, sy } = shown[cur];
+  pgState.from = { state: PLAYING, style: sy }; pgState.to = { state: st, style: sy };
+  pgState.tr = TRANSITIONS.find(t => t.id === (sy.render ? 'morph' : 'groove'));
+  $('#lb').close(); view.tab = 'transitions'; render(); window.scrollTo({ top: document.querySelector('.tabs').offsetTop, behavior: 'smooth' });
+  setTimeout(() => $('#pg-play').click(), 500);
+};
+
+// ───────────── Theme ─────────────
+const root = document.documentElement;
+function applyTheme(t) {
+  if (t) root.dataset.theme = t; else delete root.dataset.theme;
+  const dark = t ? t === 'dark' : !matchMedia('(prefers-color-scheme: light)').matches;
+  $('#theme').textContent = dark ? 'Light' : 'Dark';
+}
+applyTheme(safe.get('st-theme'));
+$('#theme').onclick = () => { const next = $('#theme').textContent === 'Light' ? 'light' : 'dark'; safe.set('st-theme', next); applyTheme(next); };
+
+render();
+</script>
+</body>
+</html>
