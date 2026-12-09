@@ -1,4 +1,4 @@
-//! Pixels to the screen and to files, drawn by overlay-gpu; Cairo only copies the result into GTK's surface.
+//! Pictures for files and for the tray, drawn by overlay-gpu.
 
 use overlay_draw::{Canvas, Image};
 
@@ -32,18 +32,4 @@ pub fn argb32(img: &Image) -> Vec<u8> {
         }
     }
     out
-}
-
-/// Draws a `width × height` point frame with `draw` and paints it into `cr` (in points).
-pub fn paint(cr: &cairo::Context, width: f64, height: f64, scale: f64, draw: impl FnOnce(&mut dyn Canvas)) {
-    let Some(img) = image(width, height, scale, draw) else { return };
-    let (w, h) = (img.width as i32, img.height as i32);
-    let Ok(s) = cairo::ImageSurface::create_for_data(argb32(&img), cairo::Format::ARgb32, w, h, w * 4) else { return };
-    s.set_device_scale(scale, scale);
-    let _ = cr.save();
-    cr.set_operator(cairo::Operator::Source);
-    if cr.set_source_surface(&s, 0.0, 0.0).is_ok() {
-        let _ = cr.paint();
-    }
-    let _ = cr.restore();
 }

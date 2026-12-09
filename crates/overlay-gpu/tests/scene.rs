@@ -168,3 +168,81 @@ fn batches_run_without_waiting_and_lose_nothing() {
     assert_eq!(after.len(), 1);
     assert_eq!(centre(after[0].image.as_ref().unwrap()), [255, 255, 255, 255]);
 }
+
+/// Frames sent without waiting come out as the waited-for ones do; a frame that changes nothing isn't
+/// sent; and a change made while the GPU is still busy comes through with the next frame sent.
+#[test]
+fn frames_sent_without_waiting_match_and_lose_nothing() {
+    let size = window_size();
+    let picture = |p: Option<Presented>| match p {
+        Some(Presented::Pixels(img)) => img,
+        _ => panic!("no picture"),
+    };
+    let m = model(true);
+    let mut waited = common::renderer();
+    let want = frame(&mut waited, &m).expect("a first frame");
+
+    let mut r = common::renderer();
+    let send = |r: &mut Renderer, m: &Model| {
+        r.submit_frame(size, 2.0, &Output::Pixels, |c| {
+            draw_overlay(m, c, size);
+            true
+        })
+        .unwrap()
+    };
+    assert!(send(&mut r, &m));
+    let got = picture(r.presented(true).unwrap());
+    let (mean, max, _) = common::compare(&got, &want, 24);
+    assert!(mean == 0.0 && max == 0, "mean {mean:.3}, max {max}");
+    assert!(!send(&mut r, &m), "an unchanged frame was sent");
+    assert!(r.presented(true).unwrap().is_none());
+
+    // Changed twice in a row: the second may find the GPU busy and not be sent, but once the GPU is free
+    // the latest scene is what is drawn.
+    let mut a = model(true);
+    a.disc_angle += 0.5;
+    let mut b = model(true);
+    b.disc_angle += 1.0;
+    assert!(send(&mut r, &a));
+    let sent_b = send(&mut r, &b);
+    let mut last = r.presented(true).unwrap();
+    if !sent_b {
+        assert!(send(&mut r, &b), "the change made while busy was lost");
+        last = r.presented(true).unwrap();
+    }
+    let want_b = frame(&mut waited, &b).expect("b");
+    let (mean, max, _) = common::compare(&picture(last), &want_b, 24);
+    assert!(mean == 0.0 && max == 0, "b: mean {mean:.3}, max {max}");
+}
+
+/// A composited frame and a view's layer can go in one batch: both come out, as they do on their own.
+#[test]
+fn a_batch_carries_a_frame_and_views_together() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::{Color, Compositor, FillRule, LayerSpec, Paint, Path};
+    let size = window_size();
+    let m = model(false);
+    let mut waited = common::renderer();
+    let want = frame(&mut waited, &m).expect("a frame");
+
+    let mut r = common::renderer();
+    let mut batch = r.batch();
+    assert!(batch
+        .frame(size, 2.0, &Output::Pixels, |c| {
+            draw_overlay(&m, c, size);
+            true
+        })
+        .unwrap());
+    batch.set_scale(2.0);
+    let view = LayerSpec::new("view", Rect::new(0.0, 0.0, 30.0, 20.0));
+    batch.layer(&view, &mut |c| c.fill(&Path::rect(Rect::new(0.0, 0.0, 30.0, 20.0)), FillRule::NonZero, &Paint::Solid(Color::rgb(0.0, 0.0, 1.0))));
+    batch.submit().unwrap();
+    let views = r.collect(true).unwrap();
+    assert_eq!(views.len(), 1);
+    let img = views[0].image.as_ref().unwrap();
+    assert_eq!((img.width, img.height), (60, 40));
+    assert_eq!(&img.pixels[..4], &[0, 0, 255, 255]);
+    let Some(Presented::Pixels(got)) = r.presented(false).unwrap() else { panic!("no frame") };
+    let (mean, max, _) = common::compare(&got, &want, 24);
+    assert!(mean == 0.0 && max == 0, "mean {mean:.3}, max {max}");
+}

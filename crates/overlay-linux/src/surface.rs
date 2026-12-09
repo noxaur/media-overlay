@@ -114,6 +114,15 @@ impl LayerSurface {
             scene,
         });
         install_input(&st);
+        // Pictures the GPU finishes between frames go straight to the window.
+        {
+            let area = st.area.downgrade();
+            crate::gpu::set_overlay(move |t, s| {
+                if let Some(a) = area.upgrade() {
+                    a.show_texture(t, s);
+                }
+            });
+        }
         let weak = Rc::downgrade(&st);
         st.window.connect_realize(move |_| {
             if let Some(st) = weak.upgrade() {
@@ -232,12 +241,13 @@ impl OverlaySurface for LayerSurface {
 // MARK: click-through
 
 impl State {
-    /// Draws the scene on the GPU (see `gpu`): the whole frame comes back as one texture, and the window
-    /// is told only when the picture changed.
+    /// Draws the scene on the GPU (see `gpu`) without waiting: the whole frame comes back as one texture,
+    /// shown once the GPU has finished it (and only when the picture changed), by a later frame or by the
+    /// renderer's poll.
     fn paint(&self) {
         let scale = self.window.surface().map(|s| s.scale()).unwrap_or(1.0);
-        if let Some(Some(t)) = crate::gpu::with(|g| g.frame(self.size, scale, |comp| (self.scene)(comp))) {
-            self.area.show_texture(&t, scale);
+        if let Some((t, s)) = crate::gpu::frame(self.size, scale, |comp| (self.scene)(comp)) {
+            self.area.show_texture(&t, s);
         }
     }
 

@@ -135,6 +135,11 @@ impl Mark {
     pub fn words(&self) -> u32 {
         self.words as u32
     }
+
+    /// How many steps there were.
+    pub fn steps(&self) -> usize {
+        self.steps
+    }
 }
 
 impl Recording {

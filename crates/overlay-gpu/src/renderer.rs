@@ -120,6 +120,9 @@ pub struct Renderer {
     pending: Vec<(LayerSpec, Readback)>,
     /// Pixels the GPU has finished that `collect` hasn't handed over yet.
     finished: Vec<DrawnLayer>,
+    /// The frame in flight, and the finished picture of the last one, until `presented` hands it over.
+    pending_frame: Option<PendingFrame>,
+    presented: Option<Presented>,
     /// When the submission in flight was made (for `MO_FRAME_STATS`).
     submitted_at: Option<std::time::Instant>,
     accum: Option<Rc<Texture>>,
@@ -163,6 +166,8 @@ impl Renderer {
             batches: 0,
             pending: Vec::new(),
             finished: Vec::new(),
+            pending_frame: None,
+            presented: None,
             submitted_at: None,
             accum: None,
             slots: Vec::new(),
@@ -187,13 +192,45 @@ impl Renderer {
         crate::dmabuf::modifiers(&self.gpu)
     }
 
-    /// Draws a `size`-point scene at `scale` pixels per point: `scene` hands its layers to the compositor
-    /// (returning false when it couldn't draw). Returns the finished picture, or None when it is the same
-    /// as last frame's (or there was no free output image to put it in).
+    /// Draws a `size`-point scene at `scale` pixels per point and waits for it: `scene` hands its layers to
+    /// the compositor (returning false when it couldn't draw). Returns the finished picture, or None when it
+    /// is the same as last frame's (or there was no free output image to put it in).
     pub fn frame(&mut self, size: Size, scale: f64, output: &Output, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Result<Option<Presented>, String> {
-        // A batch still in flight shares the encoder and the caches: it is finished first (its pixels wait
-        // for `collect`).
+        // Whatever is in flight shares the encoder and the caches: it is finished first (a batch's pixels
+        // wait for `collect`; an earlier frame's picture is superseded by this one).
         self.complete(true)?;
+        if !self.submit_frame(size, scale, output, scene)? {
+            return Ok(None);
+        }
+        self.complete(true)?;
+        Ok(self.presented.take())
+    }
+
+    /// Like `frame`, but doesn't wait: the frame is sent to the GPU and `presented` hands its picture over
+    /// once it is done. True when a frame was sent; false when nothing changed, there was no free output
+    /// image, or the GPU is still busy with the last one (whatever changed is drawn by the next call, so
+    /// call this every frame).
+    pub fn submit_frame(&mut self, size: Size, scale: f64, output: &Output, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Result<bool, String> {
+        if !self.complete(false)? {
+            return Ok(false);
+        }
+        let mut batch = self.batch();
+        let sent = batch.frame(size, scale, output, scene)?;
+        batch.submit()?;
+        Ok(sent)
+    }
+
+    /// Records a frame of `scene` into `rec`, to be submitted with whatever else it holds: its layers, the
+    /// composite and, for `Output::Pixels`, the read-back. None when nothing changed, there was no free output
+    /// image, or `scene` couldn't draw (what it recorded is taken out of `rec` again).
+    fn record_frame(
+        &mut self,
+        rec: &mut Recording,
+        size: Size,
+        scale: f64,
+        output: &Output,
+        scene: impl FnOnce(&mut dyn Compositor) -> bool,
+    ) -> Result<Option<PendingFrame>, String> {
         let t0 = std::time::Instant::now();
         let mut scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         // Images go up to 8192 pixels a side: a bigger frame is drawn less densely instead.
@@ -209,18 +246,18 @@ impl Renderer {
         for l in self.layers.values_mut() {
             l.seen = false;
         }
-        let mut rec = Recording::default();
-        let mut comp = GpuCompositor { r: self, rec: &mut rec, scale, quads: Vec::new(), print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64 };
+        let (mark, journal) = (rec.mark(), self.res.journal());
+        let mut comp = GpuCompositor { r: self, rec, scale, quads: Vec::new(), print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64 };
         if !scene(&mut comp) {
-            self.res.abandon();
+            rec.rewind(mark);
+            self.res.forget_since(journal);
+            self.res.forget_tables_from(mark.words());
             return Ok(None);
         }
         let GpuCompositor { quads, print, .. } = comp;
         self.layers.retain(|_, l| l.seen);
         let changed = print != self.last_print;
-        if !changed && rec.steps.is_empty() {
-            self.res.end_frame();
-            self.tick_stats(t0, false, 0.0);
+        if !changed && rec.steps.len() == mark.steps() {
             return Ok(None);
         }
         let accum = match &self.accum {
@@ -257,32 +294,18 @@ impl Renderer {
                 None
             }
         };
-        let recorded = t0.elapsed().as_secs_f64() * 1000.0;
-        let t1 = std::time::Instant::now();
-        self.enc.run(&self.pipes, rec)?;
-        let gpu_ms = t1.elapsed().as_secs_f64() * 1000.0;
-        self.res.end_frame();
         self.last_print = print;
-        self.tick_stats(t0, true, gpu_ms);
         if let Some(s) = self.stats.as_mut() {
-            s.record_ms += recorded;
+            s.record_ms += t0.elapsed().as_secs_f64() * 1000.0;
         }
-        match readback {
-            Some(buf) => {
-                let mut px = vec![0u8; (w * h * 4) as usize];
-                buf.read(0, &mut px);
-                Ok(Some(Presented::Pixels(Image::from_premultiplied(w, h, px))))
-            }
-            None => {
-                #[cfg(target_os = "linux")]
-                {
-                    out.busy.store(true, Ordering::Release);
-                    return Ok(crate::dmabuf::DmabufFrame::of(&out.tex, out.busy.clone()).map(Presented::Dmabuf));
-                }
-                #[allow(unreachable_code)]
-                Ok(None)
-            }
-        }
+        Ok(Some(PendingFrame { out, readback, w, h }))
+    }
+
+    /// The picture of the last frame `submit_frame` (or a batch's `frame`) sent, once the GPU has finished it (waiting for it with
+    /// `wait`). None while it is still being drawn, or when there is nothing new to show.
+    pub fn presented(&mut self, wait: bool) -> Result<Option<Presented>, String> {
+        self.complete(wait)?;
+        Ok(self.presented.take())
     }
 
     /// A free output image for a `w × h` frame.
@@ -317,7 +340,7 @@ impl Renderer {
         let failed = self.complete(false).err();
         self.batches += 1;
         let busy = self.enc.in_flight();
-        Batch { r: self, rec: Recording::default(), scale: 1.0, visible: Vec::new(), reads: Vec::new(), busy, failed, submitted: false }
+        Batch { r: self, rec: Recording::default(), scale: 1.0, visible: Vec::new(), reads: Vec::new(), scene: None, busy, failed, submitted: false }
     }
 
     /// Whether a batch is still on the GPU. While one is, a new batch draws nothing: its changed layers
@@ -342,6 +365,9 @@ impl Renderer {
         match self.enc.finish(wait) {
             Ok(false) => Ok(false),
             Ok(true) => {
+                if let Some(f) = self.pending_frame.take() {
+                    self.presented = f.finish();
+                }
                 for (spec, (buf, w, h)) in self.pending.drain(..) {
                     let mut px = vec![0u8; (w * h * 4) as usize];
                     buf.read(0, &mut px);
@@ -355,6 +381,8 @@ impl Renderer {
             }
             Err(e) => {
                 // What it would have drawn is lost: every layer is drawn afresh.
+                self.pending_frame = None;
+                self.last_print = 0;
                 self.pending.clear();
                 self.exported.clear();
                 Err(e)
@@ -436,6 +464,41 @@ impl Renderer {
             }
             eprintln!("{line}");
             *s = Stats { since: Some(std::time::Instant::now()), ..Stats::default() };
+        }
+    }
+}
+
+/// A frame on the GPU: the output image it finishes into, and where it is read back to (or None when it is
+/// handed over as a DMA-BUF).
+struct PendingFrame {
+    out: SlotRef,
+    readback: Option<Rc<Buffer>>,
+    w: u32,
+    h: u32,
+}
+
+impl PendingFrame {
+    /// The finished picture, once the GPU is done with it.
+    fn finish(self) -> Option<Presented> {
+        let PendingFrame { out, readback, w, h } = self;
+        match readback {
+            Some(buf) => {
+                let mut px = vec![0u8; (w * h * 4) as usize];
+                buf.read(0, &mut px);
+                Some(Presented::Pixels(Image::from_premultiplied(w, h, px)))
+            }
+            None => {
+                #[cfg(target_os = "linux")]
+                {
+                    out.busy.store(true, Ordering::Release);
+                    return crate::dmabuf::DmabufFrame::of(&out.tex, out.busy.clone()).map(Presented::Dmabuf);
+                }
+                #[allow(unreachable_code)]
+                {
+                    let _ = out;
+                    None
+                }
+            }
         }
     }
 }
@@ -556,6 +619,8 @@ pub struct Batch<'a> {
     visible: Vec<LayerSpec>,
     /// The layers drawn, and where their pixels will be read from.
     reads: Vec<(LayerSpec, Readback)>,
+    /// A composited frame of a whole scene, sent with the layers (see `frame`).
+    scene: Option<PendingFrame>,
     busy: bool,
     failed: Option<String>,
     submitted: bool,
@@ -565,6 +630,27 @@ impl Batch<'_> {
     /// Pixels per point for the layers handed over from now on.
     pub fn set_scale(&mut self, scale: f64) {
         self.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    }
+
+    /// Adds a frame of a whole scene, composited by the GPU with its layers' true transforms (as `submit_frame`
+    /// sends one), to go with the batch's layers; `Renderer::presented` hands its picture over once done.
+    /// False when it isn't sent: the GPU is busy, nothing changed, there is no free output image, or `scene`
+    /// couldn't draw. At most one a batch.
+    pub fn frame(&mut self, size: Size, scale: f64, output: &Output, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Result<bool, String> {
+        if !self.drawing() || self.scene.is_some() {
+            return Ok(false);
+        }
+        match self.r.record_frame(&mut self.rec, size, scale, output, scene) {
+            Ok(f) => {
+                let sent = f.is_some();
+                self.scene = f;
+                Ok(sent)
+            }
+            Err(e) => {
+                self.failed = Some(e.clone());
+                Err(e)
+            }
+        }
     }
 
     /// Whether this batch can draw (false while an earlier one is still on the GPU).
@@ -584,14 +670,16 @@ impl Batch<'_> {
         let now = r.batches;
         r.exported.retain(|_, l| now - l.seen <= UNSEEN_BATCHES);
         let t0 = std::time::Instant::now();
-        let shown = !self.reads.is_empty();
+        let shown = !self.reads.is_empty() || self.scene.is_some();
         if shown {
             let rec = std::mem::take(&mut self.rec);
             if let Err(e) = r.enc.submit(&r.pipes, rec) {
                 r.exported.clear();
+                r.last_print = 0;
                 return Err(e);
             }
             r.pending = std::mem::take(&mut self.reads);
+            r.pending_frame = self.scene.take();
             r.submitted_at = Some(std::time::Instant::now());
         } else if !self.busy {
             // Nothing to run (every recording was thrown away, or there was none): the caches move on.
@@ -684,6 +772,7 @@ impl Drop for Batch<'_> {
         if !self.submitted {
             self.r.res.abandon();
             self.r.exported.clear();
+            self.r.last_print = 0;
         }
     }
 }
