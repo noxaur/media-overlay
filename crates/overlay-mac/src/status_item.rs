@@ -88,7 +88,7 @@ impl StatusHandle {
     pub fn redraw(&self) -> bool {
         match self.0.upgrade() {
             Some(i) => {
-                i.icon.setNeedsDisplay(true);
+                i.icon.redraw();
                 true
             }
             None => false,

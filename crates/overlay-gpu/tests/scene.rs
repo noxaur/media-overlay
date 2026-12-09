@@ -94,3 +94,77 @@ impl overlay_draw::Compositor for Only<'_> {
         }
     }
 }
+
+/// A batch is submitted without waiting. While it is on the GPU a new batch draws nothing, and what changed
+/// meanwhile is drawn by the first batch after it; pixels are handed over once, whoever finished the work.
+#[test]
+fn batches_run_without_waiting_and_lose_nothing() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::{Canvas, Color, Compositor, FillRule, LayerSpec, Paint, Path};
+    let mut r = common::renderer();
+    let dot = |c: &mut dyn Canvas, color: Color| c.fill(&Path::circle(overlay_core::geom::pt(20.0, 20.0), 15.0), FillRule::NonZero, &Paint::Solid(color));
+    let spec = |id| LayerSpec::new(id, Rect::new(0.0, 0.0, 40.0, 40.0));
+    let a = spec("a");
+    let b = spec("b");
+
+    // Both drawn, and submitted: nothing is waited for.
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    assert!(batch.drawing());
+    batch.layer(&a, &mut |c| dot(c, Color::rgb(1.0, 0.0, 0.0)));
+    batch.layer(&b, &mut |c| dot(c, Color::rgb(0.0, 0.0, 1.0)));
+    assert_eq!(batch.submit().unwrap().len(), 2);
+
+    // Straight away, while it may still be on the GPU: "a" changes. If the GPU is still busy, nothing is
+    // drawn now; either way the change must come through.
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    let drew = batch.drawing();
+    batch.layer(&a, &mut |c| dot(c, Color::rgb(0.0, 1.0, 0.0)));
+    batch.layer(&b, &mut |c| dot(c, Color::rgb(0.0, 0.0, 1.0)));
+    batch.submit().unwrap();
+    let mut got: Vec<(&str, [u8; 4])> = Vec::new();
+    let centre = |img: &overlay_draw::Image| {
+        let i = ((img.height / 2 * img.width + img.width / 2) * 4) as usize;
+        [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2], img.pixels[i + 3]]
+    };
+    for d in r.collect(true).unwrap() {
+        got.push((d.spec.id, centre(d.image.as_ref().unwrap())));
+    }
+    if !drew {
+        // The change waits for the next batch, which now has the GPU to itself.
+        let mut batch = r.batch();
+        batch.set_scale(2.0);
+        assert!(batch.drawing());
+        batch.layer(&a, &mut |c| dot(c, Color::rgb(0.0, 1.0, 0.0)));
+        batch.layer(&b, &mut |c| dot(c, Color::rgb(0.0, 0.0, 1.0)));
+        batch.submit().unwrap();
+        for d in r.collect(true).unwrap() {
+            got.push((d.spec.id, centre(d.image.as_ref().unwrap())));
+        }
+    }
+    // "b" drawn once; "a" last handed over green.
+    assert_eq!(got.iter().filter(|(id, _)| *id == "b").count(), 1, "{got:?}");
+    assert_eq!(got.iter().rev().find(|(id, _)| *id == "a").unwrap().1, [0, 255, 0, 255], "{got:?}");
+
+    // A batch with only "a" keeps "b": asked for again unchanged, it isn't drawn.
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    batch.layer(&a, &mut |c| dot(c, Color::rgb(0.0, 1.0, 0.0)));
+    batch.submit().unwrap();
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    batch.layer(&b, &mut |c| dot(c, Color::rgb(0.0, 0.0, 1.0)));
+    batch.submit().unwrap();
+    assert!(r.collect(true).unwrap().is_empty(), "unchanged layers were drawn again");
+
+    // Something else using the renderer finishes a batch in flight; its pixels still come through.
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    batch.layer(&a, &mut |c| dot(c, Color::rgb(1.0, 1.0, 1.0)));
+    batch.submit().unwrap();
+    r.render_image(10.0, 10.0, 1.0, |c| dot(c, Color::BLACK)).unwrap();
+    let after = r.collect(false).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(centre(after[0].image.as_ref().unwrap()), [255, 255, 255, 255]);
+}

@@ -31,4 +31,4 @@ mod text;
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
 
-pub use renderer::{DrawnLayer, Output, Presented, Renderer};
+pub use renderer::{Batch, DrawnLayer, Output, Presented, Renderer};

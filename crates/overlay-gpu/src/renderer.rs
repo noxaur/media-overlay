@@ -8,9 +8,10 @@
 //! and smooth as they shrink. The transforms are applied by the GPU with perspective-correct sampling,
 //! not approximated by a flat map. A frame that changes nothing produces no picture.
 //!
-//! Where the system composites layers itself (Core Animation on macOS), `layers` draws only their
-//! contents instead: every layer that changed, in one submission, each handed back as pixels at exactly
-//! the screen's density, for the system to place with its transform.
+//! Where the system composites layers itself (Core Animation on macOS), a `Batch` draws only their
+//! contents instead: every layer that changed, in one submission that nobody waits for, each handed back
+//! by `collect` as pixels at exactly the screen's density once the GPU is done, for the system to place
+//! with its transform.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -59,15 +60,16 @@ struct Layer {
     seen: bool,
 }
 
-/// A layer as `Renderer::layers` hands it back.
+/// A layer's pixels as `Renderer::collect` (or `layers`) hands them back.
 pub struct DrawnLayer {
+    /// The layer as it was when these pixels were drawn: its bounds are what they cover.
     pub spec: LayerSpec,
     /// Its pixels (premultiplied RGBA, the bounds' size rounded up to whole points, at the scale) when they
     /// changed since the layer was last handed back; None when the system should keep what it shows.
     pub image: Option<Image>,
 }
 
-/// A layer drawn for `layers`: where it is drawn, its 8-bit copy, and where that is read back to.
+/// A layer drawn by a `Batch`: where it is drawn, its 8-bit copy, and where that is read back to.
 struct Exported {
     target: Rc<Texture>,
     out: Rc<Texture>,
@@ -75,8 +77,16 @@ struct Exported {
     key: Option<u64>,
     print: u64,
     drawn_for: (f64, f64, f64),
-    seen: bool,
+    /// The batch it was last part of.
+    seen: u64,
 }
+
+/// Where a layer's new pixels are read from, and their width and height.
+type Readback = (Rc<Buffer>, u32, u32);
+
+/// A kept layer is let go after this many batches without it (two seconds at 60 frames a second), so a
+/// batch of only some layers (a panel redrawn between frames) doesn't throw away the others.
+const UNSEEN_BATCHES: u64 = 120;
 
 /// An output image, and whether the consumer still holds it.
 struct Slot {
@@ -104,6 +114,14 @@ pub struct Renderer {
     res: Resources,
     layers: HashMap<&'static str, Layer>,
     exported: HashMap<&'static str, Exported>,
+    /// Batches started, to tell when a kept layer was last asked for.
+    batches: u64,
+    /// The layers the submission in flight reads back, and what was drawn for each.
+    pending: Vec<(LayerSpec, Readback)>,
+    /// Pixels the GPU has finished that `collect` hasn't handed over yet.
+    finished: Vec<DrawnLayer>,
+    /// When the submission in flight was made (for `MO_FRAME_STATS`).
+    submitted_at: Option<std::time::Instant>,
     accum: Option<Rc<Texture>>,
     slots: Vec<Slot>,
     slots_for: Option<(u32, u32, Output)>,
@@ -142,6 +160,10 @@ impl Renderer {
             res,
             layers: HashMap::new(),
             exported: HashMap::new(),
+            batches: 0,
+            pending: Vec::new(),
+            finished: Vec::new(),
+            submitted_at: None,
             accum: None,
             slots: Vec::new(),
             slots_for: None,
@@ -169,6 +191,9 @@ impl Renderer {
     /// (returning false when it couldn't draw). Returns the finished picture, or None when it is the same
     /// as last frame's (or there was no free output image to put it in).
     pub fn frame(&mut self, size: Size, scale: f64, output: &Output, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Result<Option<Presented>, String> {
+        // A batch still in flight shares the encoder and the caches: it is finished first (its pixels wait
+        // for `collect`).
+        self.complete(true)?;
         let t0 = std::time::Instant::now();
         let mut scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         // Images go up to 8192 pixels a side: a bigger frame is drawn less densely instead.
@@ -286,55 +311,79 @@ impl Renderer {
         Ok(Some(SlotRef { tex, busy }))
     }
 
-    /// Draws the contents of `scene`'s layers at `scale` pixels per point, for a system that places them
-    /// itself: every visible layer in order, with pixels for those that changed. A layer is drawn again only
-    /// when its content key changes (or, without one, when it draws something different), and all of them
-    /// in one submission. Each texture, and the memory it is read back through, is kept for the next frame.
-    pub fn layers(&mut self, scale: f64, scene: impl FnOnce(&mut dyn Compositor)) -> Result<Vec<DrawnLayer>, String> {
-        let t0 = std::time::Instant::now();
-        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-        for l in self.exported.values_mut() {
-            l.seen = false;
+    /// Starts a batch of kept layers, for a system that places them itself (see `Batch`). Whatever the GPU
+    /// has finished meanwhile is collected first, without waiting.
+    pub fn batch(&mut self) -> Batch<'_> {
+        let failed = self.complete(false).err();
+        self.batches += 1;
+        let busy = self.enc.in_flight();
+        Batch { r: self, rec: Recording::default(), scale: 1.0, visible: Vec::new(), reads: Vec::new(), busy, failed, submitted: false }
+    }
+
+    /// Whether a batch is still on the GPU. While one is, a new batch draws nothing: its changed layers
+    /// are drawn by the first batch after it finishes.
+    pub fn busy(&self) -> bool {
+        self.enc.in_flight()
+    }
+
+    /// The pixels of every layer the GPU finished drawing since the last call, oldest first: without
+    /// `wait`, only what is already done; with it, after waiting for the batch in flight.
+    pub fn collect(&mut self, wait: bool) -> Result<Vec<DrawnLayer>, String> {
+        self.complete(wait)?;
+        Ok(std::mem::take(&mut self.finished))
+    }
+
+    /// Finishes the submission in flight, if the GPU is done with it (or once it is, with `wait`): reads its
+    /// layers back and lets the caches reuse what it held. True when nothing is in flight any more.
+    fn complete(&mut self, wait: bool) -> Result<bool, String> {
+        if !self.enc.in_flight() {
+            return Ok(true);
         }
-        let mut rec = Recording::default();
-        let mut comp = ExportCompositor { r: self, rec: &mut rec, scale, drawn: Vec::new(), failed: None };
-        scene(&mut comp);
-        let ExportCompositor { drawn, failed, .. } = comp;
-        if let Some(e) = failed {
-            self.res.abandon();
-            // What was half recorded is gone: every layer is drawn afresh next time.
-            self.exported.clear();
-            return Err(e);
-        }
-        self.exported.retain(|_, l| l.seen);
-        let changed = drawn.iter().filter(|(_, d)| d.is_some()).count();
-        let mut gpu_ms = 0.0;
-        if changed > 0 {
-            let t1 = std::time::Instant::now();
-            if let Err(e) = self.enc.run(&self.pipes, rec) {
-                self.exported.clear();
-                return Err(e);
-            }
-            gpu_ms = t1.elapsed().as_secs_f64() * 1000.0;
-        }
-        self.res.end_frame();
-        self.tick_stats(t0, changed > 0, gpu_ms);
-        Ok(drawn
-            .into_iter()
-            .map(|(spec, read)| {
-                let image = read.map(|(buf, w, h)| {
+        match self.enc.finish(wait) {
+            Ok(false) => Ok(false),
+            Ok(true) => {
+                for (spec, (buf, w, h)) in self.pending.drain(..) {
                     let mut px = vec![0u8; (w * h * 4) as usize];
                     buf.read(0, &mut px);
-                    Image::from_premultiplied(w, h, px)
-                });
-                DrawnLayer { spec, image }
-            })
-            .collect())
+                    self.finished.push(DrawnLayer { spec, image: Some(Image::from_premultiplied(w, h, px)) });
+                }
+                self.res.end_frame();
+                if let (Some(at), Some(s)) = (self.submitted_at.take(), self.stats.as_mut()) {
+                    s.gpu_ms += at.elapsed().as_secs_f64() * 1000.0;
+                }
+                Ok(true)
+            }
+            Err(e) => {
+                // What it would have drawn is lost: every layer is drawn afresh.
+                self.pending.clear();
+                self.exported.clear();
+                Err(e)
+            }
+        }
+    }
+
+    /// Draws the contents of `scene`'s layers at `scale` pixels per point and waits for them: every visible
+    /// layer in order, with pixels for those that changed (see `Batch`, which doesn't wait).
+    pub fn layers(&mut self, scale: f64, scene: impl FnOnce(&mut dyn Compositor)) -> Result<Vec<DrawnLayer>, String> {
+        let mut done = self.collect(true)?;
+        let mut batch = self.batch();
+        batch.set_scale(scale);
+        scene(&mut batch);
+        let visible = batch.submit()?;
+        done.extend(self.collect(true)?);
+        let mut latest: HashMap<&'static str, Image> = HashMap::new();
+        for d in done {
+            if let Some(img) = d.image {
+                latest.insert(d.spec.id, img);
+            }
+        }
+        Ok(visible.into_iter().map(|spec| DrawnLayer { image: latest.remove(spec.id), spec }).collect())
     }
 
     /// Draws `draw` on a transparent `width × height` point canvas at `scale` and returns the pixels
     /// (for PNGs, tests and tools).
     pub fn render_image(&mut self, width: f64, height: f64, scale: f64, draw: impl FnOnce(&mut dyn Canvas)) -> Result<Image, String> {
+        self.complete(true)?;
         let scale = scale.min(8192.0 / width.max(height).max(1.0));
         let (w, h) = ((width * scale).ceil().clamp(1.0, 8192.0) as u32, (height * scale).ceil().clamp(1.0, 8192.0) as u32);
         let mut rec = Recording::default();
@@ -491,20 +540,67 @@ impl Compositor for GpuCompositor<'_> {
     }
 }
 
-/// Where a layer's new pixels are read from, and their width and height.
-type Readback = (Rc<Buffer>, u32, u32);
-
-/// Receives one frame's layers for `Renderer::layers`.
-struct ExportCompositor<'a> {
+/// One submission's worth of kept layers, for a system that composites them itself (Core Animation).
+///
+/// Layers are handed over as a `Compositor`'s are, at the batch's current scale (`set_scale` changes it
+/// between layers, for views on screens of different density). A layer is drawn again only when its content
+/// key changes or, without one, when it draws something different; `submit` sends all of them to the GPU
+/// at once and returns without waiting, and `Renderer::collect` hands the pixels over once they are done.
+/// While an earlier batch is still on the GPU nothing is drawn: the layers that changed are drawn by the
+/// first batch after it.
+pub struct Batch<'a> {
     r: &'a mut Renderer,
-    rec: &'a mut Recording,
+    rec: Recording,
     scale: f64,
-    /// Each visible layer, back to front, with where its new pixels will be read from (and their size).
-    drawn: Vec<(LayerSpec, Option<Readback>)>,
+    /// Every layer handed over, in order.
+    visible: Vec<LayerSpec>,
+    /// The layers drawn, and where their pixels will be read from.
+    reads: Vec<(LayerSpec, Readback)>,
+    busy: bool,
     failed: Option<String>,
+    submitted: bool,
 }
 
-impl ExportCompositor<'_> {
+impl Batch<'_> {
+    /// Pixels per point for the layers handed over from now on.
+    pub fn set_scale(&mut self, scale: f64) {
+        self.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    }
+
+    /// Whether this batch can draw (false while an earlier one is still on the GPU).
+    pub fn drawing(&self) -> bool {
+        !self.busy && self.failed.is_none()
+    }
+
+    /// Sends what was drawn to the GPU without waiting, and returns every layer handed over, in order.
+    pub fn submit(mut self) -> Result<Vec<LayerSpec>, String> {
+        self.submitted = true;
+        let r = &mut *self.r;
+        if let Some(e) = self.failed.take() {
+            r.res.abandon();
+            r.exported.clear();
+            return Err(e);
+        }
+        let now = r.batches;
+        r.exported.retain(|_, l| now - l.seen <= UNSEEN_BATCHES);
+        let t0 = std::time::Instant::now();
+        let shown = !self.reads.is_empty();
+        if shown {
+            let rec = std::mem::take(&mut self.rec);
+            if let Err(e) = r.enc.submit(&r.pipes, rec) {
+                r.exported.clear();
+                return Err(e);
+            }
+            r.pending = std::mem::take(&mut self.reads);
+            r.submitted_at = Some(std::time::Instant::now());
+        } else if !self.busy {
+            // Nothing to run (every recording was thrown away, or there was none): the caches move on.
+            r.res.end_frame();
+        }
+        r.tick_stats(t0, shown, 0.0);
+        Ok(std::mem::take(&mut self.visible))
+    }
+
     fn draw(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) -> Result<Option<Readback>, String> {
         let (b, s) = (spec.bounds, self.scale);
         // As big as the bounds rounded up to whole points, as the system shows it (pixels 1:1).
@@ -512,22 +608,26 @@ impl ExportCompositor<'_> {
         let (w, h) = (((pw * s).ceil() as u32).clamp(1, 8192), ((ph * s).ceil() as u32).clamp(1, 8192));
         let drawn_for = (b.width, b.height, s);
         let r = &mut *self.r;
-        let old = r.exported.get_mut(spec.id);
-        if let Some(l) = old.as_ref() {
+        let now = r.batches;
+        if let Some(l) = r.exported.get_mut(spec.id) {
+            l.seen = now;
             if spec.content_key.is_some() && l.key == spec.content_key && l.drawn_for == drawn_for {
-                r.exported.get_mut(spec.id).unwrap().seen = true;
                 return Ok(None);
             }
         }
-        let fits = old.as_ref().is_some_and(|l| l.target.width == w && l.target.height == h);
+        if self.busy {
+            // Drawn by the first batch once the GPU is free: the layer's key and drawing are left as they
+            // were, so that batch sees the change.
+            return Ok(None);
+        }
+        let fits = r.exported.get(spec.id).is_some_and(|l| l.target.width == w && l.target.height == h);
         if !fits {
             let target = Texture::new(&r.gpu, w, h, Kind::Target, false)?;
             let out = Texture::new(&r.gpu, w, h, Kind::Output, false)?;
             let buf = Rc::new(Buffer::new(&r.gpu, w as u64 * h as u64 * 4, ash::vk::BufferUsageFlags::TRANSFER_DST)?);
-            r.exported.insert(spec.id, Exported { target, out, buf, key: None, print: 0, drawn_for: (0.0, 0.0, 0.0), seen: true });
+            r.exported.insert(spec.id, Exported { target, out, buf, key: None, print: 0, drawn_for: (0.0, 0.0, 0.0), seen: now });
         }
-        let l = r.exported.get_mut(spec.id).unwrap();
-        l.seen = true;
+        let l = &r.exported[spec.id];
         let (target, out, buf) = (l.target.clone(), l.out.clone(), l.buf.clone());
         let mark = self.rec.mark();
         let journal = r.res.journal();
@@ -535,7 +635,7 @@ impl ExportCompositor<'_> {
         let ctm = Affine::translate(-b.x, -b.y).then(Affine::scale(s, s));
         let print = {
             let side = crate::canvas::Side { pipes: &r.pipes, enc: &mut r.side };
-            let mut c = GpuCanvas::new(self.rec, &mut r.res, target.clone(), IRect::new(0, 0, w as i32, h as i32), s, ctm).with_side(side);
+            let mut c = GpuCanvas::new(&mut self.rec, &mut r.res, target.clone(), IRect::new(0, 0, w as i32, h as i32), s, ctm).with_side(side);
             draw(&mut c);
             c.print()
         };
@@ -560,15 +660,30 @@ impl ExportCompositor<'_> {
     }
 }
 
-impl Compositor for ExportCompositor<'_> {
+impl Compositor for Batch<'_> {
     fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) {
         let b = spec.bounds;
-        if self.failed.is_some() || spec.opacity <= 0.001 || b.width <= 0.0 || b.height <= 0.0 {
+        if spec.opacity <= 0.001 || b.width <= 0.0 || b.height <= 0.0 {
+            return;
+        }
+        self.visible.push(spec.clone());
+        if self.failed.is_some() {
             return;
         }
         match self.draw(spec, draw) {
-            Ok(read) => self.drawn.push((spec.clone(), read)),
+            Ok(Some(read)) => self.reads.push((spec.clone(), read)),
+            Ok(None) => {}
             Err(e) => self.failed = Some(format!("layer {}: {e}", spec.id)),
+        }
+    }
+}
+
+impl Drop for Batch<'_> {
+    fn drop(&mut self) {
+        // Dropped without being submitted: what it recorded never runs, so every layer is drawn afresh.
+        if !self.submitted {
+            self.r.res.abandon();
+            self.r.exported.clear();
         }
     }
 }

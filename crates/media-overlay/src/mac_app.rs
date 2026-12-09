@@ -177,14 +177,15 @@ fn run() {
     {
         let (surface, slot, weak_platform) = (surface.clone(), slot.clone(), Rc::downgrade(&platform));
         platform.set_after_frame(Box::new(move || {
+            // The icon and the card first, so they go to the GPU in the same batch as the scene.
+            if let Some(p) = weak_platform.upgrade() {
+                p.redraw_status_icon();
+                p.redraw_status_panel();
+            }
             if surface.is_visible() {
                 let t0 = std::time::Instant::now();
                 read(&slot, |c| surface.render(|comp| draw_overlay(&c.model, comp, size)));
                 frame_stats(t0.elapsed());
-            }
-            if let Some(p) = weak_platform.upgrade() {
-                p.redraw_status_icon();
-                p.redraw_status_panel();
             }
         }));
     }

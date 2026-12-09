@@ -1,7 +1,10 @@
-//! The scene on Core Animation: one CALayer per `LayerSpec.id`, its contents drawn by overlay-gpu at the
-//! backing scale (`Renderer::layers`: only the layers that changed, all in one go), placed with a real
-//! CATransform3D so the tilt keeps its perspective. Turning and tilting a layer only moves the CALayer,
-//! which draws nothing.
+//! The scene on Core Animation: one CALayer per `LayerSpec.id`, placed with a real CATransform3D so the
+//! tilt keeps its perspective. Turning and tilting a layer only moves the CALayer, which draws nothing.
+//!
+//! Its contents are drawn by overlay-gpu at the backing scale (only the layers that changed, in one batch
+//! with the views; see `draw`) and arrive when the GPU has finished, a frame or so later, through `show`.
+//! Until then a layer keeps its old picture, placed by the bounds that picture was drawn for and the
+//! frame's own transform, so it is never stretched to bounds it wasn't drawn for.
 
 use std::collections::HashMap;
 
@@ -11,6 +14,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_quartz_core::{CALayer, CATransaction, CATransform3D};
 use overlay_core::geom::Rect;
 use overlay_draw::{Compositor, LayerSpec, Transform3D};
+use overlay_gpu::DrawnLayer;
 
 struct Entry {
     /// A flat, full-size holder for `layer`. Core Animation treats sibling layers with 3D transforms as one
@@ -21,6 +25,10 @@ struct Entry {
     /// intact), and the holders, all flat, simply stack in draw order.
     holder: Retained<CALayer>,
     layer: Retained<CALayer>,
+    /// The bounds the picture it shows was drawn for (None until it has one).
+    content: Option<Rect>,
+    /// How it was last placed.
+    spec: LayerSpec,
     seen: bool,
 }
 
@@ -39,10 +47,10 @@ impl LayerCompositor {
         LayerCompositor { root, entries: HashMap::new(), order: Vec::new(), stacked: Vec::new() }
     }
 
-    /// Draws one frame: `f` hands layers to the renderer, the ones that changed get their new pixels, every
-    /// one is placed, and whatever `f` left out is hidden. When the GPU can't draw, the frame is skipped.
+    /// Draws one frame: `f` hands layers to the renderer, which draws the ones that changed without waiting;
+    /// every one is placed, and whatever `f` left out is hidden. When the GPU can't draw, the frame is skipped.
     pub fn frame(&mut self, scale: f64, f: impl FnOnce(&mut dyn Compositor)) {
-        let Some(drawn) = crate::draw::layers(scale, f) else { return };
+        let Some((visible, drawn)) = crate::draw::frame(scale, f) else { return };
         self.order.clear();
         for e in self.entries.values_mut() {
             e.seen = false;
@@ -51,16 +59,10 @@ impl LayerCompositor {
         // Implicit animations would make every property change glide.
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        for d in drawn {
-            let entry = self.entry(&d.spec, scale);
-            if let Some(img) = d.image {
-                let image = crate::draw::cg_image(img);
-                // SAFETY: a CGImage is a valid CALayer contents object (CF types are toll-free bridged).
-                let obj: &AnyObject = unsafe { &*(&*image as *const objc2_core_graphics::CGImage as *const AnyObject) };
-                unsafe { entry.layer.setContents(Some(obj)) };
-                entry.layer.setContentsScale(scale);
-            }
-            place(entry, &d.spec, root);
+        for spec in visible {
+            let entry = self.entry(&spec);
+            entry.spec = spec;
+            place(entry, root);
         }
         for e in self.entries.values() {
             if !e.seen {
@@ -76,24 +78,50 @@ impl LayerCompositor {
             }
             self.stacked = self.order.clone();
         }
+        self.show_now(drawn);
         CATransaction::commit();
+    }
+
+    /// Pictures the GPU finished: each layer shows its own, placed by the bounds it was drawn for.
+    pub fn show(&mut self, drawn: Vec<DrawnLayer>) {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.show_now(drawn);
+        CATransaction::commit();
+    }
+
+    fn show_now(&mut self, drawn: Vec<DrawnLayer>) {
+        let root = self.root.bounds();
+        for d in drawn {
+            // A layer that is gone by now doesn't need its picture.
+            let (Some(entry), Some(img)) = (self.entries.get_mut(d.spec.id), d.image) else { continue };
+            let scale = crate::draw::scale_of(&img, d.spec.bounds);
+            let image = crate::draw::cg_image(img);
+            // SAFETY: a CGImage is a valid CALayer contents object (CF types are toll-free bridged).
+            let obj: &AnyObject = unsafe { &*(&*image as *const objc2_core_graphics::CGImage as *const AnyObject) };
+            unsafe { entry.layer.setContents(Some(obj)) };
+            entry.layer.setContentsScale(scale);
+            entry.content = Some(d.spec.bounds);
+            if entry.seen || !entry.holder.isHidden() {
+                place(entry, root);
+            }
+        }
     }
 }
 
 impl LayerCompositor {
     /// The native layer for `spec`, made on first use and marked as part of this frame.
-    fn entry(&mut self, spec: &LayerSpec, scale: f64) -> &mut Entry {
+    fn entry(&mut self, spec: &LayerSpec) -> &mut Entry {
         self.order.push(spec.id);
         let entry = self.entries.entry(spec.id).or_insert_with(|| {
             let layer = CALayer::new();
             layer.setAnchorPoint(CGPoint::new(0.5, 0.5));
-            layer.setContentsScale(scale);
             // Edges of a tilted layer are smoothed instead of crawling.
             layer.setEdgeAntialiasingMask(objc2_quartz_core::CAEdgeAntialiasingMask::all());
             let holder = CALayer::new();
             holder.addSublayer(&layer);
             self.root.addSublayer(&holder);
-            Entry { holder, layer, seen: false }
+            Entry { holder, layer, content: None, spec: spec.clone(), seen: false }
         });
         entry.seen = true;
         entry
@@ -107,9 +135,11 @@ fn drawn_box(b: Rect) -> Rect {
     Rect::new(b.x, b.y, b.width.ceil().max(1.0), b.height.ceil().max(1.0))
 }
 
-/// Places `entry`'s layer where `spec` puts it, as big as its drawing.
-fn place(entry: &mut Entry, spec: &LayerSpec, root: CGRect) {
-    let b = drawn_box(spec.bounds);
+/// Places `entry`'s layer where its spec puts it, as big as its picture: by the bounds the picture was drawn
+/// for (the spec's own until one has arrived), turned by the spec's transform.
+fn place(entry: &mut Entry, root: CGRect) {
+    let spec = &entry.spec;
+    let b = drawn_box(entry.content.unwrap_or(spec.bounds));
     // The layer's own bounds are its size; it turns about its centre `c`, which sits at `c` in the scene.
     // M = translate(c) · T · translate(-c) makes position + M(d) land where T(c + d) does, exactly,
     // perspective included (CA adds the position after the divide).

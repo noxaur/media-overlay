@@ -1,5 +1,9 @@
-//! An NSView that draws a `CanvasContent` with the Core Graphics canvas and feeds it pointer events.
-//! The status icon, the dropdown card and the settings page are all one of these.
+//! An NSView that shows a `CanvasContent` and feeds it pointer events. The status icon, the dropdown card
+//! and the settings page are all one of these.
+//!
+//! It is layer-backed and never draws in `drawRect`: when it needs drawing it asks `draw` to put it in the
+//! GPU's next batch, and the finished picture becomes its layer's contents (`show`), so the main thread
+//! never waits for the GPU.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -7,15 +11,13 @@ use std::rc::Rc;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSAppearanceCustomization, NSEvent, NSGraphicsContext, NSTrackingArea, NSTrackingAreaOptions, NSView,
-};
+use objc2_app_kit::{NSEvent, NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy};
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect};
 use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{with_input, InputRef};
-use overlay_draw::{Canvas, Response, View, ViewEvent};
+use overlay_draw::{Canvas, Image, Response, View, ViewEvent};
 
-use crate::util::{is_dark, mtm};
+use crate::util::mtm;
 
 /// What a hosted view draws and how it reacts. Takes `&self`: implementors keep their state in cells,
 /// because a redraw can arrive while an event is being handled.
@@ -55,6 +57,8 @@ impl<V: View> CanvasContent for ViewContent<V> {
 
 pub struct CanvasIvars {
     content: ContentRef,
+    /// What the renderer draws it under (set once the view exists).
+    id: Cell<&'static str>,
     /// Where "show the record's context menu" requests go (the dropdown only).
     input: RefCell<Option<InputRef>>,
     /// Receives hover and clicks. Off for views that only draw (the status icon sits under the real button).
@@ -73,14 +77,20 @@ define_class!(
     unsafe impl NSObjectProtocol for CanvasView {}
 
     impl CanvasView {
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            let Some(ctx) = NSGraphicsContext::currentContext() else { return };
-            let scale = self.window().map(|w| w.backingScaleFactor()).unwrap_or(2.0);
-            let dark = is_dark(&self.effectiveAppearance());
-            let size = self.bounds().size;
-            let cg = ctx.CGContext();
-            crate::draw::draw_in_context(&cg, size.width, size.height, scale, |c| self.ivars().content.draw(c, dark));
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            true
+        }
+
+        // AppKit wants the view drawn (shown, resized, or marked as needing display): the GPU's next batch does it.
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            self.redraw();
+        }
+
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn backing_changed(&self) {
+            self.redraw();
         }
 
         #[unsafe(method(isOpaque))]
@@ -114,7 +124,7 @@ define_class!(
 
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn appearance_changed(&self) {
-            self.setNeedsDisplay(true);
+            self.redraw();
         }
 
         #[unsafe(method(mouseDown:))]
@@ -176,12 +186,43 @@ impl CanvasView {
         let size = content.size();
         let this = mtm.alloc::<Self>().set_ivars(CanvasIvars {
             content,
+            id: Cell::new(""),
             input: RefCell::new(None),
             interactive,
             pressed: Cell::new(false),
         });
         let frame = NSRect::new(NSPoint::ZERO, objc2_foundation::NSSize::new(size.width, size.height));
-        unsafe { msg_send![super(this), initWithFrame: frame] }
+        let view: Retained<CanvasView> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        view.setWantsLayer(true);
+        view.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay);
+        view.ivars().id.set(crate::draw::register(&view));
+        view.redraw();
+        view
+    }
+
+    /// Draws the view again, with the GPU's next batch.
+    pub fn redraw(&self) {
+        crate::draw::request(self.ivars().id.get());
+    }
+
+    pub(crate) fn content(&self) -> ContentRef {
+        self.ivars().content.clone()
+    }
+
+    /// Shows a finished picture of the view, drawn from its top left.
+    pub(crate) fn show(&self, img: Image) {
+        let Some(layer) = self.layer() else { return };
+        let scale = crate::draw::scale_of(&img, overlay_core::geom::Rect::new(0.0, 0.0, self.bounds().size.width, self.bounds().size.height));
+        let image = crate::draw::cg_image(img);
+        objc2_quartz_core::CATransaction::begin();
+        objc2_quartz_core::CATransaction::setDisableActions(true);
+        // SAFETY: a CGImage is a valid CALayer contents object (CF types are toll-free bridged).
+        let obj: &AnyObject = unsafe { &*(&*image as *const objc2_core_graphics::CGImage as *const AnyObject) };
+        unsafe { layer.setContents(Some(obj)) };
+        layer.setContentsScale(scale);
+        // Pixels 1:1, from the top left: the picture rounds the view's size up to whole pixels.
+        layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityTopLeft });
+        objc2_quartz_core::CATransaction::commit();
     }
 
     pub fn set_input(&self, input: InputRef) {
@@ -201,7 +242,7 @@ impl CanvasView {
         // The content ran to completion before anything below, so no controller borrow is held while a menu spins the loop.
         let r = self.ivars().content.event(e);
         if r.redraw {
-            self.setNeedsDisplay(true);
+            self.redraw();
         }
         let mtm = mtm();
         let h = self.bounds().size.height;

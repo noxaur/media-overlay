@@ -181,6 +181,8 @@ pub struct Encoder {
     buffers: [Option<Buffer>; 5],
     /// Bound to set 1 for fills that sample nothing (every pipeline declares the set).
     dummy: Rc<Texture>,
+    /// The submission the GPU may still be running: its steps hold every texture and buffer it uses.
+    in_flight: Option<Recording>,
 }
 
 const STORAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::STORAGE_BUFFER;
@@ -204,14 +206,25 @@ impl Encoder {
                 .allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(gpu.pool).set_layouts(&layouts))
                 .map_err(|e| e.to_string())?[0];
             let dummy = Texture::new(gpu, 1, 1, crate::mem::Kind::Target, false)?;
-            Ok(Encoder { gpu: gpu.clone(), pool, cb, fence, set, buffers: [None, None, None, None, None], dummy })
+            Ok(Encoder { gpu: gpu.clone(), pool, cb, fence, set, buffers: [None, None, None, None, None], dummy, in_flight: None })
         }
     }
 
-    /// Uploads the data, encodes the steps, submits, and waits for the GPU to finish. Waiting keeps the
-    /// renderer simple (one set of buffers, nothing in flight between frames) and costs little: a frame
-    /// is well under a millisecond of GPU time, and a picture handed to the system must be finished anyway.
+    /// Uploads the data, encodes the steps, submits, and waits for the GPU to finish.
     pub fn run(&mut self, pipes: &Pipes, rec: Recording) -> Result<(), String> {
+        self.submit(pipes, rec)?;
+        self.finish(true).map(|_| ())
+    }
+
+    /// Whether a submission may still be running.
+    pub fn in_flight(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    /// Uploads the data, encodes the steps and submits them, without waiting: `finish` says when the GPU is
+    /// done. The buffers and command buffer are shared, so whatever was in flight is finished first.
+    pub fn submit(&mut self, pipes: &Pipes, rec: Recording) -> Result<(), String> {
+        self.finish(true)?;
         if rec.steps.is_empty() {
             return Ok(());
         }
@@ -231,18 +244,40 @@ impl Encoder {
             let cbs = [self.cb];
             let submit = vk::SubmitInfo::default().command_buffers(&cbs);
             d.queue_submit(self.gpu.queue, &[submit], self.fence).map_err(|e| format!("submit: {e}"))?;
-            let waited = d.wait_for_fences(&[self.fence], true, self.gpu.patience);
-            if waited.is_err() {
-                // Hung or lost: nothing may be reset or freed while the GPU could still be using it.
-                let _ = d.device_wait_idle();
-            }
-            d.reset_fences(&[self.fence]).map_err(|e| e.to_string())?;
-            waited.map_err(|e| format!("frame fence: {e}"))?;
         }
-        // The steps (and the textures they held) are let go only now that the GPU is done with them.
-        drop(rec);
-        self.gpu.free_retired_sets();
+        self.in_flight = Some(rec);
         Ok(())
+    }
+
+    /// Whether the last submission is done (true when there is none), waiting for it when `wait` is set.
+    /// Once done, its steps (and the textures they held) are let go, and descriptor sets retired meanwhile
+    /// are freed.
+    pub fn finish(&mut self, wait: bool) -> Result<bool, String> {
+        if self.in_flight.is_none() {
+            return Ok(true);
+        }
+        let d = &self.gpu.device;
+        let done = unsafe {
+            if wait {
+                let waited = d.wait_for_fences(&[self.fence], true, self.gpu.patience);
+                if waited.is_err() {
+                    // Hung or lost: nothing may be reset or freed while the GPU could still be using it.
+                    let _ = d.device_wait_idle();
+                }
+                waited.map(|_| true)
+            } else {
+                d.get_fence_status(self.fence)
+            }
+        };
+        let done = match done {
+            Ok(false) => return Ok(false),
+            Ok(true) => Ok(()),
+            Err(e) => Err(format!("frame fence: {e}")),
+        };
+        unsafe { d.reset_fences(&[self.fence]).map_err(|e| e.to_string())? };
+        self.in_flight = None;
+        self.gpu.free_retired_sets();
+        done.map(|_| true)
     }
 
     fn upload(&mut self, data: &Data) -> Result<(), String> {

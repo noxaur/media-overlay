@@ -144,7 +144,7 @@ impl MacStatusPanel {
     /// Redraws the card if it is on screen.
     pub fn redraw(&self) {
         if self.panel.isVisible() {
-            self.view.setNeedsDisplay(true);
+            self.view.redraw();
         }
     }
 }
@@ -189,7 +189,7 @@ impl StatusPanel for MacStatusPanel {
         }
         self.panel.orderFrontRegardless();
         self.panel.makeKeyWindow();
-        self.view.setNeedsDisplay(true);
+        self.view.redraw();
         let panel = self.panel.clone();
         let anim = RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
             let ctx = unsafe { ctx.as_ref() };

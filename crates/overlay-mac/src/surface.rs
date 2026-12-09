@@ -171,7 +171,7 @@ impl InputView {
 pub struct MacSurface {
     panel: Retained<OverlayPanel>,
     view: Retained<InputView>,
-    layers: RefCell<LayerCompositor>,
+    layers: std::rc::Rc<RefCell<LayerCompositor>>,
 }
 
 impl MacSurface {
@@ -189,7 +189,10 @@ impl MacSurface {
         view.setLayer(Some(&root));
         view.setWantsLayer(true);
         panel.setContentView(Some(&view));
-        MacSurface { panel, view, layers: RefCell::new(LayerCompositor::new(root)) }
+        let layers = std::rc::Rc::new(RefCell::new(LayerCompositor::new(root)));
+        // Pictures the GPU finishes between frames go straight to the layers.
+        crate::draw::set_overlay(std::rc::Rc::downgrade(&layers));
+        MacSurface { panel, view, layers }
     }
 
     /// Draws one frame of the scene into the window's layers.

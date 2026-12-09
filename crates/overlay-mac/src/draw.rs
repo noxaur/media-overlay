@@ -1,16 +1,27 @@
 //! Where drawing meets the screen. Everything is drawn by overlay-gpu (Vulkan, on Metal through MoltenVK)
 //! into pixels, through one renderer shared by the overlay's layers, the panels and the status icon. Core
-//! Graphics only wraps those pixels as a CGImage, for a layer's contents or to put in a view.
+//! Graphics only wraps those pixels as a CGImage, for a layer's contents.
+//!
+//! Nothing here waits for the GPU. Each frame the overlay's layers and every view that asked to be drawn go
+//! to the GPU as one batch (`overlay_gpu::Batch`), and the main thread moves on. While a batch is on the
+//! GPU, `poll` looks in every couple of milliseconds, and hands each finished picture to its CALayer: the
+//! overlay's (`LayerCompositor`) or a view's (`CanvasView`). What changes while the GPU is busy is drawn by
+//! the next batch.
 
-use std::cell::RefCell;
-use std::ptr;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{
-    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo, CGInterpolationQuality,
-};
-use overlay_draw::{Canvas, Compositor, Image};
+use objc2::rc::Retained;
+use objc2_app_kit::NSAppearanceCustomization;
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo};
+use overlay_core::geom::Rect;
+use overlay_draw::{Compositor, Image, LayerSpec};
 use overlay_gpu::{DrawnLayer, Renderer};
+
+use crate::canvas_view::CanvasView;
+use crate::layers::LayerCompositor;
+use crate::util::{is_dark, on_main, on_main_after};
 
 enum Slot {
     Untried,
@@ -21,10 +32,26 @@ enum Slot {
 
 /// Times the renderer may be started again after failing (the GPU lost, say) before giving up.
 const RESTARTS: u32 = 3;
+/// How often a batch on the GPU is looked in on, in seconds.
+const POLL: f64 = 0.002;
+
+/// The views that draw through the renderer, and which of them asked to be drawn.
+#[derive(Default)]
+struct Views {
+    by_id: HashMap<&'static str, objc2::rc::Weak<CanvasView>>,
+    dirty: Vec<&'static str>,
+}
 
 thread_local! {
     static GPU: RefCell<Slot> = const { RefCell::new(Slot::Untried) };
-    static RESTARTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static RESTARTED: Cell<u32> = const { Cell::new(0) };
+    /// Set when the renderer was started afresh: everything it kept is gone and is drawn again.
+    static LOST: Cell<bool> = const { Cell::new(false) };
+    static VIEWS: RefCell<Views> = RefCell::new(Views::default());
+    static OVERLAY: RefCell<std::rc::Weak<RefCell<LayerCompositor>>> = const { RefCell::new(std::rc::Weak::new()) };
+    static PUMP_QUEUED: Cell<bool> = const { Cell::new(false) };
+    static POLL_QUEUED: Cell<bool> = const { Cell::new(false) };
+    static NEXT_VIEW: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Starts the shared renderer, so a Mac without a usable GPU is told so before anything is shown.
@@ -60,20 +87,194 @@ fn with<R>(f: impl FnOnce(&mut Renderer) -> Result<R, String>) -> Option<R> {
                 let n = RESTARTED.with(|c| c.replace(c.get() + 1)) + 1;
                 eprintln!("media-overlay: GPU drawing failed: {e}; restarting the renderer ({n} of {RESTARTS})");
                 *slot = if n <= RESTARTS { Slot::Untried } else { Slot::Off(e) };
+                LOST.with(|l| l.set(n <= RESTARTS));
                 None
             }
         }
     })
 }
 
-/// Draws `width × height` points at `scale` pixels per point with `draw`, on a transparent canvas.
-pub fn image(width: f64, height: f64, scale: f64, draw: impl FnOnce(&mut dyn Canvas)) -> Option<Image> {
-    with(|r| r.render_image(width, height, scale, draw))
+/// Gives a view a name to draw under; it is drawn whenever it calls `request`.
+pub fn register(view: &CanvasView) -> &'static str {
+    let n = NEXT_VIEW.with(|c| c.replace(c.get() + 1));
+    // One name per view made, for the life of the app: there are a handful.
+    let id: &'static str = Box::leak(format!("view-{n}").into_boxed_str());
+    VIEWS.with(|v| v.borrow_mut().by_id.insert(id, objc2::rc::Weak::from(view)));
+    id
 }
 
-/// The contents of a scene's layers, for Core Animation to place (see `Renderer::layers`).
-pub fn layers(scale: f64, scene: impl FnOnce(&mut dyn Compositor)) -> Option<Vec<DrawnLayer>> {
-    with(|r| r.layers(scale, scene))
+/// Asks for the view called `id` to be drawn: with the overlay's next frame, or straight after this turn
+/// of the run loop, whichever comes first.
+pub fn request(id: &'static str) {
+    VIEWS.with(|v| {
+        let mut v = v.borrow_mut();
+        if !v.dirty.contains(&id) {
+            v.dirty.push(id);
+        }
+    });
+    if !PUMP_QUEUED.with(|q| q.replace(true)) {
+        on_main(|| {
+            PUMP_QUEUED.with(|q| q.set(false));
+            pump(None);
+        });
+    }
+}
+
+/// Where the overlay's finished pictures go when they arrive between frames.
+pub fn set_overlay(compositor: std::rc::Weak<RefCell<LayerCompositor>>) {
+    OVERLAY.with(|o| *o.borrow_mut() = compositor);
+}
+
+/// One frame of the overlay, with the views waiting to be drawn: sends it to the GPU and returns every
+/// visible layer, and the overlay's pictures that finished meanwhile. None when the GPU can't draw.
+pub fn frame(scale: f64, scene: impl FnOnce(&mut dyn Compositor)) -> Option<(Vec<LayerSpec>, Vec<DrawnLayer>)> {
+    let mut scene = Some(scene);
+    pump(Some((scale, &mut |c: &mut dyn Compositor| {
+        if let Some(f) = scene.take() {
+            f(c)
+        }
+    })))
+}
+
+/// A view waiting to be drawn, as it is right now.
+struct ViewDraw {
+    id: &'static str,
+    view: Retained<CanvasView>,
+    spec: LayerSpec,
+    scale: f64,
+    dark: bool,
+}
+
+fn waiting_views() -> Vec<ViewDraw> {
+    VIEWS.with(|v| {
+        let mut v = v.borrow_mut();
+        v.by_id.retain(|_, w| w.load().is_some());
+        let ids: Vec<_> = v.dirty.clone();
+        ids.into_iter()
+            .filter_map(|id| {
+                let view = v.by_id.get(id)?.load()?;
+                let window = view.window()?;
+                let size = view.bounds().size;
+                if size.width <= 0.0 || size.height <= 0.0 {
+                    return None;
+                }
+                let dark = is_dark(&view.effectiveAppearance());
+                let spec = LayerSpec::new(id, Rect::new(0.0, 0.0, size.width, size.height));
+                Some(ViewDraw { id, view, spec, scale: window.backingScaleFactor(), dark })
+            })
+            .collect()
+    })
+}
+
+/// The overlay's scene, handing its layers to a compositor.
+type Scene<'a> = &'a mut dyn FnMut(&mut dyn Compositor);
+
+/// Collects what the GPU finished, then sends the overlay's frame (when given) and the waiting views as
+/// one batch. Returns the overlay's visible layers and its finished pictures when it drew a frame; the
+/// views' pictures (and, between frames, the overlay's) are handed over here.
+fn pump(overlay: Option<(f64, Scene<'_>)>) -> Option<(Vec<LayerSpec>, Vec<DrawnLayer>)> {
+    let views = waiting_views();
+    let framed = overlay.is_some();
+    let result = with(|r| {
+        let mut done = r.collect(false)?;
+        let mut batch = r.batch();
+        if let Some((scale, scene)) = overlay {
+            batch.set_scale(scale);
+            scene(&mut batch);
+        }
+        let drew_views = batch.drawing();
+        for v in &views {
+            batch.set_scale(v.scale);
+            let content = v.view.content();
+            batch.layer(&v.spec, &mut |c| content.draw(c, v.dark));
+        }
+        let visible = batch.submit()?;
+        done.extend(r.collect(false)?);
+        Ok((visible, done, drew_views, r.busy()))
+    });
+    let Some((visible, done, drew_views, busy)) = result else {
+        if LOST.with(|l| l.replace(false)) {
+            // A new renderer: every view is drawn again.
+            VIEWS.with(|v| {
+                let mut v = v.borrow_mut();
+                v.dirty = v.by_id.keys().copied().collect();
+            });
+            on_main_after(0.1, || {
+                pump(None);
+            });
+        }
+        return None;
+    };
+    if drew_views {
+        VIEWS.with(|v| v.borrow_mut().dirty.retain(|id| !views.iter().any(|w| w.id == *id)));
+    }
+    let overlay = deliver(done);
+    if busy {
+        schedule_poll();
+    } else if VIEWS.with(|v| !v.borrow().dirty.is_empty()) {
+        on_main(|| {
+            pump(None);
+        });
+    }
+    if framed {
+        Some((visible, overlay))
+    } else {
+        show_overlay(overlay);
+        None
+    }
+}
+
+/// Hands the views their pictures, and returns the overlay's.
+fn deliver(done: Vec<DrawnLayer>) -> Vec<DrawnLayer> {
+    let mut overlay = Vec::new();
+    for d in done {
+        let view = VIEWS.with(|v| v.borrow().by_id.get(d.spec.id).and_then(|w| w.load()));
+        match (view, d.image) {
+            (Some(view), Some(img)) => view.show(img),
+            (None, image) => overlay.push(DrawnLayer { spec: d.spec, image }),
+            (Some(_), None) => {}
+        }
+    }
+    overlay
+}
+
+fn show_overlay(drawn: Vec<DrawnLayer>) {
+    if drawn.is_empty() {
+        return;
+    }
+    if let Some(c) = OVERLAY.with(|o| o.borrow().upgrade()) {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            c.show(drawn);
+        }
+    }
+}
+
+fn schedule_poll() {
+    if !POLL_QUEUED.with(|q| q.replace(true)) {
+        on_main_after(POLL, poll);
+    }
+}
+
+/// Looks in on the batch on the GPU: hands over what it finished, and draws whatever waited for it.
+fn poll() {
+    POLL_QUEUED.with(|q| q.set(false));
+    let Some((done, busy)) = with(|r| {
+        let done = r.collect(false)?;
+        Ok((done, r.busy()))
+    }) else {
+        return;
+    };
+    show_overlay(deliver(done));
+    if busy {
+        schedule_poll();
+    } else if VIEWS.with(|v| !v.borrow().dirty.is_empty()) {
+        pump(None);
+    }
+}
+
+/// The pixels as an image's scale: pixels per point of a layer whose bounds are `bounds`.
+pub fn scale_of(img: &Image, bounds: Rect) -> f64 {
+    img.width as f64 / bounds.width.ceil().max(1.0)
 }
 
 fn srgb() -> CFRetained<CGColorSpace> {
@@ -107,21 +308,10 @@ pub fn cg_image(img: Image) -> CFRetained<CGImage> {
             Some(&srgb()),
             CGBitmapInfo(CGImageAlphaInfo::PremultipliedLast.0),
             Some(&provider),
-            ptr::null(),
+            std::ptr::null(),
             false,
             CGColorRenderingIntent::RenderingIntentDefault,
         )
     }
     .expect("image from pixels")
-}
-
-/// Draws a `width × height` point view and puts it into the view's (unflipped) graphics context.
-pub fn draw_in_context(ctx: &CGContext, width: f64, height: f64, scale: f64, draw: impl FnOnce(&mut dyn Canvas)) {
-    let Some(img) = image(width, height, scale, draw) else { return };
-    let (pw, ph) = (img.width as f64, img.height as f64);
-    let img = cg_image(img);
-    // The canvas rounds up to whole pixels; draw it at its own size so nothing is resampled.
-    let rect = CGRect::new(CGPoint::new(0.0, height - ph / scale), CGSize::new(pw / scale, ph / scale));
-    CGContext::set_interpolation_quality(Some(ctx), CGInterpolationQuality::None);
-    CGContext::draw_image(Some(ctx), rect, Some(&img));
 }
