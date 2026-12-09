@@ -910,19 +910,7 @@ impl Canvas for GpuCanvas<'_> {
         let q = |f: f64| (f * 8.0).round() / 8.0;
         let local = Affine { tx: q(t.tx - fx), ty: q(t.ty - fy), ..t };
         let (ix, iy) = (fx as i32, fy as i32);
-        let mut kh = 0xB10Bu64;
-        for e in &path.els {
-            let v = match *e {
-                PathEl::MoveTo(a) | PathEl::LineTo(a) => [a.x, a.y, 0.0, 0.0, 0.0, 0.0],
-                PathEl::QuadTo(a, b) => [a.x, a.y, b.x, b.y, 0.0, 1.0],
-                PathEl::CubicTo(a, b, c) => [a.x, a.y, b.x, b.y, c.x, c.y],
-                PathEl::Close => [0.5; 6],
-            };
-            for x in v {
-                kh = mix(kh, x.to_bits());
-            }
-        }
-        let key = key_of(&[kh, local.a.to_bits(), local.b.to_bits(), local.c.to_bits(), local.d.to_bits(), local.tx.to_bits(), local.ty.to_bits(), sigma.to_bits()]);
+        let key = key_of(&[mix_path(0xB10B, path), local.a.to_bits(), local.b.to_bits(), local.c.to_bits(), local.d.to_bits(), local.tx.to_bits(), local.ty.to_bits(), sigma.to_bits()]);
         let mask = match self.res.picture(Cache::Blur, key) {
             Some(p) => Some(p),
             None => {

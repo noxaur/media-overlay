@@ -462,10 +462,7 @@ impl Encoder {
             Step::Mips(t) => self.mips(t),
             Step::Readback(t, buf) => {
                 self.transition(t, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, false);
-                let region = vk::BufferImageCopy::default()
-                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(0).layer_count(1))
-                    .image_extent(vk::Extent3D { width: t.width, height: t.height, depth: 1 });
-                d.cmd_copy_image_to_buffer(cb, t.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, buf.buf, &[region]);
+                d.cmd_copy_image_to_buffer(cb, t.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, buf.buf, &[copy_region(t)]);
                 let b = vk::BufferMemoryBarrier::default()
                     .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
                     .dst_access_mask(vk::AccessFlags::HOST_READ)
@@ -477,10 +474,7 @@ impl Encoder {
             }
             Step::Upload(buf, t) => {
                 self.transition(t, vk::ImageLayout::TRANSFER_DST_OPTIMAL, true);
-                let region = vk::BufferImageCopy::default()
-                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(0).layer_count(1))
-                    .image_extent(vk::Extent3D { width: t.width, height: t.height, depth: 1 });
-                d.cmd_copy_buffer_to_image(cb, buf.buf, t.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region]);
+                d.cmd_copy_buffer_to_image(cb, buf.buf, t.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[copy_region(t)]);
                 self.mips(t);
             }
             Step::Release(t) => {
@@ -519,6 +513,13 @@ impl Encoder {
         self.barrier(t, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, 0, t.mips, vk::QUEUE_FAMILY_IGNORED);
         t.layout.set(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
     }
+}
+
+/// A copy of the texture's level 0 to or from tightly packed rows in a buffer.
+fn copy_region(t: &Texture) -> vk::BufferImageCopy {
+    vk::BufferImageCopy::default()
+        .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(0).layer_count(1))
+        .image_extent(vk::Extent3D { width: t.width, height: t.height, depth: 1 })
 }
 
 impl Drop for Encoder {
