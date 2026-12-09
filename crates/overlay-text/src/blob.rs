@@ -34,6 +34,12 @@ impl Blob {
     }
 }
 
+impl AsRef<[u8]> for Blob {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
 /// A read-only private file mapping, unmapped on drop.
 pub struct Mmap {
     ptr: *mut libc::c_void,

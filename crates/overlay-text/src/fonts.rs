@@ -178,7 +178,7 @@ fn index_file(path: &Path, out: &mut Vec<Entry>) {
             weight: f.weight_class(),
             italic: f.is_italic(),
             variable_weight: f.axis(b"wght").is_some(),
-            color: crate::bitmap::has_bitmaps(&f),
+            color: f.has_bitmaps(),
         });
     }
 }

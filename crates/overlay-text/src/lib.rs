@@ -1,40 +1,29 @@
-//! Media Overlay's text engine, in pure Rust: it reads OpenType fonts itself (no Core Text,
-//! fontconfig or Pango) and lays out one line of text as glyph outlines and colour bitmaps for a
-//! `Canvas` backend to fill.
+//! Media Overlay's text engine, in pure Rust (no Core Text, fontconfig or Pango): it lays out one
+//! line of text as glyph outlines and colour bitmaps for a `Canvas` backend to fill.
 //!
 //! What it does:
-//! - Reads TrueType (`glyf`) and PostScript (`CFF `, `CFF2`) outlines from single fonts and
-//!   collections, including variable fonts (`fvar`, `avar`, `gvar`, `HVAR`, `MVAR`). Font files
-//!   are memory-mapped; a malformed font fails quietly instead of panicking.
+//! - Reads fonts with fontations (`read-fonts`): TrueType and PostScript outlines from single fonts
+//!   and collections, variable fonts included. Font files are memory-mapped; a malformed font
+//!   fails quietly instead of panicking.
 //! - Picks San Francisco on macOS and the desktop UI font on Linux, with the bundled Excalifont for
 //!   [`FontFamily::Hand`], and falls back per character along Core Text's cascade (macOS) or the
 //!   Noto families (Linux) for scripts and emoji the font lacks.
-//! - Lays out with `cmap`, `GSUB` (default features and `tnum`), Apple `morx` for AAT fonts such as
-//!   Apple Color Emoji, `GPOS` kerning and mark attachment, `trak` tracking, Arabic joining forms,
-//!   and a simplified bidi algorithm for right-to-left text.
+//! - Shapes each run with HarfRust (the HarfBuzz port: `GSUB`/`GPOS`, Apple `morx`, complex
+//!   scripts), adds `trak` tracking, and orders runs with a simplified bidi algorithm.
 //! - Emoji come back as colour bitmaps from `sbix` (Apple) or `CBDT` (Noto).
 //!
 //! On macOS the results match Core Text's `CTLine` typographic bounds: see `examples/parity.rs`.
-//! Not handled: Indic reordering and conjuncts, vertical text, hinting.
+//! Not handled: vertical text, hinting.
 //!
 //! Scene space is points, y down. A run's origin is the start of its baseline.
 
-mod bitmap;
 mod blob;
 mod cache;
-mod cff;
-mod cmap;
 mod compose;
 mod fonts;
-mod glyf;
-mod gsub;
-mod layout;
-mod morx;
-mod reader;
 mod sfnt;
 mod shape;
 mod unicode;
-mod var;
 
 pub mod inspect;
 
@@ -99,13 +88,7 @@ pub(crate) fn glyph_path(face: &Face, gid: u16, coords: &[i16]) -> Option<Arc<Pa
     if let Some(hit) = OUTLINES.lock().get(&key) {
         return hit;
     }
-    let path = match face.outlines {
-        sfnt::Outlines::Glyf => glyf::outline(face, gid, coords),
-        sfnt::Outlines::Cff | sfnt::Outlines::Cff2 => cff::outline(face, gid, coords),
-        sfnt::Outlines::None => None,
-    }
-    .filter(|p| !p.is_empty())
-    .map(Arc::new);
+    let path = face.outline(gid, coords).filter(|p| !p.is_empty()).map(Arc::new);
     OUTLINES.lock().insert(key, path.clone());
     path
 }
