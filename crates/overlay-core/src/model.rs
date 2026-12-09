@@ -259,8 +259,12 @@ impl Model {
         self.t += dt;
         self.analyzer.update(&*self.audio, dt);
 
-        // The track, as the player last reported it.
-        let latest = self.deck.media.info();
+        // The track, as the player last reported it. With built-in art only, its cover is never drawn
+        // anywhere (record, picture disc, menu bar, tab): they all fall back to our default cover.
+        let mut latest = self.deck.media.info();
+        if self.flags.is_on(FeatureFlag::BUILTIN_TEXTURES) {
+            latest.artwork = None;
+        }
         if !latest.same_as(&self.info) {
             self.info = latest;
         }
