@@ -89,7 +89,9 @@ impl LayerSurface {
         let weak_platform = Rc::downgrade(platform);
         window.add_tick_callback(move |_, clock| {
             if let Some(p) = weak_platform.upgrade() {
-                p.vsync_tick(clock.current_timings().map(|t| t.refresh_interval()).unwrap_or(0));
+                // From the frames already presented: the current frame's own timings aren't filled in yet (their
+                // refresh interval reads 0, which left a 240 Hz display running at 240 frames a second).
+                p.vsync_tick(clock.refresh_info(clock.frame_time()).0);
             }
             glib::ControlFlow::Continue
         });
