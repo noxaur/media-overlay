@@ -91,10 +91,9 @@ install_linux() {
   if [ -z "$BIN" ]; then
     command -v cargo >/dev/null || { echo "Building from source needs Rust: https://rustup.rs" >&2; exit 1; }
     SRC=$(source_dir)
-    (cd "$SRC" && cargo build --release -p media-overlay)
-    TARGET_DIR="${CARGO_TARGET_DIR:-target}"
-    case "$TARGET_DIR" in /*) ;; *) TARGET_DIR="$SRC/$TARGET_DIR" ;; esac
-    BIN="$TARGET_DIR/release/MediaOverlay"
+    # Cargo says where it put the binary (target dir and target triple can both be configured).
+    BIN=$(cd "$SRC" && cargo build --release -p media-overlay --message-format=json-render-diagnostics \
+      | grep -o '"executable":"[^"]*/MediaOverlay"' | tail -1 | sed 's/^"executable":"//; s/"$//')
     ICON_SRC="$SRC/assets/icon.png"
   fi
   [ -x "$BIN" ] || { echo "No MediaOverlay binary found." >&2; exit 1; }
@@ -120,8 +119,9 @@ install_linux() {
 
   [ -f "$ICON_SRC" ] && cp "$ICON_SRC" "$DATA_DIR/icons/hicolor/256x256/apps/media-overlay.png"
 
-  # Exec= quoting from the desktop entry spec: the path in double quotes, with " ` $ \ escaped.
-  EXEC=$(printf '%s' "$BIN_DIR/MediaOverlay" | sed 's/[\\"`$]/\\\\&/g')
+  # Exec= quoting from the desktop entry spec: the path in double quotes, " ` $ escaped as \\x,
+  # a backslash as four of them, and % doubled.
+  EXEC=$(printf '%s' "$BIN_DIR/MediaOverlay" | sed 's/\\/\\\\\\\\/g; s/["`$]/\\\\&/g; s/%/%%/g')
   cat > "$DATA_DIR/applications/media-overlay.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
