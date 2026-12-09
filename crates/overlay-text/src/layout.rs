@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::reader::{i16_at, tail, u16_at, u32_at, Reader};
+use crate::reader::{bsearch, i16_at, range_cmp, tail, u16_at, u32_at, Reader};
 use crate::sfnt::Face;
 use crate::var::ItemStore;
 
@@ -63,41 +63,21 @@ pub struct PairAdjust {
     pub consumes_second: bool,
 }
 
+/// Binary-searches `n` format 2 `(start, end, value)` records at `base`; returns the matching
+/// record's start and value.
+fn range_value(t: &[u8], base: usize, n: usize, gid: u16) -> Option<(u16, u16)> {
+    let at = |i: usize| base + i * 6;
+    let i = bsearch(n, |i| Some(range_cmp(gid, u16_at(t, at(i))?, u16_at(t, at(i) + 2)?)))?;
+    Some((u16_at(t, at(i))?, u16_at(t, at(i) + 4)?))
+}
+
 pub fn coverage_index(t: &[u8], off: usize, gid: u16) -> Option<u16> {
     let mut r = Reader::at(t, off)?;
-    match r.u16()? {
-        1 => {
-            let n = r.u16()? as usize;
-            let base = off + 4;
-            let (mut lo, mut hi) = (0usize, n);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let g = u16_at(t, base + mid * 2)?;
-                match g.cmp(&gid) {
-                    std::cmp::Ordering::Less => lo = mid + 1,
-                    std::cmp::Ordering::Greater => hi = mid,
-                    std::cmp::Ordering::Equal => return Some(mid as u16),
-                }
-            }
-            None
-        }
-        2 => {
-            let n = r.u16()? as usize;
-            let base = off + 4;
-            let (mut lo, mut hi) = (0usize, n);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let (s, e, idx) = (u16_at(t, base + mid * 6)?, u16_at(t, base + mid * 6 + 2)?, u16_at(t, base + mid * 6 + 4)?);
-                if gid < s {
-                    hi = mid;
-                } else if gid > e {
-                    lo = mid + 1;
-                } else {
-                    return Some(idx.wrapping_add(gid - s));
-                }
-            }
-            None
-        }
+    let format = r.u16()?;
+    let n = r.u16()? as usize;
+    match format {
+        1 => bsearch(n, |i| Some(u16_at(t, off + 4 + i * 2)?.cmp(&gid))).map(|i| i as u16),
+        2 => range_value(t, off + 4, n, gid).map(|(start, first)| first.wrapping_add(gid - start)),
         _ => None,
     }
 }
@@ -112,23 +92,7 @@ pub fn class_of(t: &[u8], off: usize, gid: u16) -> u16 {
                 let i = gid.checked_sub(start).filter(|&i| i < n)?;
                 u16_at(t, off + 6 + i as usize * 2)
             }
-            2 => {
-                let n = r.u16()? as usize;
-                let base = off + 4;
-                let (mut lo, mut hi) = (0usize, n);
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    let (s, e) = (u16_at(t, base + mid * 6)?, u16_at(t, base + mid * 6 + 2)?);
-                    if gid < s {
-                        hi = mid;
-                    } else if gid > e {
-                        lo = mid + 1;
-                    } else {
-                        return u16_at(t, base + mid * 6 + 4);
-                    }
-                }
-                None
-            }
+            2 => range_value(t, off + 4, r.u16()? as usize, gid).map(|v| v.1),
             _ => None,
         }
     })()
@@ -458,22 +422,9 @@ fn pair_pos(t: &[u8], sub: usize, left: u16, right: u16, store: Option<ItemStore
             let set = sub + u16_at(t, sub + 10 + idx as usize * 2)? as usize;
             let count = u16_at(t, set)? as usize;
             let stride = 2 + s1 + s2;
-            let (mut lo, mut hi) = (0usize, count);
-            let mut found = None;
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let at = set + 2 + mid * stride;
-                let g = u16_at(t, at)?;
-                match g.cmp(&right) {
-                    std::cmp::Ordering::Less => lo = mid + 1,
-                    std::cmp::Ordering::Greater => hi = mid,
-                    std::cmp::Ordering::Equal => {
-                        found = Some(at + 2);
-                        break;
-                    }
-                }
-            }
-            (set, found?)
+            let at = |m: usize| set + 2 + m * stride;
+            let m = bsearch(count, |m| Some(u16_at(t, at(m))?.cmp(&right)))?;
+            (set, at(m) + 2)
         }
         2 => {
             let cd1 = sub + r.u16()? as usize;
@@ -524,17 +475,8 @@ fn legacy_kern_subtables(kern: &[u8]) -> Vec<(usize, usize)> {
 
 fn legacy_pair(kern: &[u8], off: usize, n: usize, left: u16, right: u16) -> Option<i16> {
     let key = (left as u32) << 16 | right as u32;
-    let (mut lo, mut hi) = (0usize, n);
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let k = u32_at(kern, off + mid * 6)?;
-        match k.cmp(&key) {
-            std::cmp::Ordering::Less => lo = mid + 1,
-            std::cmp::Ordering::Greater => hi = mid,
-            std::cmp::Ordering::Equal => return i16_at(kern, off + mid * 6 + 4),
-        }
-    }
-    None
+    let m = bsearch(n, |m| Some(u32_at(kern, off + m * 6)?.cmp(&key)))?;
+    i16_at(kern, off + m * 6 + 4)
 }
 
 /// The `trak` table's normal-track adjustment at `size` points, in font units per glyph.

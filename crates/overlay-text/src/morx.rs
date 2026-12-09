@@ -5,7 +5,7 @@
 //! are skipped.
 
 use crate::gsub::GlyphInfo;
-use crate::reader::{u16_at, u32_at, Reader};
+use crate::reader::{bsearch, range_cmp, u16_at, u32_at, Reader};
 use crate::sfnt::Face;
 
 /// Marks a glyph removed by a ligature until the subtable finishes.
@@ -31,32 +31,22 @@ pub fn lookup(t: &[u8], at: usize, gid: u16, num_glyphs: u16) -> Option<u16> {
                 return None;
             }
             // Units are sorted; a trailing 0xFFFF sentinel may be counted.
-            let (mut lo, mut hi) = (0usize, n);
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let u = base + mid * unit;
+            let u = |m: usize| base + m * unit;
+            let m = bsearch(n, |m| {
                 if format == 6 {
-                    let g = u16_at(t, u)?;
-                    match g.cmp(&gid) {
-                        std::cmp::Ordering::Less => lo = mid + 1,
-                        std::cmp::Ordering::Greater => hi = mid,
-                        std::cmp::Ordering::Equal => return u16_at(t, u + 2),
-                    }
+                    Some(u16_at(t, u(m))?.cmp(&gid))
                 } else {
-                    let (last, first) = (u16_at(t, u)?, u16_at(t, u + 2)?);
-                    if gid > last {
-                        lo = mid + 1;
-                    } else if gid < first {
-                        hi = mid;
-                    } else if format == 2 {
-                        return u16_at(t, u + 4);
-                    } else {
-                        let off = u16_at(t, u + 4)? as usize;
-                        return u16_at(t, at + off + (gid - first) as usize * 2);
-                    }
+                    Some(range_cmp(gid, u16_at(t, u(m) + 2)?, u16_at(t, u(m))?))
+                }
+            })?;
+            match format {
+                6 => u16_at(t, u(m) + 2),
+                2 => u16_at(t, u(m) + 4),
+                _ => {
+                    let first = u16_at(t, u(m) + 2)?;
+                    u16_at(t, at + u16_at(t, u(m) + 4)? as usize + (gid - first) as usize * 2)
                 }
             }
-            None
         }
         8 => {
             let first = r.u16()?;
