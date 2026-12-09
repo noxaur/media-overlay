@@ -5,7 +5,6 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use async_channel::Receiver;
-use glib::ControlFlow;
 
 thread_local! {
     static LOOP: RefCell<Option<glib::MainLoop>> = const { RefCell::new(None) };
@@ -52,16 +51,30 @@ pub fn stdin_lines(handler: impl FnMut(String) -> bool + 'static) {
     listen(rx, handler);
 }
 
+// Timers go on this thread's main context, like `listen`. glib's `timeout_add_local` would put them on the
+// process-wide default context instead and claim it for this thread: the same context in the app, but a test
+// running in a context of its own then never sees its timer fire, and tests on two threads race to claim it.
+
 /// Runs `f` once on the main loop after `delay`.
 pub fn after(delay: Duration, f: impl FnOnce() + 'static) {
     init();
-    glib::timeout_add_local_once(delay, f);
+    glib::MainContext::ref_thread_default().spawn_local(async move {
+        glib::timeout_future(delay).await;
+        f();
+    });
 }
 
 /// Runs `f` on the main loop every `period` while it returns true.
 pub fn every(period: Duration, mut f: impl FnMut() -> bool + 'static) {
     init();
-    glib::timeout_add_local(period, move || if f() { ControlFlow::Continue } else { ControlFlow::Break });
+    glib::MainContext::ref_thread_default().spawn_local(async move {
+        loop {
+            glib::timeout_future(period).await;
+            if !f() {
+                break;
+            }
+        }
+    });
 }
 
 /// Runs the loop until `quit`.
@@ -112,4 +125,29 @@ pub fn spin_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
 #[cfg(test)]
 pub(crate) fn in_own_context<R>(f: impl FnOnce() -> R) -> R {
     glib::MainContext::new().with_thread_default(f).expect("a fresh main context is free")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    #[test]
+    fn timers_run_on_this_threads_context() {
+        in_own_context(|| {
+            let (once, ticks) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+            let o = once.clone();
+            after(Duration::from_millis(5), move || o.set(true));
+            let t = ticks.clone();
+            every(Duration::from_millis(5), move || {
+                t.set(t.get() + 1);
+                t.get() < 3
+            });
+            assert!(spin_until(Duration::from_secs(2), || once.get() && ticks.get() == 3));
+            spin(Duration::from_millis(30));
+            assert_eq!(ticks.get(), 3, "every stops once it returns false");
+        })
+    }
 }
