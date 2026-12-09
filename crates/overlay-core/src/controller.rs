@@ -134,7 +134,7 @@ impl OverlayController {
         surface.set_input(input);
         {
             let mut c = rc.borrow_mut();
-            c.sync_record_style();
+            c.model.apply_style_flags();
 
             // Start near the right edge, a little above centre.
             let vf = platform.main_display().map(|d| d.visible_frame).unwrap_or(Rect::new(0.0, 0.0, 1440.0, 900.0));
@@ -251,10 +251,8 @@ impl OverlayController {
             }
         }
 
-        if self.scroll_release_at > 0.0 && self.now > self.scroll_release_at {
-            self.scroll_release_at = 0.0;
-            self.model.deck.release();
-            self.model.hand_on = false;
+        if self.now > self.scroll_release_at {
+            self.release_scroll_wind();
         }
 
         let mouse = self.platform.mouse_location();
@@ -339,18 +337,13 @@ impl OverlayController {
 
     /// In the menu bar strip itself, where the icon has to keep getting its clicks.
     fn over_menu_bar(&self, p: Point) -> bool {
-        match self.platform.display_at(p).and_then(|d| d.menu_bar_bottom) {
-            Some(bottom) => p.y >= bottom,
-            None => false,
-        }
+        self.platform.display_at(p).and_then(|d| d.menu_bar_bottom).is_some_and(|bottom| p.y >= bottom)
     }
 
     /// On the status icon, give or take a few points.
     fn over_status_icon(&self, p: Point) -> bool {
-        match self.status_item.as_ref().and_then(|s| s.anchor()) {
-            Some(a) => self.over_menu_bar(p) && (p.x - a.x).abs() <= metrics::MENUBAR_ITEM_WIDTH / 2.0 + 6.0,
-            None => false,
-        }
+        let anchor = self.status_item.as_ref().and_then(|s| s.anchor());
+        anchor.is_some_and(|a| self.over_menu_bar(p) && (p.x - a.x).abs() <= metrics::MENUBAR_ITEM_WIDTH / 2.0 + 6.0)
     }
 
     fn in_menubar_zone(&self, p: Point) -> bool {
@@ -492,7 +485,7 @@ impl OverlayController {
             s.set_highlighted(false);
         }
         self.surface.set_level(SurfaceLevel::AboveMenus);
-        self.end_click_away();
+        self.click_away = None;
         self.platform.preferences().set(MENUBAR_KEY, Some(true));
         if let Some(a) = self.status_item.as_ref().and_then(|s| s.anchor()) {
             self.target = a;
@@ -505,7 +498,7 @@ impl OverlayController {
     }
 
     fn leave_menubar(&mut self) {
-        self.end_click_away();
+        self.click_away = None;
         if let Some(p) = &self.status_panel {
             p.hide();
         }
@@ -563,7 +556,7 @@ impl OverlayController {
             self.surface.show();
         }
         // A click anywhere else puts it back, like a menu.
-        self.end_click_away();
+        self.click_away = None;
         let w = self.me.clone();
         self.click_away = self.platform.monitor_clicks_elsewhere(Box::new(move || {
             with(&w, |c| {
@@ -588,14 +581,10 @@ impl OverlayController {
         if let Some(p) = &self.status_panel {
             p.hide();
         }
-        self.end_click_away();
+        self.click_away = None;
         if let Some(a) = self.status_item.as_ref().and_then(|s| s.anchor()) {
             self.target = a;
         }
-    }
-
-    fn end_click_away(&mut self) {
-        self.click_away = None;
     }
 
     fn current_panel_flags(&self) -> Vec<bool> {
@@ -615,7 +604,7 @@ impl OverlayController {
     // MARK: flags
 
     fn flags_changed(&mut self) {
-        self.sync_record_style();
+        self.model.apply_style_flags();
         // The dropdown is built from flags (whether there is one, what it's made of): rebuild it closed.
         if self.status_item.is_some() && self.current_panel_flags() != self.panel_flags {
             if self.menubar_open {
@@ -674,19 +663,14 @@ impl OverlayController {
         self.model.output_level = level;
     }
 
-    /// The record's look comes from flags: vinyl on its turntable, and the picture disc.
-    fn sync_record_style(&mut self) {
-        self.model.apply_style_flags();
-    }
-
     pub fn toggle_vinyl(&mut self) {
         self.model.flags.toggle(FeatureFlag::VINYL);
-        self.sync_record_style();
+        self.model.apply_style_flags();
     }
 
     pub fn toggle_picture_disc(&mut self) {
         self.model.flags.toggle(FeatureFlag::PICTURE_DISC);
-        self.sync_record_style();
+        self.model.apply_style_flags();
     }
 
     /// A menu row that runs `f` on this controller.
@@ -995,7 +979,7 @@ impl OverlayInputHandler for OverlayController {
                 "," if self.platform.has_settings() => {
                     // Opening a window may spin the event loop; do it outside this borrow.
                     let platform = self.platform.clone();
-                    self.platform.run_after(0.0, Box::new(move || platform_open_settings(&platform)));
+                    self.platform.run_after(0.0, Box::new(move || platform.open_settings()));
                 }
                 _ => return false,
             },
@@ -1048,7 +1032,7 @@ impl OverlayInputHandler for OverlayController {
         m.push(MenuEntry::separator());
         if self.platform.has_settings() {
             let platform = self.platform.clone();
-            m.push(MenuEntry::action("Settings…", move || platform_open_settings(&platform)).shortcut(","));
+            m.push(MenuEntry::action("Settings…", move || platform.open_settings()).shortcut(","));
         } else {
             // No settings window here: the flags live in the menu.
             m.push(MenuEntry::label("Feature flags"));
@@ -1071,8 +1055,4 @@ impl OverlayInputHandler for OverlayController {
         m.push(MenuEntry::action("Quit", move || platform.quit()).shortcut("q"));
         m
     }
-}
-
-fn platform_open_settings(p: &Rc<dyn Platform>) {
-    p.open_settings()
 }

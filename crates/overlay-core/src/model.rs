@@ -246,10 +246,6 @@ impl Model {
         }
     }
 
-    pub fn radius(&self) -> f64 {
-        metrics::DISC_DIAMETER / 2.0
-    }
-
     /// How big the record draws: from full size down to the menu bar icon.
     pub fn disc_scale(&self) -> f64 {
         1.0 - self.menubar.x * (1.0 - metrics::MENUBAR_DISC / metrics::DISC_DIAMETER)
@@ -302,7 +298,7 @@ impl Model {
         let mut target_x = 5.0 * edge_lean.dy + drift_x;
 
         // Mouse tilt: the side under the cursor sinks, fading out away from the disc.
-        let r = self.radius();
+        let r = metrics::DISC_DIAMETER / 2.0;
         if let Some(c) = cursor {
             let dist = c.dx.hypot(c.dy);
             let near = (-(dist - r).max(0.0) / (r * 0.9)).exp();
@@ -336,8 +332,7 @@ impl Model {
         self.stash.step1(if self.dock.is_tucked() { 1.0 } else { 0.0 }, dt, 11.0);
         self.step_deck(dt);
         self.menubar.step(self.menubar_goal, dt, 10.0, 0.8);
-        let scribble_on = self.flags.is_on(FeatureFlag::SCRIBBLE);
-        self.scribble.step1(if scribble_on { 1.0 } else { 0.0 }, dt, 9.0);
+        self.scribble.step1(f64::from(self.flags.is_on(FeatureFlag::SCRIBBLE)), dt, 9.0);
         self.step_record(dt);
     }
 

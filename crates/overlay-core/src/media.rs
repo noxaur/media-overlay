@@ -111,18 +111,10 @@ impl PlaybackClock {
         self.rate = if rate > 0.0 { rate } else { 1.0 };
     }
 
-    pub fn rate(&self) -> f64 {
-        self.rate
-    }
-
     pub fn elapsed(&self) -> f64 {
-        self.elapsed_at(epoch_now())
-    }
-
-    pub fn elapsed_at(&self, now: f64) -> f64 {
         let mut e = self.base;
         if self.playing {
-            e += (now - self.stamp) * self.rate;
+            e += (epoch_now() - self.stamp) * self.rate;
         }
         if self.duration > 0.0 {
             e.max(0.0).min(self.duration)

@@ -2,7 +2,7 @@ use std::f64::consts::PI;
 use std::rc::Rc;
 
 use crate::math::Spring;
-use crate::media::{epoch_now, MediaController, TrackInfo};
+use crate::media::{epoch_now, MediaController};
 
 /// The record as a remote control for whatever the computer is playing.
 /// It spins while the music plays (spinning up and coasting down like a platter), and your hand on it
@@ -28,9 +28,6 @@ impl Deck {
         Deck { media, angle: 0.0, spin: Spring::new(0.0), scrubbing: false, scrub_time: 0.0, last_seek_sent: 0.0 }
     }
 
-    pub fn info(&self) -> TrackInfo {
-        self.media.info()
-    }
     pub fn duration(&self) -> f64 {
         self.media.duration()
     }
