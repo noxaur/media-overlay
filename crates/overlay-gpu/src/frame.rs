@@ -231,7 +231,7 @@ impl Encoder {
             let cbs = [self.cb];
             let submit = vk::SubmitInfo::default().command_buffers(&cbs);
             d.queue_submit(self.gpu.queue, &[submit], self.fence).map_err(|e| format!("submit: {e}"))?;
-            let waited = d.wait_for_fences(&[self.fence], true, 2_000_000_000);
+            let waited = d.wait_for_fences(&[self.fence], true, self.gpu.patience);
             if waited.is_err() {
                 // Hung or lost: nothing may be reset or freed while the GPU could still be using it.
                 let _ = d.device_wait_idle();

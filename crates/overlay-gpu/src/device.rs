@@ -62,6 +62,9 @@ pub struct Gpu {
     pub(crate) pool: vk::DescriptorPool,
     /// Sets freed back to `pool` wait here until the frame that might still use them has finished.
     pub(crate) retired_sets: RefCell<Vec<vk::DescriptorSet>>,
+    /// How long a frame may take on the device before it counts as hung, in nanoseconds: two seconds on a
+    /// GPU, much longer on a Vulkan driver that draws on the CPU (Mesa's lavapipe), which is slow, not stuck.
+    pub(crate) patience: u64,
     pub name: String,
 }
 
@@ -324,7 +327,9 @@ impl Gpu {
             )
             .map_err(|e| e.to_string())?;
 
+        let patience = if props.device_type == vk::PhysicalDeviceType::CPU { 120_000_000_000 } else { 2_000_000_000 };
         Ok(Gpu {
+            patience,
             _entry: entry,
             instance,
             phys,
