@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -25,7 +24,8 @@ fn is_executable(p: &Path) -> bool {
     std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
 }
 
-/// Children still running, so quitting leaves no `playerctl --follow` behind.
+/// Children still running, so quitting leaves no `playerctl --follow` behind. Each leads a process group of
+/// its own, and the whole group is killed: a child's own children would otherwise keep its output open.
 static RUNNING: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 static HOOK: Once = Once::new();
 
@@ -33,7 +33,7 @@ extern "C" fn kill_all() {
     if let Ok(mut g) = RUNNING.lock() {
         for pid in g.take().unwrap_or_default() {
             // SIGKILL: readers like `playerctl --follow` have nothing to clean up.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
         }
     }
 }
@@ -83,7 +83,13 @@ impl StreamingProcess {
         mut on_data: impl FnMut(&[u8]) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> Option<StreamingProcess> {
-        let mut child = command(exe, args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let mut child = command(exe, args)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
         let pid = child.id() as i32;
         track(pid);
         let alive = Arc::new(AtomicBool::new(true));
@@ -112,7 +118,8 @@ impl StreamingProcess {
 
     pub fn terminate(&self) {
         if self.alive.load(Ordering::SeqCst) {
-            unsafe { libc::kill(self.pid, libc::SIGKILL) };
+            // The whole group: the child and anything it started, which may hold its output open too.
+            unsafe { libc::kill(-self.pid, libc::SIGKILL) };
         }
     }
 }
@@ -185,6 +192,16 @@ mod tests {
         let p = StreamingProcess::spawn(Path::new("/bin/sh"), &["-c", "sleep 30"], |_| {}, move || tx.send(()).unwrap()).unwrap();
         drop(p);
         assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn dropping_kills_the_childs_own_children_too() {
+        // `; :` keeps the shell from replacing itself with sleep, so sleep is a grandchild holding stdout open.
+        let (tx, rx) = mpsc::channel();
+        let p = StreamingProcess::spawn(Path::new("/bin/sh"), &["-c", "sleep 30; :"], |_| {}, move || tx.send(()).unwrap()).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(p);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "a grandchild kept the output open");
     }
 
     #[test]
