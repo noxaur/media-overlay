@@ -23,7 +23,7 @@ use overlay_draw::{Affine, Canvas, Compositor, Image, LayerSpec};
 use crate::irect::IRect;
 
 use crate::cache::Resources;
-use crate::canvas::GpuCanvas;
+use crate::canvas::{mix, GpuCanvas};
 use crate::device::Gpu;
 use crate::frame::{Cmd, Encoder, Recording, Step};
 use crate::mem::{Buffer, Kind, Texture};
@@ -89,6 +89,7 @@ type Readback = (Rc<Buffer>, u32, u32);
 const UNSEEN_BATCHES: u64 = 120;
 
 /// An output image, and whether the consumer still holds it.
+#[derive(Clone)]
 struct Slot {
     tex: Rc<Texture>,
     busy: Arc<AtomicBool>,
@@ -103,6 +104,22 @@ struct Stats {
     drawn: HashMap<&'static str, (u32, f64)>,
     record_ms: f64,
     gpu_ms: f64,
+}
+
+impl Stats {
+    /// A layer was drawn, since `t0`.
+    fn layer(&mut self, id: &'static str, t0: std::time::Instant) {
+        let e = self.drawn.entry(id).or_default();
+        e.0 += 1;
+        e.1 += t0.elapsed().as_secs_f64() * 1000.0;
+    }
+}
+
+/// The scale a `width × height` point picture is drawn at (images go up to 8192 pixels a side, so a bigger
+/// one is drawn less densely), and its size in pixels.
+fn pixels(width: f64, height: f64, scale: f64) -> (f64, u32, u32) {
+    let scale = scale.min(8192.0 / width.max(height).max(1.0));
+    (scale, (width * scale).ceil().clamp(1.0, 8192.0) as u32, (height * scale).ceil().clamp(1.0, 8192.0) as u32)
 }
 
 pub struct Renderer {
@@ -135,10 +152,6 @@ pub struct Renderer {
     readback: Option<Rc<Buffer>>,
     last_print: u64,
     stats: Option<Stats>,
-}
-
-fn mix(h: u64, v: u64) -> u64 {
-    (h ^ v).wrapping_mul(0x0100_0000_01B3).rotate_left(5)
 }
 
 /// Kept layers are drawn this much denser than the screen, so turning and tilting them resamples detail
@@ -232,10 +245,7 @@ impl Renderer {
         scene: impl FnOnce(&mut dyn Compositor) -> bool,
     ) -> Result<Option<PendingFrame>, String> {
         let t0 = std::time::Instant::now();
-        let mut scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-        // Images go up to 8192 pixels a side: a bigger frame is drawn less densely instead.
-        scale = scale.min(8192.0 / size.width.max(size.height).max(1.0));
-        let (w, h) = ((size.width * scale).ceil().clamp(1.0, 8192.0) as u32, (size.height * scale).ceil().clamp(1.0, 8192.0) as u32);
+        let (scale, w, h) = pixels(size.width, size.height, if scale.is_finite() && scale > 0.0 { scale } else { 1.0 });
         // An image to finish into first: recording layers and then not running them would leave their
         // kept textures out of step with what the cache says they hold.
         let Some(out) = self.slot(w, h, output)? else {
@@ -249,9 +259,7 @@ impl Renderer {
         let (mark, journal) = (rec.mark(), self.res.journal());
         let mut comp = GpuCompositor { r: self, rec, scale, quads: Vec::new(), print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64 };
         if !scene(&mut comp) {
-            rec.rewind(mark);
-            self.res.forget_since(journal);
-            self.res.forget_tables_from(mark.words());
+            self.res.rewind(rec, mark, journal);
             return Ok(None);
         }
         let GpuCompositor { quads, print, .. } = comp;
@@ -272,8 +280,7 @@ impl Renderer {
         for (tex, words) in quads {
             rec.pass(&accum, (0, 0)).cmds.push(Cmd::Composite { tex, words });
         }
-        rec.clear(&out.tex, (0, 0));
-        rec.pass(&out.tex, (0, 0)).cmds.push(Cmd::Resolve { src: accum, dither: true });
+        rec.resolve(accum, &out.tex, true);
         let readback = match output {
             Output::Pixels => {
                 let need = w as u64 * h as u64 * 4;
@@ -309,7 +316,7 @@ impl Renderer {
     }
 
     /// A free output image for a `w × h` frame.
-    fn slot(&mut self, w: u32, h: u32, output: &Output) -> Result<Option<SlotRef>, String> {
+    fn slot(&mut self, w: u32, h: u32, output: &Output) -> Result<Option<Slot>, String> {
         let want = Some((w, h, output.clone()));
         self.retired.retain(|s| s.busy.load(Ordering::Acquire));
         if self.slots_for != want {
@@ -319,7 +326,7 @@ impl Renderer {
             self.last_print = 0;
         }
         if let Some(s) = self.slots.iter().find(|s| !s.busy.load(Ordering::Acquire)) {
-            return Ok(Some(SlotRef { tex: s.tex.clone(), busy: s.busy.clone() }));
+            return Ok(Some(s.clone()));
         }
         if self.slots.len() >= 6 {
             return Ok(None);
@@ -329,9 +336,9 @@ impl Renderer {
             #[cfg(target_os = "linux")]
             Output::Dmabuf(mods) => crate::dmabuf::exportable(&self.gpu, w, h, mods).map_err(|e| format!("DMA-BUF export: {e}"))?,
         };
-        let busy = Arc::new(AtomicBool::new(false));
-        self.slots.push(Slot { tex: tex.clone(), busy: busy.clone() });
-        Ok(Some(SlotRef { tex, busy }))
+        let slot = Slot { tex, busy: Arc::new(AtomicBool::new(false)) };
+        self.slots.push(slot.clone());
+        Ok(Some(slot))
     }
 
     /// Starts a batch of kept layers, for a system that places them itself (see `Batch`). Whatever the GPU
@@ -369,9 +376,7 @@ impl Renderer {
                     self.presented = f.finish();
                 }
                 for (spec, (buf, w, h)) in self.pending.drain(..) {
-                    let mut px = vec![0u8; (w * h * 4) as usize];
-                    buf.read(0, &mut px);
-                    self.finished.push(DrawnLayer { spec, image: Some(Image::from_premultiplied(w, h, px)) });
+                    self.finished.push(DrawnLayer { spec, image: Some(buf.image(w, h)) });
                 }
                 self.res.end_frame();
                 if let (Some(at), Some(s)) = (self.submitted_at.take(), self.stats.as_mut()) {
@@ -412,8 +417,7 @@ impl Renderer {
     /// (for PNGs, tests and tools).
     pub fn render_image(&mut self, width: f64, height: f64, scale: f64, draw: impl FnOnce(&mut dyn Canvas)) -> Result<Image, String> {
         self.complete(true)?;
-        let scale = scale.min(8192.0 / width.max(height).max(1.0));
-        let (w, h) = ((width * scale).ceil().clamp(1.0, 8192.0) as u32, (height * scale).ceil().clamp(1.0, 8192.0) as u32);
+        let (scale, w, h) = pixels(width, height, scale);
         let mut rec = Recording::default();
         let target = Texture::new(&self.gpu, w, h, Kind::Target, false)?;
         {
@@ -422,16 +426,10 @@ impl Renderer {
             let mut c = GpuCanvas::new(&mut rec, &mut self.res, target.clone(), rect, scale, Affine::scale(scale, scale)).with_side(side);
             draw(&mut c);
         }
-        let out = Texture::new(&self.gpu, w, h, Kind::Output, false)?;
-        rec.clear(&out, (0, 0));
-        rec.pass(&out, (0, 0)).cmds.push(Cmd::Resolve { src: target, dither: false });
-        let buf = Rc::new(Buffer::new(&self.gpu, w as u64 * h as u64 * 4, ash::vk::BufferUsageFlags::TRANSFER_DST)?);
-        rec.steps.push(Step::Readback(out, buf.clone()));
+        let buf = rec.read_back(&self.gpu, target)?;
         self.enc.run(&self.pipes, rec)?;
         self.res.end_frame();
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        buf.read(0, &mut px);
-        Ok(Image::from_premultiplied(w, h, px))
+        Ok(buf.image(w, h))
     }
 
     fn tick_stats(&mut self, t0: std::time::Instant, shown: bool, gpu_ms: f64) {
@@ -442,20 +440,19 @@ impl Renderer {
         s.gpu_ms += gpu_ms;
         let span = start.elapsed().as_secs_f64();
         if span >= 2.0 {
+            let (frames, shown) = (s.frames.max(1) as f64, s.shown.max(1) as f64);
+            let (flatten, bin) = crate::canvas::prof::take();
+            let made = crate::mem::CREATED.with(|c| c.replace(0));
             let mut line = format!(
-                "gpu frames {:.0}/s, shown {:.0}/s, record {:.2} ms, submit+wait {:.2} ms",
+                "gpu frames {:.0}/s, shown {:.0}/s, record {:.2} ms, submit+wait {:.2} ms \
+                 (flatten+stroke {:.2} ms, cells {:.2} ms, {:.1} images made)",
                 s.frames as f64 / span,
                 s.shown as f64 / span,
-                s.record_ms / s.frames.max(1) as f64,
-                s.gpu_ms / s.shown.max(1) as f64
-            );
-            let (fl, bin) = crate::canvas::prof::take();
-            let made = crate::mem::CREATED.with(|c| c.replace(0));
-            line += &format!(
-                " (flatten+stroke {:.2} ms, cells {:.2} ms, {:.1} images made)",
-                fl / s.frames.max(1) as f64,
-                bin / s.frames.max(1) as f64,
-                made as f64 / s.frames.max(1) as f64
+                s.record_ms / frames,
+                s.gpu_ms / shown,
+                flatten / frames,
+                bin / frames,
+                made as f64 / frames
             );
             let mut drawn: Vec<_> = s.drawn.iter().collect();
             drawn.sort_by_key(|(id, _)| **id);
@@ -471,7 +468,8 @@ impl Renderer {
 /// A frame on the GPU: the output image it finishes into, and where it is read back to (or None when it is
 /// handed over as a DMA-BUF).
 struct PendingFrame {
-    out: SlotRef,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    out: Slot,
     readback: Option<Rc<Buffer>>,
     w: u32,
     h: u32,
@@ -480,33 +478,13 @@ struct PendingFrame {
 impl PendingFrame {
     /// The finished picture, once the GPU is done with it.
     fn finish(self) -> Option<Presented> {
-        let PendingFrame { out, readback, w, h } = self;
-        match readback {
-            Some(buf) => {
-                let mut px = vec![0u8; (w * h * 4) as usize];
-                buf.read(0, &mut px);
-                Some(Presented::Pixels(Image::from_premultiplied(w, h, px)))
-            }
-            None => {
-                #[cfg(target_os = "linux")]
-                {
-                    out.busy.store(true, Ordering::Release);
-                    return crate::dmabuf::DmabufFrame::of(&out.tex, out.busy.clone()).map(Presented::Dmabuf);
-                }
-                #[allow(unreachable_code)]
-                {
-                    let _ = out;
-                    None
-                }
-            }
+        #[cfg(target_os = "linux")]
+        if self.readback.is_none() {
+            self.out.busy.store(true, Ordering::Release);
+            return crate::dmabuf::DmabufFrame::of(&self.out.tex, self.out.busy.clone()).map(Presented::Dmabuf);
         }
+        self.readback.map(|buf| Presented::Pixels(buf.image(self.w, self.h)))
     }
-}
-
-struct SlotRef {
-    tex: Rc<Texture>,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    busy: Arc<AtomicBool>,
 }
 
 /// Receives one frame's layers.
@@ -562,17 +540,13 @@ impl Compositor for GpuCompositor<'_> {
             };
             let same = spec.content_key.is_none() && old.is_some_and(|l| l.print == print && l.drawn_for == drawn_for && Rc::ptr_eq(&l.tex, &tex));
             if same {
-                self.rec.rewind(mark);
-                r.res.forget_since(journal);
-                r.res.forget_tables_from(mark.words());
+                r.res.rewind(self.rec, mark, journal);
             } else {
                 self.rec.steps.push(Step::Mips(tex.clone()));
                 let generation = old.map_or(0, |l| l.generation + 1);
                 r.layers.insert(spec.id, Layer { tex, key: spec.content_key, print, drawn_for, generation, seen: true });
                 if let Some(st) = r.stats.as_mut() {
-                    let e = st.drawn.entry(spec.id).or_default();
-                    e.0 += 1;
-                    e.1 += t0.elapsed().as_secs_f64() * 1000.0;
+                    st.layer(spec.id, t0);
                 }
             }
         }
@@ -583,16 +557,9 @@ impl Compositor for GpuCompositor<'_> {
         let px = 1.0 / s;
         let quad = [b.x - px, b.y - px, b.x + (tex.width as f64 - 1.0) * px, b.y + (tex.height as f64 - 1.0) * px];
         let words = self.rec.data.words.len() as u32;
-        for row in &spec.transform.m {
-            for v in row {
-                self.rec.data.word_f(*v as f32);
-            }
+        for v in spec.transform.m.iter().flatten().copied().chain(quad).chain([spec.opacity, self.scale]) {
+            self.rec.data.words_f(&[v as f32]);
         }
-        for v in quad {
-            self.rec.data.word_f(v as f32);
-        }
-        self.rec.data.word_f(spec.opacity as f32);
-        self.rec.data.word_f(self.scale as f32);
         let mut h = mix(self.print, l.generation);
         h = mix(h, Rc::as_ptr(&tex) as u64);
         for v in spec.transform.m.iter().flatten().chain(&[spec.opacity, b.x, b.y, b.width, b.height]) {
@@ -730,19 +697,14 @@ impl Batch<'_> {
         let l = r.exported.get_mut(spec.id).unwrap();
         if spec.content_key.is_none() && fits && l.print == print && l.drawn_for == drawn_for {
             // The same drawing as last time: nothing to run or hand over.
-            self.rec.rewind(mark);
-            r.res.forget_since(journal);
-            r.res.forget_tables_from(mark.words());
+            r.res.rewind(&mut self.rec, mark, journal);
             return Ok(None);
         }
         (l.key, l.print, l.drawn_for) = (spec.content_key, print, drawn_for);
-        self.rec.clear(&out, (0, 0));
-        self.rec.pass(&out, (0, 0)).cmds.push(Cmd::Resolve { src: target, dither: true });
+        self.rec.resolve(target, &out, true);
         self.rec.steps.push(Step::Readback(out, buf.clone()));
         if let Some(st) = r.stats.as_mut() {
-            let e = st.drawn.entry(spec.id).or_default();
-            e.0 += 1;
-            e.1 += t0.elapsed().as_secs_f64() * 1000.0;
+            st.layer(spec.id, t0);
         }
         Ok(Some((buf, w, h)))
     }

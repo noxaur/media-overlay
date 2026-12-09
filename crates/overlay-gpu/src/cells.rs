@@ -36,19 +36,7 @@ impl Grid {
 
 /// The device bounds of `polys`.
 pub fn bounds(polys: &[Poly]) -> IRect {
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for p in polys {
-        for q in &p.pts {
-            x0 = x0.min(q.x);
-            y0 = y0.min(q.y);
-            x1 = x1.max(q.x);
-            y1 = y1.max(q.y);
-        }
-    }
-    if x0 > x1 || !x0.is_finite() || !x1.is_finite() || !y0.is_finite() || !y1.is_finite() {
-        return IRect::EMPTY;
-    }
-    IRect::covering(x0, y0, x1, y1)
+    IRect::covering(polys.iter().flat_map(|p| p.pts.iter().copied()))
 }
 
 /// One segment, oriented as drawn.

@@ -19,4 +19,4 @@ pub mod sketch;
 
 pub use canvas::{fit_text, Canvas, Font, FontFamily, Image, TextMetrics};
 pub use compose::{Compositor, FlatCompositor, LayerSpec, Response, Transform3D, View, ViewEvent};
-pub use paint::{even_stops, stop, Affine, BlendMode, Color, CustomPaint, DreamMaterial, Material, SpanShader, VinylMaterial, VINYL_CHANNELS, FillRule, LineCap, LineJoin, Paint, Path, PathEl, Shadow, Stop, StrokeStyle};
+pub use paint::{even_stops, sampled_stops, stop, Affine, BlendMode, Color, CustomPaint, DreamMaterial, Material, SpanShader, VinylMaterial, VINYL_CHANNELS, FillRule, LineCap, LineJoin, Paint, Path, PathEl, Shadow, Stop, StrokeStyle};

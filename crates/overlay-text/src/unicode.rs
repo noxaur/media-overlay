@@ -148,26 +148,19 @@ pub fn bidi_levels(chars: &[char]) -> Vec<u8> {
     }
     // Neutrals: the surrounding direction when both sides agree, else the paragraph's.
     let n = chars.len();
-    let mut i = 0;
-    while i < n {
-        if dir[i].is_some() {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < n && dir[i].is_none() {
-            i += 1;
-        }
-        let before = if start == 0 { base_rtl } else { dir[start - 1].unwrap_or(base_rtl) };
-        let after = if i == n { base_rtl } else { dir[i].unwrap_or(base_rtl) };
-        let d = if before == after { before } else { base_rtl };
-        for slot in &mut dir[start..i] {
-            *slot = Some(d);
-        }
-    }
+    let strong_so_far = |d: &Option<bool>, last: &mut bool| {
+        let before = *last;
+        *last = d.unwrap_or(before);
+        before
+    };
+    let mut last = base_rtl;
+    let before: Vec<bool> = dir.iter().map(|d| strong_so_far(d, &mut last)).collect();
+    let mut last = base_rtl;
+    let mut after: Vec<bool> = dir.iter().rev().map(|d| strong_so_far(d, &mut last)).collect();
+    after.reverse();
     (0..n)
         .map(|i| {
-            let rtl = dir[i].unwrap_or(base_rtl);
+            let rtl = dir[i].unwrap_or(if before[i] == after[i] { before[i] } else { base_rtl });
             if classes[i] == Bidi::En && digit_after_rtl[i] {
                 2
             } else if rtl {

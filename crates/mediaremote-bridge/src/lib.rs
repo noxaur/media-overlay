@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use base64::Engine;
 use block2::{DynBlock, RcBlock};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
@@ -176,18 +177,13 @@ fn finish(snap: &Snapshot, pid: i32, playing: bool) {
     );
     let mut last = LAST_ARTWORK_KEY.lock().unwrap();
     if !snap.artwork.is_empty() && last.as_deref() != Some(key.as_str()) {
-        out.insert("artwork".into(), json!(base64_encode(&snap.artwork)));
+        out.insert("artwork".into(), json!(base64::engine::general_purpose::STANDARD.encode(&snap.artwork)));
         *last = Some(key);
     } else if snap.artwork.is_empty() {
         *last = None;
         out.insert("artwork".into(), json!(""));
     }
     emit(&Value::Object(out));
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 fn handle(line: &str) {

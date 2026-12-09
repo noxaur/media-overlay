@@ -23,32 +23,28 @@ fn main() {
     println!("cargo:rerun-if-changed=shaders");
     let glslc = Command::new("glslc").arg("--version").output().is_ok_and(|o| o.status.success());
     let mut stale: Vec<String> = Vec::new();
-    for (src, defines, name) in SHADERS {
+    // Compiles `src` to `name` in OUT_DIR, or copies the checked-in copy when there is no glslc.
+    let mut build = |src: &str, defines: &[&str], name: &str| {
         let dst = out.join(name);
         let checked_in = dir.join("spv").join(name);
         if glslc && compile(&dir, src, defines, &dst) {
             if std::fs::read(&dst).ok() != std::fs::read(&checked_in).ok() {
                 stale.push(name.to_string());
             }
-            continue;
+        } else {
+            std::fs::copy(&checked_in, &dst).unwrap_or_else(|e| panic!("{}: {e}", checked_in.display()));
         }
-        std::fs::copy(&checked_in, &dst).unwrap_or_else(|e| panic!("{}: {e}", checked_in.display()));
+    };
+    for (src, defines, name) in SHADERS {
+        build(src, defines, name);
     }
     // The dream pressings: one fragment shader each, in the order `shaders/dream/ORDER` gives (which is
     // the order of overlay-draw's `scene::dream::STYLES`), handed to `pipes` as a list.
     let order = std::fs::read_to_string(dir.join("dream/ORDER")).expect("shaders/dream/ORDER");
     let mut list = String::from("pub const DREAMS: &[&[u8]] = &[\n");
     for id in order.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let (src, name) = (format!("dream/{id}.frag"), format!("dream_{id}.frag.spv"));
-        let dst = out.join(&name);
-        let checked_in = dir.join("spv").join(&name);
-        if glslc && compile(&dir, &src, &[], &dst) {
-            if std::fs::read(&dst).ok() != std::fs::read(&checked_in).ok() {
-                stale.push(name.clone());
-            }
-        } else {
-            std::fs::copy(&checked_in, &dst).unwrap_or_else(|e| panic!("{}: {e}", checked_in.display()));
-        }
+        let name = format!("dream_{id}.frag.spv");
+        build(&format!("dream/{id}.frag"), &[], &name);
         list += &format!("    include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}\")),\n");
     }
     list += "];\n";

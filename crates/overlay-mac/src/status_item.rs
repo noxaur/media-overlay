@@ -15,7 +15,7 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSRect, NSSize, NSString};
 use overlay_core::geom::{pt, Point};
 use overlay_core::platform::{MenuEntry, StatusAreaItem};
 
-use crate::canvas_view::{CanvasView, ContentRef};
+use crate::canvas_view::{CanvasView, ContentRef, RedrawHandle};
 use crate::menu::make_menu;
 use crate::util::{mtm, on_main};
 
@@ -80,22 +80,6 @@ impl Inner {
     }
 }
 
-#[derive(Clone)]
-pub struct StatusHandle(Weak<Inner>);
-
-impl StatusHandle {
-    /// Asks AppKit to draw the icon again with the model's current frame. False once the item is gone.
-    pub fn redraw(&self) -> bool {
-        match self.0.upgrade() {
-            Some(i) => {
-                i.icon.redraw();
-                true
-            }
-            None => false,
-        }
-    }
-}
-
 pub struct MacStatusItem {
     inner: Rc<Inner>,
     // Keeps the button's target alive (NSControl holds its target weakly).
@@ -144,8 +128,9 @@ impl MacStatusItem {
     }
 
     /// A handle the platform keeps to redraw the icon after each frame without owning the item.
-    pub fn handle(&self) -> StatusHandle {
-        StatusHandle(Rc::downgrade(&self.inner))
+    pub fn handle(&self) -> RedrawHandle {
+        let inner = Rc::downgrade(&self.inner);
+        Box::new(move || inner.upgrade().map(|i| i.icon.redraw()).is_some())
     }
 }
 

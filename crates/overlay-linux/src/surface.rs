@@ -12,6 +12,7 @@ use overlay_core::{KeyPress, OverlaySurface};
 
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer, LayerShell};
 use crate::menu;
+use crate::panels::place;
 use crate::platform::LinuxPlatform;
 use crate::region::{self, Cell as Rect};
 use crate::scene::SceneWidget;
@@ -85,15 +86,13 @@ impl LayerSurface {
 
         window.set_child(Some(&area));
         // The display's own pace: a frame per refresh (or every n-th, see `LinuxPlatform::vsync_tick`).
-        {
-            let platform = Rc::downgrade(platform);
-            window.add_tick_callback(move |_, clock| {
-                if let Some(p) = platform.upgrade() {
-                    p.vsync_tick(clock.current_timings().map(|t| t.refresh_interval()).unwrap_or(0));
-                }
-                glib::ControlFlow::Continue
-            });
-        }
+        let weak_platform = Rc::downgrade(platform);
+        window.add_tick_callback(move |_, clock| {
+            if let Some(p) = weak_platform.upgrade() {
+                p.vsync_tick(clock.current_timings().map(|t| t.refresh_interval()).unwrap_or(0));
+            }
+            glib::ControlFlow::Continue
+        });
 
         let st = Rc::new(State {
             platform: Rc::downgrade(platform),
@@ -115,14 +114,12 @@ impl LayerSurface {
         });
         install_input(&st);
         // Pictures the GPU finishes between frames go straight to the window.
-        {
-            let area = st.area.downgrade();
-            crate::gpu::set_overlay(move |t, s| {
-                if let Some(a) = area.upgrade() {
-                    a.show_texture(t, s);
-                }
-            });
-        }
+        let area = st.area.downgrade();
+        crate::gpu::set_overlay(move |t, s| {
+            if let Some(a) = area.upgrade() {
+                a.show_texture(t, s);
+            }
+        });
         let weak = Rc::downgrade(&st);
         st.window.connect_realize(move |_| {
             if let Some(st) = weak.upgrade() {
@@ -201,25 +198,9 @@ impl OverlaySurface for LayerSurface {
         }
         st.origin.set(p);
         let Some(platform) = st.platform.upgrade() else { return };
-        let space = platform.screen_space();
         // Top-left corner in the y-down layout.
-        let top_left = space.from_core(pt(p.x, p.y + st.size.height));
-        let center = pt(top_left.x + st.size.width / 2.0, top_left.y + st.size.height / 2.0);
-        let current = st.monitor.borrow().clone();
-        let Some(mon) = space.monitor_for(center, current.as_deref(), MONITOR_MARGIN) else {
-            st.window.set_margin(Edge::Left, top_left.x as i32);
-            st.window.set_margin(Edge::Top, top_left.y as i32);
-            return;
-        };
-        if current.as_deref() != Some(mon.name.as_str()) {
-            if let Some(gdk) = platform.gdk_monitor(&mon.name) {
-                *st.monitor.borrow_mut() = Some(mon.name.clone());
-                st.window.set_monitor(Some(&gdk));
-            }
-        }
-        let f = mon.logical_frame();
-        st.window.set_margin(Edge::Left, (top_left.x - f.min_x()).round() as i32);
-        st.window.set_margin(Edge::Top, (top_left.y - f.min_y()).round() as i32);
+        let top_left = platform.screen_space().from_core(pt(p.x, p.y + st.size.height));
+        place(&platform, &st.window, &st.monitor, top_left, st.size, MONITOR_MARGIN);
     }
 
     fn show(&self) {
@@ -323,93 +304,72 @@ fn install_input(st: &Rc<State>) {
     let drag = gtk4::GestureDrag::new();
     drag.set_button(1);
     let start = Rc::new(Cell::new(Point::ZERO));
-    {
-        let (w, start) = (Rc::downgrade(st), start.clone());
-        drag.connect_drag_begin(move |g, x, y| {
-            let Some(st) = w.upgrade() else { return };
-            start.set(pt(x, y));
-            log(|| format!("pointer down at {x}, {y}"));
-            let e = st.event(g, x, y);
-            with_input(&st.input(), |h| h.pointer_down(e));
-        });
-    }
-    {
-        let (w, start) = (Rc::downgrade(st), start.clone());
-        drag.connect_drag_update(move |g, dx, dy| {
-            let Some(st) = w.upgrade() else { return };
-            let s = start.get();
-            let e = st.event(g, s.x + dx, s.y + dy);
-            with_input(&st.input(), |h| h.pointer_dragged(e));
-        });
-    }
-    {
-        let (w, start) = (Rc::downgrade(st), start.clone());
-        drag.connect_drag_end(move |g, dx, dy| {
-            let Some(st) = w.upgrade() else { return };
-            let s = start.get();
-            let e = st.event(g, s.x + dx, s.y + dy);
-            log(|| format!("pointer up at {:?}", e.location));
-            with_input(&st.input(), |h| h.pointer_up(e));
-        });
-    }
+    let (w, s) = (Rc::downgrade(st), start.clone());
+    drag.connect_drag_begin(move |g, x, y| {
+        let Some(st) = w.upgrade() else { return };
+        s.set(pt(x, y));
+        log(|| format!("pointer down at {x}, {y}"));
+        let e = st.event(g, x, y);
+        with_input(&st.input(), |h| h.pointer_down(e));
+    });
+    let (w, s) = (Rc::downgrade(st), start.clone());
+    drag.connect_drag_update(move |g, dx, dy| {
+        let Some(st) = w.upgrade() else { return };
+        let e = st.event(g, s.get().x + dx, s.get().y + dy);
+        with_input(&st.input(), |h| h.pointer_dragged(e));
+    });
+    let w = Rc::downgrade(st);
+    drag.connect_drag_end(move |g, dx, dy| {
+        let Some(st) = w.upgrade() else { return };
+        let e = st.event(g, start.get().x + dx, start.get().y + dy);
+        log(|| format!("pointer up at {:?}", e.location));
+        with_input(&st.input(), |h| h.pointer_up(e));
+    });
     area.add_controller(drag);
 
     // Secondary button: the context menu.
     let click = gtk4::GestureClick::new();
     click.set_button(3);
-    {
-        let w = Rc::downgrade(st);
-        click.connect_pressed(move |_, _, x, y| {
-            if let Some(st) = w.upgrade() {
-                show_menu(&st, x, y);
-            }
-        });
-    }
+    let w = Rc::downgrade(st);
+    click.connect_pressed(move |_, _, x, y| {
+        if let Some(st) = w.upgrade() {
+            show_menu(&st, x, y);
+        }
+    });
     area.add_controller(click);
 
     // Pointer over the window: the fallback pointer position when the compositor can't tell us.
     let motion = gtk4::EventControllerMotion::new();
-    {
-        let w = Rc::downgrade(st);
-        motion.connect_motion(move |_, x, y| {
-            if let Some(st) = w.upgrade() {
-                if let Some(p) = st.platform.upgrade() {
-                    p.pointer_seen(pt(x, y), st.top_left_core());
-                }
-            }
-        });
-    }
+    let w = Rc::downgrade(st);
+    motion.connect_motion(move |_, x, y| {
+        let Some(st) = w.upgrade() else { return };
+        if let Some(p) = st.platform.upgrade() {
+            p.pointer_seen(pt(x, y), st.top_left_core());
+        }
+    });
     area.add_controller(motion);
 
     // Wheel and touchpad.
     let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
-    {
-        let w = Rc::downgrade(st);
-        scroll.connect_scroll(move |c, dx, dy| {
-            let Some(st) = w.upgrade() else { return glib::Propagation::Proceed };
-            let precise = c.unit() == gdk::ScrollUnit::Surface;
-            // GTK: positive is down/right. The core follows macOS: positive is up/left.
-            let e = ScrollEvent { dx: -dx, dy: -dy, precise };
-            with_input(&st.input(), |h| h.scrolled(e));
-            glib::Propagation::Stop
-        });
-    }
+    let w = Rc::downgrade(st);
+    scroll.connect_scroll(move |c, dx, dy| {
+        let Some(st) = w.upgrade() else { return glib::Propagation::Proceed };
+        let precise = c.unit() == gdk::ScrollUnit::Surface;
+        // GTK: positive is down/right. The core follows macOS: positive is up/left.
+        let e = ScrollEvent { dx: -dx, dy: -dy, precise };
+        with_input(&st.input(), |h| h.scrolled(e));
+        glib::Propagation::Stop
+    });
     area.add_controller(scroll);
 
     // Keys, once the record has been clicked (keyboard mode on-demand).
     let keys = gtk4::EventControllerKey::new();
-    {
-        let w = Rc::downgrade(st);
-        keys.connect_key_pressed(move |_, keyval, _, _| {
-            let Some(st) = w.upgrade() else { return glib::Propagation::Proceed };
-            let Some(k) = key(keyval) else { return glib::Propagation::Proceed };
-            if with_input(&st.input(), |h| h.key(k)).unwrap_or(false) {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-    }
+    let w = Rc::downgrade(st);
+    keys.connect_key_pressed(move |_, keyval, _, _| {
+        let Some(st) = w.upgrade() else { return glib::Propagation::Proceed };
+        let Some(k) = key(keyval) else { return glib::Propagation::Proceed };
+        glib::Propagation::from(with_input(&st.input(), |h| h.key(k)).unwrap_or(false))
+    });
     st.window.add_controller(keys);
 }
 

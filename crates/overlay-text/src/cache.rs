@@ -2,6 +2,24 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// A process-wide [`Lru`] for a `static`, locked with poisoning ignored (a panicked holder
+/// can't leave a cache entry half-written).
+pub struct Shared<K, V> {
+    cache: OnceLock<Mutex<Lru<K, V>>>,
+    cap: usize,
+}
+
+impl<K: Hash + Eq + Clone, V: Clone> Shared<K, V> {
+    pub const fn new(cap: usize) -> Self {
+        Shared { cache: OnceLock::new(), cap }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Lru<K, V>> {
+        self.cache.get_or_init(|| Mutex::new(Lru::new(self.cap))).lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 
 pub struct Lru<K, V> {
     map: HashMap<K, (V, u64)>,

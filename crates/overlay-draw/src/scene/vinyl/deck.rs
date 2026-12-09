@@ -9,6 +9,7 @@ use overlay_core::{Model, SplitMix};
 
 use super::util::*;
 use super::wood::wood;
+use crate::scene::{mix, snap};
 use crate::canvas::Canvas;
 use crate::paint::{stop, Affine, BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path};
 
@@ -40,11 +41,6 @@ pub enum Mode {
     Body,
     /// Just the puck's cap, which turns with the motor every frame.
     Puck,
-}
-
-/// The deck, around the origin (the record's centre), with the body turned to `deck_angle`.
-pub fn draw_deck(c: &mut dyn Canvas, m: &Model) {
-    draw_deck_part(c, m, Mode::All);
 }
 
 /// The turn into the deck's frame, the light in that frame, and the parallax.
@@ -95,17 +91,18 @@ pub fn draw_deck_part(c: &mut dyn Canvas, m: &Model, mode: Mode) {
 pub fn body_key(m: &Model) -> u64 {
     let (rot, la, lift) = frame(m);
     let mut h = 0x6A09_E667_F3BC_C908u64;
-    let mut f = |v: f64, step: f64| h = (h ^ ((v / step).round() as i64 as u64)).wrapping_mul(0x0100_0000_01B3).rotate_left(7);
-    f(rot, 1e-4);
-    f(la, 1e-3);
-    f(lift.dx, 1e-3);
-    f(lift.dy, 1e-3);
-    f(m.light.intensity, 1e-3);
-    // The arm creeps along with the song: a sixteenth of a point at a time is plenty.
-    f(m.arm_travel.x, 1.0 / 16.0);
-    f(m.arm_lift.x, 1e-3);
-    f(m.knob.x, 1e-3);
-    f(m.dial_turn.x, 1e-3);
+    // Each rounded to its own step (so many to the unit): the arm creeps along with the song, a sixteenth of
+    // a point at a time is plenty.
+    let mut f = |v: f64, per: f64| h = mix(h, snap(v, per));
+    f(rot, 1e4);
+    f(la, 1e3);
+    f(lift.dx, 1e3);
+    f(lift.dy, 1e3);
+    f(m.light.intensity, 1e3);
+    f(m.arm_travel.x, 16.0);
+    f(m.arm_lift.x, 1e3);
+    f(m.knob.x, 1e3);
+    f(m.dial_turn.x, 1e3);
     f(m.output_level.is_some() as u8 as f64, 1.0);
     f(m.pressed_deck_button.map_or(-1.0, |k| k as f64), 1.0);
     h
@@ -121,21 +118,9 @@ pub fn puck_bounds(m: &Model) -> Rect {
     Rect::new(at.x - half, at.y - half, 2.0 * half, 2.0 * half)
 }
 
-/// The U-shaped pocket the dial sits in, open to the front edge (closed, for clipping).
-fn pocket() -> Path {
-    let (w, cx, front) = (t::POCKET_HALF_WIDTH, t::DIAL_ALONG, -t::BODY_INNER);
-    let mut p = Path::new();
-    p.move_to(pt(cx - w, front + 2.0));
-    p.line_to(pt(cx - w, -t::DIAL_OUT));
-    p.add_arc(pt(cx, -t::DIAL_OUT), w, PI, 2.0 * PI);
-    p.line_to(pt(cx + w, front + 2.0));
-    p.close();
-    p
-}
-
-/// The pocket's cut edge, open at the front.
-fn pocket_rim() -> Path {
-    let (w, cx, front) = (t::POCKET_HALF_WIDTH, t::DIAL_ALONG, -t::BODY_INNER);
+/// The U-shaped pocket the dial sits in, open to the front edge, from `front` and `inset` narrower than its cut.
+fn pocket_u(front: f64, inset: f64) -> Path {
+    let (w, cx) = (t::POCKET_HALF_WIDTH - inset, t::DIAL_ALONG);
     let mut p = Path::new();
     p.move_to(pt(cx - w, front));
     p.line_to(pt(cx - w, -t::DIAL_OUT));
@@ -144,15 +129,24 @@ fn pocket_rim() -> Path {
     p
 }
 
+/// The pocket, closed (for clipping).
+fn pocket() -> Path {
+    let mut p = pocket_u(-t::BODY_INNER + 2.0, 0.0);
+    p.close();
+    p
+}
+
+/// The pocket's cut edge, open at the front.
+fn pocket_rim() -> Path {
+    pocket_u(-t::BODY_INNER, 0.0)
+}
+
 /// The rim's stroke of `width` as an outline, to blur it.
 fn pocket_rim_outline(width: f64) -> Path {
-    let (w, cx, front) = (t::POCKET_HALF_WIDTH, t::DIAL_ALONG, -t::BODY_INNER);
-    let (o, i) = (w + width / 2.0, w - width / 2.0);
-    let mut p = Path::new();
-    p.move_to(pt(cx - o, front));
-    p.line_to(pt(cx - o, -t::DIAL_OUT));
-    p.add_arc(pt(cx, -t::DIAL_OUT), o, PI, 2.0 * PI);
-    p.line_to(pt(cx + o, front));
+    let front = -t::BODY_INNER;
+    let (cx, h) = (t::DIAL_ALONG, width / 2.0);
+    let mut p = pocket_u(front, -h);
+    let i = t::POCKET_HALF_WIDTH - h;
     p.line_to(pt(cx + i, front));
     p.line_to(pt(cx + i, -t::DIAL_OUT));
     p.add_arc(pt(cx, -t::DIAL_OUT), i, 2.0 * PI, PI);
@@ -172,26 +166,30 @@ impl Deck<'_> {
 
     /// Everything the body's look depends on (its parallax and the light), for `Canvas::cached`.
     fn pose_key(&self, part: u64) -> u64 {
-        let mut h = 0xA076_1D64_78BD_642Fu64 ^ part;
-        for v in [self.lift.dx, self.lift.dy, self.to_light.dx, self.to_light.dy, self.intensity] {
-            h = (h.rotate_left(7) ^ v.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-        h
+        [self.lift.dx, self.lift.dy, self.to_light.dx, self.to_light.dy, self.intensity]
+            .iter()
+            .fold(0xA076_1D64_78BD_642Fu64 ^ part, |h, v| mix(h, v.to_bits()))
     }
 
     /// Everything the lit teak depends on (the light, not the parallax).
     fn light_key(&self, pocket: bool) -> u64 {
-        let mut h = 0x2D35_8DCC_AA6C_78A5u64 ^ pocket as u64;
-        for v in [self.to_light.dx, self.to_light.dy, self.intensity] {
-            h = (h.rotate_left(7) ^ v.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-        h
+        [self.to_light.dx, self.to_light.dy, self.intensity]
+            .iter()
+            .fold(0x2D35_8DCC_AA6C_78A5u64 ^ pocket as u64, |h, v| mix(h, v.to_bits()))
     }
 
     /// Room for the body and everything that leans off it as it lifts.
     fn bounds(&self) -> Rect {
         let m = self.lift.dx.abs().max(self.lift.dy.abs()) + 30.0;
         Rect::new(t::BODY_START - m, -t::BODY_OUTER - m, t::BODY_END - t::BODY_START + 2.0 * m, t::BODY_THICKNESS + 2.0 * m)
+    }
+
+    /// Draws at height `h` up the body's profile: shifted by that much of the parallax.
+    fn raised(&self, c: &mut dyn Canvas, h: f64, draw: impl FnOnce(&mut dyn Canvas)) {
+        c.save();
+        c.translate(self.lift.dx * h, self.lift.dy * h);
+        draw(c);
+        c.restore();
     }
 
     fn lit(&self, nx: f64, ny: f64) -> f64 {
@@ -242,13 +240,14 @@ impl Deck<'_> {
         let (shelf_h, floor_h) = (t::SHELF_HEIGHT, t::POCKET_FLOOR_HEIGHT);
         let dial_c = pt(t::DIAL_ALONG, -t::DIAL_OUT);
         let la0 = tl.dy.atan2(tl.dx);
-        let wall_shade = vec![
+        let wall_shade = [
             stop(0.0, Color::hex(0xB8875A)),
             stop(0.25, Color::hex(0x7A4C2A)),
             stop(0.5, Color::hex(0x4E2E18)),
             stop(0.75, Color::hex(0x7A4C2A)),
             stop(1.0, Color::hex(0xB8875A)),
         ];
+        let wall_paint = || Paint::Conic { center: dial_c, angle: la0 + PI, stops: wall_shade.to_vec() };
         c.cached(self.pose_key(1), bounds, &mut |c| {
             // The walls you can see: those facing away from where the top has shifted.
             let corners = [pt(base.min_x(), base.min_y()), pt(base.max_x(), base.min_y()), pt(base.max_x(), base.max_y()), pt(base.min_x(), base.max_y())];
@@ -264,52 +263,41 @@ impl Deck<'_> {
             }
 
             // The top, bottom up: the dial's pocket, the shelf, the roll up to the rail, the rail.
-            c.save();
-            c.translate(lift.dx * floor_h, lift.dy * floor_h);
-            self.draw_top(c, 0.0, Part::Pocket);
-            c.restore();
-            c.save();
-            c.translate(lift.dx * floor_h, lift.dy * floor_h);
-            c.clip(&self.pocket, FillRule::NonZero);
-            c.fill_blurred(&pocket_rim_outline(2.0), black(0.5), 1.0);
-            c.restore();
-
+            self.raised(c, floor_h, |c| self.draw_top(c, 0.0, Part::Pocket));
+            self.raised(c, floor_h, |c| {
+                c.clip(&self.pocket, FillRule::NonZero);
+                c.fill_blurred(&pocket_rim_outline(2.0), black(0.5), 1.0);
+            });
             for k in 0..=4 {
                 let h = floor_h + (shelf_h - floor_h) * k as f64 / 4.0;
                 // Moved rather than rebuilt, so the outline is the same shape every time (and cached).
-                c.save();
-                c.translate(lift.dx * h, lift.dy * h);
-                stroke(c, &self.rim, 1.0, Paint::Conic { center: dial_c, angle: la0 + PI, stops: wall_shade.clone() });
-                c.restore();
+                self.raised(c, h, |c| stroke(c, &self.rim, 1.0, wall_paint()));
             }
         });
         self.draw_dial(c);
 
-        c.save();
-        c.translate(lift.dx * shelf_h, lift.dy * shelf_h);
-        c.cached(self.pose_key(2), Rect::new(bounds.x - lift.dx * shelf_h, bounds.y - lift.dy * shelf_h, bounds.width, bounds.height), &mut |c| self.draw_top(c, -lift.dx * 5.0, Part::Shelf));
-        self.draw_keys(c);
-        c.restore();
+        self.raised(c, shelf_h, |c| {
+            let shelf_bounds = Rect { x: bounds.x - lift.dx * shelf_h, y: bounds.y - lift.dy * shelf_h, ..bounds };
+            c.cached(self.pose_key(2), shelf_bounds, &mut |c| self.draw_top(c, -lift.dx * 5.0, Part::Shelf));
+            self.draw_keys(c);
+        });
         c.cached(self.pose_key(3), bounds, &mut |c| {
             // Where the pocket runs on into the rail, its wall carries on up to the rail's top.
             let rail_front = -t::BODY_OUTER + t::RAIL_DEPTH;
             for k in 0..=6 {
                 let h = shelf_h + (1.0 - shelf_h) * k as f64 / 6.0;
-                c.save();
-                c.translate(lift.dx * h, lift.dy * h);
-                c.clip(&Path::rect(Rect::new(t::BODY_START, -t::BODY_OUTER - 1.0, t::BODY_END - t::BODY_START, rail_front + t::BODY_OUTER + 1.0)), FillRule::NonZero);
-                stroke(c, &self.rim, 1.1, Paint::Conic { center: dial_c, angle: la0 + PI, stops: wall_shade.clone() });
-                c.restore();
+                self.raised(c, h, |c| {
+                    let (w, h) = (t::BODY_END - t::BODY_START, rail_front + t::BODY_OUTER + 1.0);
+                    c.clip(&Path::rect(Rect::new(t::BODY_START, -t::BODY_OUTER - 1.0, w, h)), FillRule::NonZero);
+                    stroke(c, &self.rim, 1.1, wall_paint());
+                });
             }
 
             // The roll from rail to shelf: the shelf's grain runs under it (the shelf reaches back beneath the
             // rail), so only the light changes: a satin highlight on the shoulder, a darker foot on the shelf.
             self.roll_band(c, 0.05, 0.5, white(0.03 + 0.06 * i));
             self.roll_band(c, 0.7, 1.0, black(0.06));
-            c.save();
-            c.translate(lift.dx, lift.dy);
-            self.draw_top(c, -lift.dx * 5.0, Part::Rail);
-            c.restore();
+            self.raised(c, 1.0, |c| self.draw_top(c, -lift.dx * 5.0, Part::Rail));
         });
 
         self.draw_arm(c);
@@ -328,14 +316,7 @@ impl Deck<'_> {
             pts.push(pt(lift.dx * h, rail_front + roll_r * th.sin() + lift.dy * h));
             tt += 0.05;
         }
-        let mut band = Path::new();
-        for (k, p) in pts.iter().enumerate() {
-            if k == 0 {
-                band.move_to(pt(c0 + p.x, p.y));
-            } else {
-                band.line_to(pt(c0 + p.x, p.y));
-            }
-        }
+        let mut band = Path::polyline(&pts.iter().map(|p| pt(c0 + p.x, p.y)).collect::<Vec<_>>());
         for p in pts.iter().rev() {
             band.line_to(pt(c1 + p.x, p.y));
         }
@@ -361,7 +342,7 @@ impl Deck<'_> {
 
     /// One visible wall of the body, from its footprint edge `p0`-`p1` up to the lifted top.
     fn draw_wall(&self, c: &mut dyn Canvas, p0: Point, p1: Point, nu: Vector) {
-        let (tl, i, lift) = (self.to_light, self.intensity, self.lift);
+        let (i, lift) = (self.intensity, self.lift);
         let mut wall = Path::new();
         if nu.dx.abs() > 0.9 {
             // A cut end shows the body's profile: tall at the rail, rolling down to the shelf in front.
@@ -411,7 +392,6 @@ impl Deck<'_> {
         if nu.dy > 0.9 {
             self.draw_front_face(c);
         }
-        let _ = tl;
     }
 
     /// The belt: from the motor's pulley round the platter's rim.
@@ -699,7 +679,7 @@ impl Deck<'_> {
     /// cap whose white line points at the level. The dots up to the level are lit. Without a system volume to
     /// turn it falls back to a start/stop switch.
     fn draw_dial(&self, c: &mut dyn Canvas) {
-        let (tl, la, i) = (self.to_light, self.la, self.intensity);
+        let (tl, i) = (self.to_light, self.intensity);
         let ctr = pt(t::DIAL_ALONG, -t::DIAL_OUT);
         let pr = t::DIAL_RADIUS;
         for k in 0..=4 {
@@ -745,7 +725,6 @@ impl Deck<'_> {
         let p = dir(pointer);
         let line = Path::polyline(&[pt(top.x + p.dx * cr * 0.25, top.y + p.dy * cr * 0.25), pt(top.x + p.dx * (cr - 1.5), top.y + p.dy * (cr - 1.5))]);
         stroke_cap(c, &line, 1.1, LineCap::Round, LineJoin::Miter, cream(0.92));
-        let _ = la;
     }
 
     /// The arm leans out of the slot in the body's front face down to the record, sharing the parallax.
@@ -812,7 +791,7 @@ impl Deck<'_> {
         let (sdx, sdy) = (-tl.dx * reach - (stylus.x - s), -tl.dy * reach - stylus.y);
         let blur = 0.6 + 1.6 * lift;
         blurred(c, &shell, black(0.5 - 0.15 * lift), blur, sdx, sdy);
-        blurred(c, &ribbon(&finger_pts, 1.0), black(0.4), blur, sdx, sdy);
+        blurred(c, &Path::ribbon(&finger_pts, |_| 0.5), black(0.4), blur, sdx, sdy);
         fill(c, &cart, gray(0.06));
         fill(
             c,

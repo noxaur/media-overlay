@@ -383,7 +383,7 @@ fn bitmap_glyph(face: &Face, gid: u16, advance: f64, size: f64, apple_emoji: boo
     let raw = bitmap::raw(face, gid, draw_size * 2.0)?;
     let key = (face.id, gid, raw.ppem);
     let image = {
-        let mut cache = crate::bitmap_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = crate::BITMAPS.lock();
         match cache.get(&key) {
             Some(img) => img,
             None => {

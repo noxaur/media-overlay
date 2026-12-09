@@ -9,8 +9,8 @@ use overlay_core::math::clock;
 use overlay_core::tab_layout::{self, Item};
 use overlay_core::{Dock, Model};
 
-use crate::canvas::{Canvas, Font};
-use crate::paint::{Color, FillRule, Paint, Path, Shadow, StrokeStyle};
+use crate::canvas::{fill, stroke, Canvas, Font};
+use crate::paint::{Color, FillRule, Paint, Path, Shadow};
 use crate::scene::cover::draw_cover;
 use crate::scene::disc::{ring, stroke_border};
 
@@ -110,17 +110,13 @@ pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
     if !dark {
         c.set_shadow(Some(Shadow { offset: (0.0, 0.0), blur: 6.0, color: Color::BLACK.opacity(0.12) }));
     }
-    c.fill(&shape, FillRule::NonZero, &Paint::Solid(if dark { Color::white(0.18, 0.42) } else { Color::white(0.93, 0.48) }));
+    fill(c, &shape, if dark { Color::white(0.18, 0.42) } else { Color::white(0.93, 0.48) });
     c.restore();
-    c.fill(
-        &shape,
-        FillRule::NonZero,
-        &Paint::Solid(if dark { Color::rgba(0.01, 0.01, 0.02, 0.38) } else { Color::rgba(0.97, 0.973, 0.98, 0.38) }),
-    );
+    fill(c, &shape, if dark { Color::rgba(0.01, 0.01, 0.02, 0.38) } else { Color::rgba(0.97, 0.973, 0.98, 0.38) });
 
     let (lw, border) = if dark { (1.0, Color::white(1.0, 0.16)) } else { (2.5, Color::white(0.12, 0.55)) };
     let inner = Path::rounded_rect(rect.inset(lw / 2.0, lw / 2.0), tab_layout::CORNER - lw / 2.0, true);
-    c.stroke(&inner, &StrokeStyle::new(lw), &Paint::Solid(border));
+    stroke(c, &inner, lw, border);
 
     c.save();
     c.translate(shift, 0.0);
@@ -153,11 +149,7 @@ pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
         if pressed == Some(item) {
             c.scale(0.8, 0.8);
         }
-        c.fill(
-            &glyph(item, playing, size),
-            FillRule::NonZero,
-            &Paint::Solid(ink.opacity(if item == Item::Play { 0.95 } else { 0.75 })),
-        );
+        fill(c, &glyph(item, playing, size), ink.opacity(if item == Item::Play { 0.95 } else { 0.75 }));
         c.restore();
     }
 

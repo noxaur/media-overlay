@@ -6,15 +6,7 @@ use std::f64::consts::PI;
 use overlay_core::geom::{pt, Point};
 use overlay_core::Model;
 
-use crate::canvas::Canvas;
-use crate::paint::{Color, FillRule, Paint, Path};
-
-/// Draws both strokes round `center`; `radius` is the disc's.
-pub fn draw_halo(c: &mut dyn Canvas, m: &Model, center: Point, radius: f64) {
-    for (path, color) in halo_shapes(m, center, radius) {
-        c.fill(&path, FillRule::NonZero, &Paint::Solid(color));
-    }
-}
+use crate::paint::{Color, Path};
 
 /// Both strokes round `center` as filled outlines, back to front; `radius` is the disc's.
 pub fn halo_shapes(m: &Model, center: Point, radius: f64) -> [(Path, Color); 2] {
@@ -68,22 +60,5 @@ fn stroke(m: &Model, k: usize, c: Point, r: f64) -> Path {
         widths.push((0.9 + 0.9 * level + 0.4 * onset) * taper * (0.8 + 0.2 * (th * 3.0 + seed + boil).sin()));
     }
 
-    let (mut left, mut right) = (Vec::with_capacity(count + 1), Vec::with_capacity(count + 1));
-    for i in 0..=count {
-        let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(count)]);
-        let (mut nx, mut ny) = (-(b.y - a.y), b.x - a.x);
-        let len = nx.hypot(ny).max(0.0001);
-        nx /= len;
-        ny /= len;
-        let w = widths[i] / 2.0;
-        left.push(pt(pts[i].x + nx * w, pts[i].y + ny * w));
-        right.push(pt(pts[i].x - nx * w, pts[i].y - ny * w));
-    }
-    let mut path = Path::new();
-    path.add_lines(&left);
-    for q in right.iter().rev() {
-        path.line_to(*q);
-    }
-    path.close();
-    path
+    Path::ribbon(&pts, |i| widths[i] / 2.0)
 }

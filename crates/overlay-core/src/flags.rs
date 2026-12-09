@@ -132,9 +132,8 @@ impl FeatureFlags {
 
     /// The flags that run here, agnostic ones first.
     pub fn available(&self) -> Vec<FeatureFlag> {
-        let here: Vec<FeatureFlag> = self.flags.iter().copied().filter(|f| f.runs_on(self.platform)).collect();
-        let mut out: Vec<FeatureFlag> = here.iter().copied().filter(|f| f.is_platform_agnostic()).collect();
-        out.extend(here.iter().copied().filter(|f| !f.is_platform_agnostic()));
+        let mut out: Vec<FeatureFlag> = self.flags.iter().copied().filter(|f| f.runs_on(self.platform)).collect();
+        out.sort_by_key(|f| !f.is_platform_agnostic());
         out
     }
 

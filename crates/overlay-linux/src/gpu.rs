@@ -315,6 +315,11 @@ pub fn request(id: &'static str) {
             v.dirty.push(id);
         }
     });
+    queue_pump();
+}
+
+/// Draws the waiting views as soon as the main loop is free, unless that is already queued.
+fn queue_pump() {
     if !PUMP_QUEUED.with(|q| q.replace(true)) {
         glib::idle_add_local_once(|| {
             PUMP_QUEUED.with(|q| q.set(false));
@@ -375,11 +380,8 @@ fn pump(overlay: Option<(Size, f64, Scene<'_>)>) -> Option<(gdk::Texture, f64)> 
     deliver(out.views);
     if out.busy {
         schedule_poll();
-    } else if VIEWS.with(|v| !v.borrow().dirty.is_empty()) && !PUMP_QUEUED.with(|q| q.replace(true)) {
-        glib::idle_add_local_once(|| {
-            PUMP_QUEUED.with(|q| q.set(false));
-            pump(None);
-        });
+    } else if VIEWS.with(|v| !v.borrow().dirty.is_empty()) {
+        queue_pump();
     }
     if framed {
         out.overlay

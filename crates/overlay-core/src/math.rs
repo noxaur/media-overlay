@@ -1,4 +1,4 @@
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use std::ops::{Add, Div, Mul, Sub};
 
 /// A critically-dampable spring, stepped once per frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -120,12 +120,6 @@ impl Div<f64> for Vec3 {
     type Output = Vec3;
     fn div(self, k: f64) -> Vec3 {
         v3(self.x / k, self.y / k, self.z / k)
-    }
-}
-impl Neg for Vec3 {
-    type Output = Vec3;
-    fn neg(self) -> Vec3 {
-        v3(-self.x, -self.y, -self.z)
     }
 }
 

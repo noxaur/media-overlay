@@ -8,7 +8,6 @@ use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::turntable as t;
 use overlay_core::SplitMix;
 
-use super::util::ribbon;
 use crate::paint::Path;
 
 pub struct Line {
@@ -34,7 +33,7 @@ pub fn wood() -> &'static WoodGrain {
 }
 
 fn line(points: Vec<Point>, width: f64, alpha: f64, light: bool) -> Line {
-    Line { path: Path::polyline(&points), outline: ribbon(&points, width), width, alpha, light }
+    Line { path: Path::polyline(&points), outline: Path::ribbon(&points, |_| width / 2.0), width, alpha, light }
 }
 
 fn build() -> WoodGrain {

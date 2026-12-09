@@ -207,6 +207,16 @@ pub trait Canvas {
     }
 }
 
+/// `canvas.fill` with the usual non-zero rule.
+pub fn fill(c: &mut dyn Canvas, p: &Path, paint: impl Into<Paint>) {
+    c.fill(p, FillRule::NonZero, &paint.into());
+}
+
+/// `stroke(_, with:, lineWidth:)`: butt caps, miter joins.
+pub fn stroke(c: &mut dyn Canvas, p: &Path, width: f64, paint: impl Into<Paint>) {
+    c.stroke(p, &StrokeStyle::new(width), &paint.into());
+}
+
 /// Text that fits: shrinks the font down to `min_scale` of its size to fit `max_width`, then truncates with "…".
 pub fn fit_text(canvas: &mut dyn Canvas, text: &str, font: &Font, max_width: f64, min_scale: f64) -> (String, Font) {
     let w = canvas.measure_text(text, font).width;

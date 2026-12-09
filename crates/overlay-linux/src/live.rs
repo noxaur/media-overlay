@@ -30,6 +30,11 @@ enum MprisEvent {
     Restart,
 }
 
+/// `head`, then the template that makes playerctl print what `MprisUpdate::parse` reads.
+fn metadata_args(head: &[&str]) -> Vec<String> {
+    head.iter().map(|s| s.to_string()).chain([MprisUpdate::format()]).collect()
+}
+
 /// Watches playerctl for the media, on the main loop.
 struct Follower {
     media: Weak<MprisMedia>,
@@ -68,8 +73,7 @@ impl Follower {
     fn follow(&mut self) {
         self.framer = RecordFramer::default();
         self.sync();
-        let args: Vec<String> =
-            ["--all-players", "--follow", "metadata", "--format"].iter().map(|s| s.to_string()).chain([MprisUpdate::format()]).collect();
+        let args = metadata_args(&["--all-players", "--follow", "metadata", "--format"]);
         let (data, exit) = (self.tx.clone(), self.tx.clone());
         self.process = StreamingProcess::spawn(
             &self.playerctl,
@@ -103,9 +107,8 @@ impl Follower {
             }
             s.syncing = true;
         }
-        let args: Vec<String> = ["--all-players", "metadata", "--format"].iter().map(|s| s.to_string()).chain([MprisUpdate::format()]).collect();
         let tx = self.tx.clone();
-        run_capturing(self.playerctl.clone(), args, move |out| {
+        run_capturing(self.playerctl.clone(), metadata_args(&["--all-players", "metadata", "--format"]),move |out| {
             let _ = tx.send_blocking(MprisEvent::Listed(out));
         });
     }

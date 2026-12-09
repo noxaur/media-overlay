@@ -269,7 +269,6 @@ impl Gpu {
             .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&b0), None)
             .map_err(|e| e.to_string())?;
         let b1 = [vk::DescriptorSetLayoutBinding::default()
-            .binding(0)
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
@@ -308,11 +307,10 @@ impl Gpu {
                 .max_lod(vk::LOD_CLAMP_NONE);
             device.create_sampler(&info, None)
         };
-        let samplers = [
-            make_sampler(SamplerKind::Clamp).map_err(|e| e.to_string())?,
-            make_sampler(SamplerKind::Border).map_err(|e| e.to_string())?,
-            make_sampler(SamplerKind::Layer).map_err(|e| e.to_string())?,
-        ];
+        let mut samplers = [vk::Sampler::null(); SAMPLER_KINDS];
+        for (s, kind) in samplers.iter_mut().zip([SamplerKind::Clamp, SamplerKind::Border, SamplerKind::Layer]) {
+            *s = make_sampler(kind).map_err(|e| e.to_string())?;
+        }
         let sizes = [
             vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 8192 },
             vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 64 },

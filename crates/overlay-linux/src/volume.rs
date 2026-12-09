@@ -16,18 +16,21 @@ enum Tool {
     Pactl,
 }
 
-fn have(program: &str, args: &[&str]) -> bool {
-    Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+impl Tool {
+    /// The program and arguments that print the default output's volume.
+    fn get(self) -> (&'static str, [&'static str; 2]) {
+        match self {
+            Tool::Wpctl => ("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"]),
+            Tool::Pactl => ("pactl", ["get-sink-volume", "@DEFAULT_SINK@"]),
+        }
+    }
 }
 
 fn detect() -> Option<Tool> {
-    if have("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
-        Some(Tool::Wpctl)
-    } else if have("pactl", &["get-sink-volume", "@DEFAULT_SINK@"]) {
-        Some(Tool::Pactl)
-    } else {
-        None
-    }
+    [Tool::Wpctl, Tool::Pactl].into_iter().find(|tool| {
+        let (program, args) = tool.get();
+        Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    })
 }
 
 /// "Volume: 0.45" or "Volume: 0.45 [MUTED]" → 0.45.
@@ -44,10 +47,8 @@ pub fn parse_pactl(out: &str) -> Option<f64> {
 }
 
 fn read(tool: Tool) -> Option<f64> {
-    let out = match tool {
-        Tool::Wpctl => Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?,
-        Tool::Pactl => Command::new("pactl").args(["get-sink-volume", "@DEFAULT_SINK@"]).output().ok()?,
-    };
+    let (program, args) = tool.get();
+    let out = Command::new(program).args(args).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     match tool {
         Tool::Wpctl => parse_wpctl(&text),

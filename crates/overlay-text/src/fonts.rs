@@ -69,19 +69,34 @@ impl Registry {
         face
     }
 
-    /// The face of a collection (or single font) whose weight is closest to `weight`, upright first.
+    /// The face of a collection (or single font) with the lowest `score`; faces scoring None don't count.
     #[cfg(target_os = "macos")]
-    fn face_by_weight(&mut self, path: &Path, weight: u16) -> Option<Arc<Face>> {
+    fn best_face(&mut self, path: &Path, score: impl Fn(&Face) -> Option<u32>) -> Option<Arc<Face>> {
         let n = face_count(self.blob(path)?.bytes());
         let mut best: Option<(u32, Arc<Face>)> = None;
         for i in 0..n.min(64) {
             let Some(f) = self.face(path, i) else { continue };
-            let score = weight_distance(f.weight_class(), weight) + if f.is_italic() { 10_000 } else { 0 };
-            if best.as_ref().map(|b| score < b.0).unwrap_or(true) {
-                best = Some((score, f));
+            let Some(s) = score(&f) else { continue };
+            if best.as_ref().is_none_or(|b| s < b.0) {
+                best = Some((s, f));
             }
         }
         best.map(|b| b.1)
+    }
+
+    /// The face whose weight is closest to `weight`, upright first.
+    #[cfg(target_os = "macos")]
+    fn face_by_weight(&mut self, path: &Path, weight: u16) -> Option<Arc<Face>> {
+        self.best_face(path, |f| Some(weight_distance(f.weight_class(), weight) + if f.is_italic() { 10_000 } else { 0 }))
+    }
+
+    /// The face whose PostScript name starts with `prefix`, nearest to `weight`.
+    #[cfg(target_os = "macos")]
+    fn face_named(&mut self, path: &Path, prefix: &str, weight: u16) -> Option<Arc<Face>> {
+        self.best_face(path, |f| {
+            let named = f.postscript_name().is_some_and(|p| p.starts_with(prefix));
+            named.then(|| weight_distance(if f.axis(b"wght").is_some() { weight } else { f.weight_class() }, weight))
+        })
     }
 
     fn index(&mut self) -> Arc<Vec<Entry>> {
@@ -173,7 +188,7 @@ pub fn index() -> Arc<Vec<Entry>> {
     lock().index()
 }
 
-fn family_key(f: &FontFamily) -> u8 {
+pub fn family_key(f: &FontFamily) -> u8 {
     match f {
         FontFamily::System => 0,
         FontFamily::Rounded => 1,
@@ -302,27 +317,6 @@ struct Want {
     rounded: bool,
 }
 
-impl Registry {
-    /// The face of a collection whose PostScript name starts with `prefix`, nearest to `weight`.
-    #[cfg(target_os = "macos")]
-    fn face_named(&mut self, path: &Path, prefix: &str, weight: u16) -> Option<Arc<Face>> {
-        let n = face_count(self.blob(path)?.bytes());
-        let mut best: Option<(u32, Arc<Face>)> = None;
-        for i in 0..n.min(64) {
-            let Some(f) = self.face(path, i) else { continue };
-            if !f.postscript_name().is_some_and(|p| p.starts_with(prefix)) {
-                continue;
-            }
-            let w = if f.axis(b"wght").is_some() { weight } else { f.weight_class() };
-            let score = weight_distance(w, weight);
-            if best.as_ref().map(|b| score < b.0).unwrap_or(true) {
-                best = Some((score, f));
-            }
-        }
-        best.map(|b| b.1)
-    }
-}
-
 /// Ordered fallback candidates (before the full sweep), following Core Text's cascade lists:
 /// the UI cascade for San Francisco, and the generic one for other fonts (the bundled Hand face).
 #[cfg(target_os = "macos")]
@@ -359,6 +353,12 @@ fn fallback_candidates(reg: &mut Registry, want: Want) -> Vec<Pick> {
     let korean_path = fonts.join("AppleSDGothicNeo.ttc");
     let pingfang_path =
         Path::new("/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Reserved/PingFangUI.ttc");
+    // Han: Core Text lays out PingFang, whose outlines are in a private format; draw Hiragino
+    // (Sans GB, the simplified design, then Sans) within PingFang's advances.
+    let han = |pingfang: Option<Arc<Face>>| -> Vec<Pick> {
+        let outlines = [&hiragino_gb, &hiragino].into_iter().flatten();
+        pingfang.into_iter().flat_map(|pf| outlines.clone().map(move |o| Pick { face: o.clone(), metrics: Some(pf.clone()) })).collect()
+    };
 
     if want.ui {
         for name in ["SFNS", "SFArabic", "SFHebrew", "SFArmenian", "SFGeorgian"] {
@@ -367,14 +367,8 @@ fn fallback_candidates(reg: &mut Registry, want: Want) -> Vec<Pick> {
         }
         // Kana and CJK symbols.
         out.extend(reg.face_named(&fonts.join("CJKSymbolsFallback.ttc"), ".CJKSymbolsFallbackSC", weight).map(Pick::plain));
-        // Han: Core Text lays out PingFang, whose outlines are in a private format; draw Hiragino
-        // (Sans GB, the simplified design, then Sans) within PingFang's advances.
         let cut = if want.display { ".PingFangUIDisplaySC" } else { ".PingFangUITextSC" };
-        if let Some(pf) = reg.face_named(pingfang_path, cut, weight) {
-            for outline in [&hiragino_gb, &hiragino].into_iter().flatten() {
-                out.push(Pick { face: outline.clone(), metrics: Some(pf.clone()) });
-            }
-        }
+        out.extend(han(reg.face_named(pingfang_path, cut, weight)));
         out.extend(reg.face_named(&hiragino_file(weight, true), ".HiraKakuInterface", weight).map(Pick::plain));
         out.extend(reg.face_named(&korean_path, ".AppleSDGothicNeoI-", weight).map(Pick::plain));
         out.extend(reg.face_by_weight(&fonts.join("ThonburiUI.ttc"), weight).map(Pick::plain));
@@ -389,11 +383,7 @@ fn fallback_candidates(reg: &mut Registry, want: Want) -> Vec<Pick> {
             out.extend(reg.face_by_weight(&fonts.join(name), weight).map(Pick::plain));
         }
         // Outside the UI cascade Core Text lays Han out in plain PingFang SC.
-        if let Some(pf) = reg.face_named(pingfang_path, "PingFangSC-", weight) {
-            for outline in [&hiragino_gb, &hiragino].into_iter().flatten() {
-                out.push(Pick { face: outline.clone(), metrics: Some(pf.clone()) });
-            }
-        }
+        out.extend(han(reg.face_named(pingfang_path, "PingFangSC-", weight)));
         out.extend(hiragino.clone().map(Pick::plain));
         out.extend(hiragino_gb.clone().map(Pick::plain));
         out.extend(reg.face_named(&korean_path, "AppleSDGothicNeo-", weight).map(Pick::plain));

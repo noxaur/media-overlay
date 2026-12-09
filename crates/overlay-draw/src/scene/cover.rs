@@ -1,7 +1,7 @@
 //! The cover printed on the record: the track's artwork, or a warm, grainy default in the spirit of a film-score CD.
 
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use overlay_core::geom::Rect;
 use overlay_core::media::{Artwork, TrackInfo};
@@ -9,6 +9,7 @@ use overlay_core::SplitMix;
 
 use crate::canvas::{Canvas, Image};
 use crate::paint::{Color, FillRule, Path};
+use crate::scene::Lru;
 
 /// The artwork as pixels, decoded once and kept on the `Artwork`.
 pub fn artwork_image(art: &Artwork) -> Option<Image> {
@@ -159,12 +160,10 @@ fn render_mesh(size: usize, points: &[[f64; 2]; 16], colors: &[u32; 16]) -> Imag
 
 /// The default cover's film grain for a cover `w`×`h` points big: 2600 one-point specks, white or black at 5%.
 pub fn grain_image(w: f64, h: f64, scale: f64) -> Image {
-    type Grains = Vec<((u32, u32, u32), Image)>;
-    static CACHE: OnceLock<Mutex<Grains>> = OnceLock::new();
+    static CACHE: Lru<(u32, u32, u32), Image> = Lru::new(9);
     let key = ((w * 10.0) as u32, (h * 10.0) as u32, (scale * 10.0) as u32);
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    if let Some((_, img)) = cache.lock().unwrap().iter().find(|(k, _)| *k == key) {
-        return img.clone();
+    if let Some(img) = CACHE.get(&key) {
+        return img;
     }
     let (pw, ph) = ((w * scale).ceil().max(1.0) as usize, (h * scale).ceil().max(1.0) as usize);
     let mut px = vec![0u8; pw * ph * 4];
@@ -188,11 +187,7 @@ pub fn grain_image(w: f64, h: f64, scale: f64) -> Image {
         }
     }
     let img = Image::from_premultiplied(pw as u32, ph as u32, px);
-    let mut c = cache.lock().unwrap();
-    if c.len() > 8 {
-        c.remove(0);
-    }
-    c.push((key, img.clone()));
+    CACHE.put(key, img.clone());
     img
 }
 

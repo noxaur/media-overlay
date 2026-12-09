@@ -1,5 +1,5 @@
 // More static styles: fifteen more pressings, same contract as STYLES in textures.js.
-import { C, R, F, ACC, rad, n, pt, esc, fit, pick, playing, mix, circle, arcText, ringText, vinyl, wrap } from './textures.js';
+import { C, R, F, ACC, rad, n, pt, esc, fit, pick, playing, mix, circle, arcText, vinyl, wrap } from './textures.js';
 
 const MORSE = { A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....', I: '..', J: '.---', K: '-.-', L: '.-..', M: '--',
   N: '-.', O: '---', P: '.--.', Q: '--.-', R: '.-.', S: '...', T: '-', U: '..-', V: '...-', W: '.--', X: '-..-', Y: '-.--', Z: '--..',

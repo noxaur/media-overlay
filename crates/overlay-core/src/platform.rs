@@ -36,24 +36,20 @@ pub struct PlatformCapabilities {
 }
 
 impl PlatformCapabilities {
-    pub const ALL: PlatformCapabilities = PlatformCapabilities {
-        media_control: true,
-        system_audio: true,
-        free_placement: true,
-        offscreen_placement: true,
-        status_area: true,
-        global_click_monitor: true,
-        click_through: true,
-    };
-    pub const NONE: PlatformCapabilities = PlatformCapabilities {
-        media_control: false,
-        system_audio: false,
-        free_placement: false,
-        offscreen_placement: false,
-        status_area: false,
-        global_click_monitor: false,
-        click_through: false,
-    };
+    pub const ALL: PlatformCapabilities = PlatformCapabilities::all(true);
+    pub const NONE: PlatformCapabilities = PlatformCapabilities::all(false);
+
+    const fn all(on: bool) -> PlatformCapabilities {
+        PlatformCapabilities {
+            media_control: on,
+            system_audio: on,
+            free_placement: on,
+            offscreen_placement: on,
+            status_area: on,
+            global_click_monitor: on,
+            click_through: on,
+        }
+    }
 }
 
 impl fmt::Display for PlatformCapabilities {
@@ -240,10 +236,6 @@ impl MenuEntry {
 
     pub fn separator() -> MenuEntry {
         MenuEntry { title: String::new(), kind: MenuKind::Separator, shortcut: None, checked: false }
-    }
-
-    pub fn is_separator(&self) -> bool {
-        matches!(self.kind, MenuKind::Separator)
     }
 
     /// Runs the row's action, if it has one.

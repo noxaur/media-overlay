@@ -1,7 +1,7 @@
 //! Character to glyph mapping (`cmap`): formats 4 (BMP segments) and 12 (full Unicode groups),
 //! plus format 6 (trimmed) and symbol-encoded fonts. Format 14 (variation sequences) is ignored.
 
-use crate::reader::{u16_at, u32_at, Reader};
+use crate::reader::{bsearch, range_cmp, u16_at, u32_at, Reader};
 
 /// The chosen subtable: its offset inside `cmap`, its format, and whether it is a symbol encoding.
 #[derive(Clone, Copy, Debug)]
@@ -101,22 +101,9 @@ fn format4(t: &[u8], c: u32) -> Option<u16> {
 }
 
 fn format12(t: &[u8], c: u32) -> Option<u16> {
-    let n = u32_at(t, 12)? as usize;
-    let (mut lo, mut hi) = (0usize, n);
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let base = 16 + mid * 12;
-        let (start, end) = (u32_at(t, base)?, u32_at(t, base + 4)?);
-        if c < start {
-            hi = mid;
-        } else if c > end {
-            lo = mid + 1;
-        } else {
-            let g = u32_at(t, base + 8)?.checked_add(c - start)?;
-            return u16::try_from(g).ok();
-        }
-    }
-    None
+    let at = |m: usize| 16 + m * 12;
+    let m = bsearch(u32_at(t, 12)? as usize, |m| Some(range_cmp(c, u32_at(t, at(m))?, u32_at(t, at(m) + 4)?)))?;
+    u16::try_from(u32_at(t, at(m) + 8)?.checked_add(c - u32_at(t, at(m))?)?).ok()
 }
 
 #[cfg(test)]
