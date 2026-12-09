@@ -6,7 +6,7 @@
 //
 // TRANSITIONS work between any two records at all, any style to any style: masks, flips and cuts that
 // play on a stage holding both. They only need the DOM, so they run in the browser.
-import { C, R, F, ACC, rad, n, pt, esc, fit, pick, mix, circle, arcText, ringText, vinyl, rngFor, STATES, PLAYING } from './textures.js';
+import { R, F, rad, n, pt, esc, fit, pick, mix, circle, arcText, ringText, vinyl, rngFor, STATES, PLAYING } from './textures.js';
 
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 export const ease = {
