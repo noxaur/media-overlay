@@ -80,11 +80,8 @@ impl Clip {
     }
 }
 
-fn path_print(p: &Path, t: &Affine, rule: FillRule) -> u64 {
-    let mut h = mix(0x51A9_u64, rule as u64);
-    for v in [t.a, t.b, t.c, t.d, t.tx, t.ty] {
-        h = mix(h, v.to_bits());
-    }
+/// `h` with the path's elements mixed in.
+fn mix_path(mut h: u64, p: &Path) -> u64 {
     for e in &p.els {
         let (tag, pts): (u64, [Option<Point>; 3]) = match *e {
             PathEl::MoveTo(a) => (1, [Some(a), None, None]),
@@ -99,6 +96,11 @@ fn path_print(p: &Path, t: &Affine, rule: FillRule) -> u64 {
         }
     }
     h
+}
+
+fn path_print(p: &Path, t: &Affine, rule: FillRule) -> u64 {
+    let h = [t.a, t.b, t.c, t.d, t.tx, t.ty].iter().fold(mix(0x51A9_u64, rule as u64), |h, v| mix(h, v.to_bits()));
+    mix_path(h, p)
 }
 
 #[derive(Clone)]
@@ -150,7 +152,7 @@ pub struct GpuCanvas<'a> {
     print: u64,
 }
 
-fn mix(h: u64, v: u64) -> u64 {
+pub(crate) fn mix(h: u64, v: u64) -> u64 {
     (h ^ v).wrapping_mul(0x0100_0000_01B3).rotate_left(23)
 }
 
@@ -230,28 +232,18 @@ impl<'a> GpuCanvas<'a> {
     }
 
     fn note_path(&mut self, p: &Path) {
-        let mut h = self.print;
-        for e in &p.els {
-            let (tag, pts): (u64, [Option<Point>; 3]) = match *e {
-                PathEl::MoveTo(a) => (1, [Some(a), None, None]),
-                PathEl::LineTo(a) => (2, [Some(a), None, None]),
-                PathEl::QuadTo(a, b) => (3, [Some(a), Some(b), None]),
-                PathEl::CubicTo(a, b, c) => (4, [Some(a), Some(b), Some(c)]),
-                PathEl::Close => (5, [None, None, None]),
-            };
-            h = mix(h, tag);
-            for q in pts.into_iter().flatten() {
-                h = mix(mix(h, q.x.to_bits()), q.y.to_bits());
-            }
+        self.print = mix_path(self.print, p);
+    }
+
+    fn notes(&mut self, vs: &[f64]) {
+        for v in vs {
+            self.note_f(*v);
         }
-        self.print = h;
     }
 
     fn note_stops(&mut self, stops: &[Stop]) {
         for s in stops {
-            for v in [s.offset, s.color.r, s.color.g, s.color.b, s.color.a] {
-                self.note_f(v);
-            }
+            self.notes(&[s.offset, s.color.r, s.color.g, s.color.b, s.color.a]);
         }
     }
 
@@ -259,29 +251,21 @@ impl<'a> GpuCanvas<'a> {
         match paint {
             Paint::Solid(c) => {
                 self.note(11);
-                for v in [c.r, c.g, c.b, c.a] {
-                    self.note_f(v);
-                }
+                self.notes(&[c.r, c.g, c.b, c.a]);
             }
             Paint::Linear { start, end, stops } => {
                 self.note(12);
-                for v in [start.x, start.y, end.x, end.y] {
-                    self.note_f(v);
-                }
+                self.notes(&[start.x, start.y, end.x, end.y]);
                 self.note_stops(stops);
             }
             Paint::Radial { center, start_radius, end_radius, stops } => {
                 self.note(13);
-                for v in [center.x, center.y, *start_radius, *end_radius] {
-                    self.note_f(v);
-                }
+                self.notes(&[center.x, center.y, *start_radius, *end_radius]);
                 self.note_stops(stops);
             }
             Paint::Conic { center, angle, stops } => {
                 self.note(14);
-                for v in [center.x, center.y, *angle] {
-                    self.note_f(v);
-                }
+                self.notes(&[center.x, center.y, *angle]);
                 self.note_stops(stops);
             }
             Paint::Custom(c) => {
@@ -291,6 +275,12 @@ impl<'a> GpuCanvas<'a> {
                 self.note(k);
             }
         }
+    }
+
+    /// Starts a call's entry in the print: its `tag` and the state it draws under.
+    fn note_call(&mut self, tag: u64) {
+        self.note(tag);
+        self.note_state();
     }
 
     fn target(&self) -> &Target {
@@ -630,10 +620,9 @@ impl<'a> GpuCanvas<'a> {
             rect = rect.intersect(&b);
         }
         let tex = if rect.is_empty() { None } else { self.res.scratch(rect.width() as u32, rect.height() as u32).ok() };
-        let rect = if tex.is_some() { rect } else { IRect::EMPTY };
-        let tex = match tex {
-            Some(t) => t,
-            None => self.target().tex.clone(),
+        let (tex, rect) = match tex {
+            Some(t) => (t, rect),
+            None => (self.target().tex.clone(), IRect::EMPTY),
         };
         if !rect.is_empty() {
             self.rec.clear(&tex, (rect.x0, rect.y0));
@@ -732,18 +721,7 @@ impl<'a> GpuCanvas<'a> {
 }
 
 fn device_rect(t: &Affine, r: Rect) -> IRect {
-    let ps = [t.apply(pt(r.x, r.y)), t.apply(pt(r.x + r.width, r.y)), t.apply(pt(r.x, r.y + r.height)), t.apply(pt(r.x + r.width, r.y + r.height))];
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for p in ps {
-        x0 = x0.min(p.x);
-        y0 = y0.min(p.y);
-        x1 = x1.max(p.x);
-        y1 = y1.max(p.y);
-    }
-    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
-        return IRect::EMPTY;
-    }
-    IRect::covering(x0, y0, x1, y1)
+    IRect::covering([(r.x, r.y), (r.x + r.width, r.y), (r.x, r.y + r.height), (r.x + r.width, r.y + r.height)].map(|(x, y)| t.apply(pt(x, y))))
 }
 
 /// The rectangle of whole pixels `polys` covers exactly, when they are one pixel-aligned rectangle.
@@ -831,8 +809,7 @@ impl Canvas for GpuCanvas<'_> {
     }
 
     fn fill(&mut self, path: &Path, rule: FillRule, paint: &Paint) {
-        self.note(1);
-        self.note_state();
+        self.note_call(1);
         self.note_path(path);
         self.note(rule as u64);
         self.note_paint(paint);
@@ -841,15 +818,12 @@ impl Canvas for GpuCanvas<'_> {
     }
 
     fn stroke(&mut self, path: &Path, style: &StrokeStyle, paint: &Paint) {
-        self.note(2);
-        self.note_state();
+        self.note_call(2);
         self.note_path(path);
         self.note_f(style.width);
         self.note(style.cap as u64 * 7 + style.join as u64);
         if let Some((d, ph)) = &style.dash {
-            for v in d {
-                self.note_f(*v);
-            }
+            self.notes(d);
             self.note_f(*ph);
         }
         self.note_paint(paint);
@@ -878,16 +852,14 @@ impl Canvas for GpuCanvas<'_> {
     }
 
     fn begin_layer(&mut self, alpha: f64, blend: BlendMode) {
-        self.note(3);
-        self.note_state();
+        self.note_call(3);
         self.note_f(alpha);
         self.note(blend as u64);
         self.begin(alpha, blend, None);
     }
 
     fn begin_layer_in(&mut self, alpha: f64, blend: BlendMode, bounds: Rect) {
-        self.note(4);
-        self.note_state();
+        self.note_call(4);
         self.note_f(alpha);
         self.note(blend as u64);
         let r = self.device_rect(bounds);
@@ -908,12 +880,9 @@ impl Canvas for GpuCanvas<'_> {
     }
 
     fn cached(&mut self, key: u64, bounds: Rect, draw: &mut dyn FnMut(&mut dyn Canvas)) {
-        self.note(6);
-        self.note_state();
+        self.note_call(6);
         self.note(key);
-        for v in [bounds.x, bounds.y, bounds.width, bounds.height] {
-            self.note_f(v);
-        }
+        self.notes(&[bounds.x, bounds.y, bounds.width, bounds.height]);
         let ctm = self.state.ctm;
         // Kept per shape of the transform; where it lands (even between pixels) is the sampler's job.
         let whole = Affine { tx: 0.0, ty: 0.0, ..ctm };
@@ -960,12 +929,9 @@ impl Canvas for GpuCanvas<'_> {
             self.fill(path, FillRule::NonZero, &Paint::Solid(color));
             return;
         }
-        self.note(7);
-        self.note_state();
+        self.note_call(7);
         self.note_path(path);
-        for v in [color.r, color.g, color.b, color.a, radius] {
-            self.note_f(v);
-        }
+        self.notes(&[color.r, color.g, color.b, color.a, radius]);
         if self.state.clip.rect.is_empty() {
             return;
         }
@@ -992,31 +958,22 @@ impl Canvas for GpuCanvas<'_> {
             None => {
                 let pad = (sigma * 3.0).ceil() as i32 + 1;
                 let polys = prof::time(&prof::FLATTEN, || flatten(path, &local, TOLERANCE));
-                let area = cells::bounds(&polys).outset(pad);
-                if area.is_empty() {
+                let whole = cells::bounds(&polys).outset(pad);
+                // Too big to keep whole: only what can show is blurred, and not kept.
+                let keep = whole.width() <= 4096 && whole.height() <= 4096;
+                let area = if keep { whole } else { whole.intersect(&self.state.clip.rect.offset(-ix, -iy).outset(pad)) };
+                if area.is_empty() || area.width() > 8192 || area.height() > 8192 {
                     None
-                } else if area.width() > 4096 || area.height() > 4096 {
-                    // Too big to keep whole: only what can show is blurred, and not kept.
-                    let vis = area.intersect(&self.state.clip.rect.offset(-ix, -iy).outset(pad));
-                    if vis.is_empty() || vis.width() > 8192 || vis.height() > 8192 {
-                        None
-                    } else {
-                        self.res.scratch(vis.width() as u32, vis.height() as u32).ok().and_then(|tex| {
-                            self.rec.clear(&tex, (vis.x0, vis.y0));
-                            let spec = PaintSpec { rec: DrawRec { color: [1.0; 4], ..DrawRec::default() }, tex: None };
-                            self.drawing_into(Target { tex: tex.clone(), rect: vis }, |c| c.fill_polys(&polys, FillRule::NonZero, spec, FillBlend::Normal));
-                            let blurred = self.blur(&tex, vis, sigma)?;
-                            Some(Picture { tex: blurred, rect: vis })
-                        })
-                    }
                 } else {
-                    self.res.target(area.width() as u32, area.height() as u32).ok().and_then(|tex| {
+                    let tex = if keep { self.res.target(area.width() as u32, area.height() as u32) } else { self.res.scratch(area.width() as u32, area.height() as u32) };
+                    tex.ok().and_then(|tex| {
                         self.rec.clear(&tex, (area.x0, area.y0));
                         let spec = PaintSpec { rec: DrawRec { color: [1.0; 4], ..DrawRec::default() }, tex: None };
                         self.drawing_into(Target { tex: tex.clone(), rect: area }, |c| c.fill_polys(&polys, FillRule::NonZero, spec, FillBlend::Normal));
-                        let blurred = self.blur(&tex, area, sigma)?;
-                        let p = Picture { tex: blurred, rect: area };
-                        self.res.keep_blur(key, p.clone());
+                        let p = Picture { tex: self.blur(&tex, area, sigma)?, rect: area };
+                        if keep {
+                            self.res.keep_blur(key, p.clone());
+                        }
                         Some(p)
                     })
                 }
@@ -1035,12 +992,9 @@ impl Canvas for GpuCanvas<'_> {
         if dst.width.abs() < 1e-9 || dst.height.abs() < 1e-9 {
             return;
         }
-        self.note(8);
-        self.note_state();
+        self.note_call(8);
         self.note(image.id);
-        for v in [dst.x, dst.y, dst.width, dst.height] {
-            self.note_f(v);
-        }
+        self.notes(&[dst.x, dst.y, dst.width, dst.height]);
         let Some(tex) = self.res.image(image, self.rec) else { return };
         let ctm = self.state.ctm;
         let Some(inv) = ctm.invert() else { return };
@@ -1073,8 +1027,7 @@ impl Canvas for GpuCanvas<'_> {
         if text.is_empty() || color.a <= 0.0 {
             return;
         }
-        self.note(9);
-        self.note_state();
+        self.note_call(9);
         for b in text.bytes() {
             self.note(b as u64);
         }
@@ -1083,9 +1036,7 @@ impl Canvas for GpuCanvas<'_> {
             FontFamily::Rounded => 2,
             FontFamily::Hand => 3,
         };
-        for v in [font.size, origin.x, origin.y, color.r, color.g, color.b, color.a] {
-            self.note_f(v);
-        }
+        self.notes(&[font.size, origin.x, origin.y, color.r, color.g, color.b, color.a]);
         self.note(family * 1000 + font.weight as u64 * 2 + font.monospaced_digits as u64);
         let run = crate::text::layout(text, font);
         if run.outline.is_empty() && run.bitmaps.is_empty() {
@@ -1127,18 +1078,12 @@ impl Canvas for GpuCanvas<'_> {
         }
         self.res.nested = false;
         self.res.tables = tables;
-        let out = Texture::new(&self.res.gpu, w, h, crate::mem::Kind::Output, false).ok()?;
-        rec.clear(&out, (0, 0));
-        rec.pass(&out, (0, 0)).cmds.push(Cmd::Resolve { src: target, dither: false });
-        let buf = Rc::new(crate::mem::Buffer::new(&self.res.gpu, w as u64 * h as u64 * 4, ash::vk::BufferUsageFlags::TRANSFER_DST).ok()?);
-        rec.steps.push(crate::frame::Step::Readback(out, buf.clone()));
+        let buf = rec.read_back(&self.res.gpu, target).ok()?;
         if side.enc.is_none() {
             *side.enc = crate::frame::Encoder::new(&self.res.gpu).ok();
         }
         side.enc.as_mut()?.run(side.pipes, rec).ok()?;
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        buf.read(0, &mut px);
-        Some(Image::from_premultiplied(w, h, px))
+        Some(buf.image(w, h))
     }
 
     fn pixel_scale(&self) -> f64 {

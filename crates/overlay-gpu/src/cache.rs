@@ -8,7 +8,7 @@ use overlay_draw::Image;
 use crate::irect::IRect;
 
 use crate::device::Gpu;
-use crate::frame::{Recording, Step};
+use crate::frame::{Mark, Recording, Step};
 use crate::mem::{Buffer, Kind, Texture};
 
 /// Frames an unused picture is kept for. Pictures are keyed by how they look; one that wasn't asked for
@@ -165,9 +165,12 @@ impl Resources {
         }
     }
 
-    /// Drops vinyl tables written at or past `words`: those words were taken back.
-    pub fn forget_tables_from(&mut self, words: u32) {
-        self.tables.retain(|_, at| *at < words);
+    /// Takes back everything recorded since `mark` and `journal` were taken: the recording was thrown away,
+    /// and with it the entries it made and the vinyl tables it wrote.
+    pub fn rewind(&mut self, rec: &mut Recording, mark: Mark, journal: usize) {
+        rec.rewind(mark);
+        self.forget_since(journal);
+        self.tables.retain(|_, at| *at < mark.words());
     }
 
     /// A frame recorded but never run: everything it made is taken back, and its scratch returned.

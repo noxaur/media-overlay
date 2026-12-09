@@ -10,7 +10,7 @@ use ash::vk;
 use bytemuck::{Pod, Zeroable};
 
 use crate::device::{Gpu, SamplerKind};
-use crate::mem::{range, Buffer, Texture};
+use crate::mem::{range, Buffer, Kind, Texture};
 use crate::pipes::{FillBlend, Pipes};
 
 pub const NONE: u32 = u32::MAX;
@@ -177,6 +177,22 @@ impl Recording {
     pub fn clear(&mut self, target: &Rc<Texture>, origin: (i32, i32)) {
         self.steps.push(Step::Pass(Pass { target: target.clone(), origin, clear: true, cmds: Vec::new() }));
     }
+
+    /// Finishes `src` into the 8-bit image `out`, dithered or not.
+    pub fn resolve(&mut self, src: Rc<Texture>, out: &Rc<Texture>, dither: bool) {
+        self.clear(out, (0, 0));
+        self.pass(out, (0, 0)).cmds.push(Cmd::Resolve { src, dither });
+    }
+
+    /// Finishes `src` into a new 8-bit image of its size and copies that to a buffer, which is what to read
+    /// the pixels from once the recording has run.
+    pub fn read_back(&mut self, gpu: &Rc<Gpu>, src: Rc<Texture>) -> Result<Rc<Buffer>, String> {
+        let out = Texture::new(gpu, src.width, src.height, Kind::Output, false)?;
+        let buf = Rc::new(Buffer::new(gpu, src.width as u64 * src.height as u64 * 4, vk::BufferUsageFlags::TRANSFER_DST)?);
+        self.resolve(src, &out, false);
+        self.steps.push(Step::Readback(out, buf.clone()));
+        Ok(buf)
+    }
 }
 
 /// The GPU side of a frame: its buffers, command buffer and fence, kept from frame to frame.
@@ -213,7 +229,7 @@ impl Encoder {
             let set = d
                 .allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(gpu.pool).set_layouts(&layouts))
                 .map_err(|e| e.to_string())?[0];
-            let dummy = Texture::new(gpu, 1, 1, crate::mem::Kind::Target, false)?;
+            let dummy = Texture::new(gpu, 1, 1, Kind::Target, false)?;
             Ok(Encoder { gpu: gpu.clone(), pool, cb, fence, set, buffers: [None, None, None, None, None], dummy, in_flight: None })
         }
     }
