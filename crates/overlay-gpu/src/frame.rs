@@ -86,6 +86,9 @@ pub enum Cmd {
     Fill { blend: FillBlend, tex: Option<Sampled>, first: u32, count: u32, scissor: [i32; 4] },
     /// One direction of a blur from `src` (its top-left where the target's is).
     Blur { src: Rc<Texture>, words: u32, dir: u32 },
+    /// A dream pressing's shader over the whole target, sampling the record's raster; its parameters are
+    /// at `words` (see `canvas::dream`).
+    Dream { style: u32, src: Rc<Texture>, words: u32 },
     /// A scene layer's quad; its transform and the rest are at `words`.
     Composite { tex: Rc<Texture>, words: u32 },
     /// The finished picture to 8 bits.
@@ -365,7 +368,7 @@ impl Encoder {
                 for c in &p.cmds {
                     let src = match c {
                         Cmd::Fill { tex: Some(s), .. } => Some(&s.tex),
-                        Cmd::Blur { src, .. } | Cmd::Composite { tex: src, .. } | Cmd::Resolve { src, .. } => Some(src),
+                        Cmd::Blur { src, .. } | Cmd::Composite { tex: src, .. } | Cmd::Resolve { src, .. } | Cmd::Dream { src, .. } => Some(src),
                         Cmd::Fill { tex: None, .. } => None,
                     };
                     if let Some(t) = src {
@@ -432,6 +435,14 @@ impl Encoder {
                             push[20..24].copy_from_slice(&dir.to_le_bytes());
                             push[24..28].copy_from_slice(&(src.width as f32).to_le_bytes());
                             push[28..32].copy_from_slice(&(src.height as f32).to_le_bytes());
+                            d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &push);
+                            d.cmd_draw(cb, 3, 1, 0, 0);
+                        }
+                        Cmd::Dream { style, src, words } => {
+                            let Some(pipe) = pipes.dream(*style as usize) else { continue };
+                            bind(pipe, src.set(SamplerKind::Clamp));
+                            d.cmd_set_scissor(cb, 0, &[area]);
+                            push[16..20].copy_from_slice(&words.to_le_bytes());
                             d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, &push);
                             d.cmd_draw(cb, 3, 1, 0, 0);
                         }

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use overlay_core::media::epoch_now;
-use overlay_core::{MediaController, PlaybackClock, TrackInfo};
+use overlay_core::{MediaController, PlaybackClock, TrackInfo, Trouble};
 
 use crate::process::run_detached;
 
@@ -130,11 +130,18 @@ pub struct PlayerSelection {
     /// When each player's position was reported, so a cached one can be carried forward on a switch.
     reported_at: HashMap<String, f64>,
     clock: u64,
+    /// Every player that is running, with a track or without.
+    present: HashSet<String>,
 }
 
 impl PlayerSelection {
     pub fn chosen(&self) -> Option<&MprisUpdate> {
         self.current.as_ref().and_then(|c| self.players.get(c))
+    }
+
+    /// Whether `instance` is still running (it may have no track).
+    pub fn is_running(&self, instance: &str) -> bool {
+        self.present.contains(instance)
     }
 
     /// When the chosen player last reported, in seconds since 1970.
@@ -152,6 +159,7 @@ impl PlayerSelection {
     pub fn sync(&mut self, all: &[MprisUpdate]) {
         let present: HashSet<&str> = all.iter().map(|u| u.instance.as_str()).collect();
         self.players.retain(|k, _| present.contains(k.as_str()));
+        self.present.retain(|k| present.contains(k.as_str()));
         for u in all {
             self.record(u);
         }
@@ -160,6 +168,7 @@ impl PlayerSelection {
 
     fn record(&mut self, u: &MprisUpdate) {
         let was_playing = self.players.get(&u.instance).is_some_and(|p| p.playing);
+        self.present.insert(u.instance.clone());
         if u.title.is_empty() {
             self.players.remove(&u.instance);
             self.reported_at.remove(&u.instance);
@@ -216,6 +225,8 @@ pub struct MprisMedia {
     pub(crate) state: RefCell<State>,
     /// None when playerctl isn't installed (or, in tests, when it must not run).
     pub(crate) playerctl: Option<PathBuf>,
+    /// Looked for playerctl and it isn't installed (not set for the idle stand-in tests use).
+    pub(crate) missing: std::cell::Cell<bool>,
 }
 
 impl MprisMedia {
@@ -236,6 +247,7 @@ impl MprisMedia {
                 syncing: false,
             }),
             playerctl,
+            missing: std::cell::Cell::new(false),
         }
     }
 
@@ -249,10 +261,15 @@ impl MprisMedia {
     pub fn apply(&self, u: Option<&MprisUpdate>, at: Option<f64>) -> Applied {
         let mut s = self.state.borrow_mut();
         let Some(u) = u.filter(|u| !u.title.is_empty()) else {
+            // A player that's still running only went quiet: keep its name, so the record says nothing is
+            // playing rather than that the player has gone.
+            let stays = s.instance.as_ref().is_some_and(|i| s.selection.is_running(i));
             s.info = TrackInfo::nothing();
             s.clock = PlaybackClock::new();
             s.instance = None;
-            s.app_name = None;
+            if !stays {
+                s.app_name = None;
+            }
             s.art_url.clear();
             return Applied { fetch_art: None };
         };
@@ -302,6 +319,10 @@ impl MprisMedia {
 impl MediaController for MprisMedia {
     fn info(&self) -> TrackInfo {
         self.state.borrow().info.clone()
+    }
+
+    fn trouble(&self) -> Option<Trouble> {
+        self.missing.get().then_some(Trouble::NoPlayerctl)
     }
     fn app_name(&self) -> Option<String> {
         self.state.borrow().app_name.clone()

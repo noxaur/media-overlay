@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dream Pressings</title>
+<meta name="description" content="The best record from every style, re-imagined as a live shader for Media Overlay's Vulkan renderer. Keep, maybe or cut each one.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Archivo:wght@400;600;800&family=Big+Shoulders+Display:wght@900&family=Fredoka:wght@700&family=Instrument+Serif:ital@0;1&family=Monoton&family=Permanent+Marker&family=Saira+Stencil+One&family=Silkscreen:wght@400;700&family=Space+Mono:wght@400;700&family=Unbounded:wght@800&family=Pacifico&display=swap">
+<style>
+@font-face { font-family: 'Excalifont'; src: url(data:font/ttf;base64,/*EXCALI*/) format('truetype'); font-display: swap; }
+/* A darkroom on purpose: the shaders add light, and light reads on black. */
+:root {
+  --bg: #070706; --panel: #10100e; --raise: #171714; --line: #26251f; --ink: #ede7d9; --muted: #8b8577; --dim: #5d584d;
+  --ok: #ffd23d; --info: #9fd3ff; --warn: #ffb21e; --fatal: #ff4b2b; --catch: #c8ff2e;
+  --keep: #c8ff2e; --maybe: #ffb21e; --cut: #ff4b2b;
+  --sans: 'Archivo', Helvetica, sans-serif; --mono: 'Space Mono', ui-monospace, monospace; --display: 'Anton', Impact, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); padding-bottom: 76px; }
+button { font: inherit; color: inherit; }
+.wrap { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+@media (min-width: 720px) { .wrap { padding: 0 32px; } }
+.eyebrow { font: 700 11px/1.2 var(--mono); letter-spacing: .22em; text-transform: uppercase; color: var(--muted); }
+#gl { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 20; }
+
+/* Hero */
+header { padding: 36px 0 10px; display: grid; gap: 28px; align-items: center; }
+@media (min-width: 960px) { header { grid-template-columns: 1.05fr 1fr; padding: 56px 0 20px; } }
+h1 { font: 400 clamp(60px, 11vw, 156px)/.84 var(--display); margin: 14px 0 20px; text-transform: uppercase; letter-spacing: -.005em; }
+h1 em { font-style: normal; background: linear-gradient(100deg, #ff4b2b, #ffb21e 30%, #c8ff2e 55%, #9fd3ff 80%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lede { max-width: 36em; color: var(--muted); font-size: 17px; margin: 0 0 14px; }
+.lede b { color: var(--ink); font-weight: 600; }
+.how { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 18px 0 0; padding: 0; list-style: none; font: 400 12px/1.4 var(--mono); color: var(--muted); }
+.how kbd, .kbd kbd { font: 700 11px/1 var(--mono); color: var(--ink); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 3px 6px; background: var(--raise); }
+.hero { position: relative; }
+.hero .view { width: min(100%, 560px); margin: 0 auto; }
+.hero-cap { text-align: center; margin-top: 4px; min-height: 2.8em; }
+.hero-cap b { display: block; font: 700 11px/1.3 var(--mono); letter-spacing: .16em; text-transform: uppercase; }
+.hero-cap span { font: 400 11px/1.3 var(--mono); color: var(--muted); letter-spacing: .08em; }
+
+/* Filters */
+.bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 18px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-top: 28px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; flex: none; }
+.seg button { border: 0; background: none; color: var(--muted); font: 600 12px/1 var(--sans); padding: 8px 12px; border-radius: 999px; cursor: pointer; }
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.seg button .n { font-family: var(--mono); opacity: .6; margin-left: 5px; }
+.lab { font: 700 10px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--dim); }
+
+/* Cards */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 44px 30px; padding: 36px 0 60px; }
+.sect { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 14px; margin: 10px 0 -18px; }
+.sect h2 { font: 400 30px/1 var(--display); text-transform: uppercase; margin: 0; }
+.sect p { margin: 0; color: var(--muted); font-size: 13px; }
+.card { display: grid; gap: 14px; align-content: start; outline: none; border-radius: 14px; position: relative; }
+.card[hidden] { display: none; }
+.view { position: relative; aspect-ratio: 1; cursor: grab; touch-action: pan-y; border-radius: 12px; }
+.view:active { cursor: grabbing; }
+.view .flat { position: absolute; inset: calc(50% - 50% / 1.14); visibility: hidden; }
+.view .flat svg { width: 100%; height: 100%; display: block; }
+.view.flat-on .flat { visibility: visible; }
+.view .tag { position: absolute; left: 8px; top: 8px; font: 700 9px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--bg); background: var(--ink); padding: 5px 7px; border-radius: 999px; opacity: 0; transition: opacity .15s; }
+.view.flat-on.comparing .tag { opacity: 1; }
+.card:focus-visible .view, .card.focus .view { box-shadow: 0 0 0 1px var(--line); }
+.top { display: flex; align-items: baseline; gap: 10px; }
+.idx { font: 700 11px/1 var(--mono); color: var(--dim); letter-spacing: .08em; }
+.top h3 { margin: 0; font: 400 26px/1 var(--display); text-transform: uppercase; letter-spacing: .01em; }
+.kind { margin-left: auto; font: 700 9px/1 var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 5px 7px; }
+.dname { font: italic 400 22px/1.1 'Instrument Serif', Georgia, serif; color: var(--ink); margin: -6px 0 0; }
+.pitch { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
+.tech { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.tech li { font: 400 10.5px/1 var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; }
+.ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.state { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 999px; min-width: 0; flex: 1 1 200px; }
+.state button { border: 0; background: none; cursor: pointer; padding: 7px 11px; color: var(--muted); font: 700 13px/1 var(--mono); }
+.state button:hover { color: var(--ink); }
+.state span { flex: 1; text-align: center; font: 700 10px/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.state span i { font-style: normal; color: var(--sev, var(--muted)); margin-right: 6px; }
+.btn { flex: none; border: 1px solid var(--line); background: var(--raise); color: var(--ink); border-radius: 999px; padding: 8px 13px; font: 600 12px/1 var(--sans); cursor: pointer; user-select: none; -webkit-user-select: none; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.decide { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.decide button { border: 1px solid var(--line); background: none; border-radius: 10px; padding: 10px 6px; font: 700 11px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); cursor: pointer; }
+.decide button:hover { color: var(--ink); border-color: var(--muted); }
+.decide button u { text-decoration: none; border-bottom: 1px solid currentColor; }
+.decide [data-v="keep"][aria-pressed="true"] { background: var(--keep); border-color: var(--keep); color: #10140a; }
+.decide [data-v="maybe"][aria-pressed="true"] { background: var(--maybe); border-color: var(--maybe); color: #1a1205; }
+.decide [data-v="cut"][aria-pressed="true"] { background: var(--cut); border-color: var(--cut); color: #1a0703; }
+.card[data-d="cut"] .meta { opacity: .5; }
+.card::before { content: ''; position: absolute; left: -12px; top: 0; bottom: 0; width: 3px; border-radius: 3px; background: transparent; }
+.card[data-d="keep"]::before { background: var(--keep); }
+.card[data-d="maybe"]::before { background: var(--maybe); }
+.card[data-d="cut"]::before { background: var(--cut); }
+.meta { display: grid; gap: 12px; }
+
+/* Lightbox */
+dialog { border: 0; padding: 0; background: transparent; color: var(--ink); max-width: none; max-height: none; width: 100%; height: 100%; }
+dialog::backdrop { background: rgba(4, 4, 3, .94); backdrop-filter: blur(10px); }
+.lb { min-height: 100%; display: grid; align-content: center; gap: 22px; padding: 60px 16px 96px; max-width: 1240px; margin: 0 auto; }
+@media (min-width: 900px) { .lb { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: center; gap: 48px; padding: 40px 40px 100px; } }
+.lb .view { width: min(100%, 76vh); margin: 0 auto; }
+.lb h2 { font: 400 clamp(40px, 6vw, 72px)/.88 var(--display); text-transform: uppercase; margin: 8px 0 6px; }
+.lb .dname { font-size: 30px; margin: 0 0 14px; }
+.lb .pitch { font-size: 16px; margin-bottom: 16px; }
+.lb .meta { gap: 16px; }
+.today { display: flex; gap: 14px; align-items: center; }
+.today .thumb { width: 92px; flex: none; }
+.today .thumb svg { width: 100%; display: block; }
+.today p { margin: 0; color: var(--muted); font-size: 12.5px; }
+.close { position: fixed; top: 14px; right: 14px; z-index: 30; }
+.kbd { font: 400 11px/2 var(--mono); color: var(--muted); }
+
+/* Decision dock */
+.dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; background: rgba(10, 10, 9, .92); backdrop-filter: blur(12px); border-top: 1px solid var(--line); }
+.dock .wrap { display: flex; align-items: center; gap: 10px; min-height: 64px; padding-top: 10px; padding-bottom: 10px; }
+.meter { flex: 1 1 auto; min-width: 0; }
+.meter .track { display: flex; height: 6px; border-radius: 6px; overflow: hidden; background: var(--line); }
+.meter .track i { display: block; height: 100%; transition: width .25s; }
+.meter .nums { display: flex; gap: 14px; margin-top: 7px; font: 700 10px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); flex-wrap: wrap; }
+.meter .nums b { color: var(--ink); }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+.toast { position: fixed; left: 50%; bottom: 84px; transform: translate(-50%, 10px); opacity: 0; background: var(--ink); color: var(--bg); font: 600 13px/1 var(--sans); padding: 11px 16px; border-radius: 999px; transition: .2s; z-index: 40; pointer-events: none; }
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+.nogl { display: none; margin: 18px 0 0; padding: 12px 14px; border: 1px solid var(--warn); border-radius: 10px; color: var(--warn); font-size: 13px; }
+.nogl.on { display: block; }
+footer { padding: 30px 0 40px; color: var(--muted); font: 400 12px/1.7 var(--mono); border-top: 1px solid var(--line); }
+footer code { color: var(--ink); }
+</style>
+</head>
+<body>
+<canvas id="gl" aria-hidden="true"></canvas>
+
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow">Media Overlay · Skipped Tracks · for overlay-gpu</div>
+      <h1>Dream<br><em>Pressings</em></h1>
+      <p class="lede">The <b><span id="n-styles"></span> records that made it</b> through two rounds of review. No glow round them and no pulsing: each one commits to its own material. Each runs its own <b>live fragment shader</b> on the same groove light as <code>vinyl.glsl</code>.</p>
+      <p class="lede">Your picks are still marked. Change anything, then copy your list from the bar at the bottom.</p>
+      <ul class="how">
+        <li><kbd>hover</kbd> tilt and move the light</li>
+        <li><kbd>drag</kbd> scratch it</li>
+        <li><kbd>←</kbd><kbd>→</kbd> change state</li>
+        <li><kbd>K</kbd><kbd>M</kbd><kbd>X</kbd> keep · maybe · cut</li>
+        <li><kbd>space</kbd> hold for today's version</li>
+      </ul>
+      <p class="nogl" id="nogl">WebGL2 isn't available here, so you're seeing today's flat records instead of the shaders.</p>
+    </div>
+    <div class="hero">
+      <div class="view" id="hero-view"><div class="flat"></div></div>
+      <div class="hero-cap" id="hero-cap"></div>
+    </div>
+  </header>
+
+  <div class="bar">
+    <span class="lab">Show</span>
+    <div class="seg" id="filter" role="group" aria-label="Show">
+      <button data-f="all" aria-pressed="true">All<span class="n" id="f-all"></span></button>
+      <button data-f="open" aria-pressed="false">To decide<span class="n" id="f-open"></span></button>
+      <button data-f="keep" aria-pressed="false">Keep<span class="n" id="f-keep"></span></button>
+      <button data-f="maybe" aria-pressed="false">Maybe<span class="n" id="f-maybe"></span></button>
+      <button data-f="cut" aria-pressed="false">Cut<span class="n" id="f-cut"></span></button>
+    </div>
+    <span class="lab">Speed</span>
+    <div class="seg" id="speed" role="group" aria-label="Animation speed">
+      <button data-s="0" aria-pressed="false">Paused</button>
+      <button data-s="1" aria-pressed="true">Live</button>
+    </div>
+  </div>
+
+  <main class="grid" id="grid"></main>
+
+  <footer>
+    Every shader is in <code>dream.js</code>: a shared prelude (noise, Voronoi, thin film, the transitions, the vinyl spoke light from <code>overlay-gpu/shaders/vinyl.glsl</code>) plus three small hooks per style.
+    <code>node docs/error-textures/build.mjs</code> writes the app's copy of each to <code>crates/overlay-gpu/shaders/dream/</code>, where the renderer runs it as a <code>Material::Dream</code> over the record's raster.
+  </footer>
+</div>
+
+<div class="dock"><div class="wrap">
+  <div class="meter"><div class="track" id="track"></div><div class="nums" id="nums"></div></div>
+  <button class="btn" id="copy" type="button">Copy my list</button>
+  <button class="btn" id="reset" type="button">Reset</button>
+</div></div>
+<div class="toast" id="toast" role="status"></div>
+
+<dialog id="lb" aria-label="Dream pressing">
+  <button class="btn close" id="lb-close" type="button">Close</button>
+  <div class="lb">
+    <div class="view" id="lb-view"><div class="flat"></div><span class="tag">Today</span></div>
+    <div class="meta">
+      <div class="top"><span class="idx" id="lb-idx"></span><span class="kind" id="lb-kind"></span></div>
+      <h2 id="lb-name"></h2>
+      <p class="dname" id="lb-dream"></p>
+      <p class="pitch" id="lb-pitch"></p>
+      <ul class="tech" id="lb-tech"></ul>
+      <div class="ctl"><div class="state" id="lb-state"><button data-step="-1" aria-label="Previous state">‹</button><span></span><button data-step="1" aria-label="Next state">›</button></div><button class="btn cmp" type="button">Hold: today</button></div>
+      <div class="decide" id="lb-decide"><button data-v="keep"><u>K</u>eep</button><button data-v="maybe"><u>M</u>aybe</button><button data-v="cut">Cut <u>X</u></button></div>
+      <div class="today"><div class="thumb" id="lb-thumb"></div><p id="lb-note"></p></div>
+      <div class="kbd"><kbd>←</kbd><kbd>→</kbd> state · <kbd>↑</kbd><kbd>↓</kbd> style · <kbd>K</kbd><kbd>M</kbd><kbd>X</kbd> decide · <kbd>Esc</kbd> close</div>
+    </div>
+  </div>
+</dialog>
+
+<script>
+/*TEXTURES*/
+
+const EXCALI = '/*EXCALI*/';
+const $ = s => document.querySelector(s);
+const ALL = [...STYLES.map(s => [s, 'Classic']), ...MORE_STYLES.map(s => [s, 'More']), ...MORPH_STYLES.map(s => [s, 'Morph'])];
+const SEQ = [PLAYING, ...STATES];
+const BY_ID = Object.fromEntries(ALL.map(([s, k]) => [s.id, { style: s, kind: k }]));
+const SEV_RGB = { ok: [1, .82, .24], info: [.62, .83, 1], warn: [1, .7, .12], fatal: [1, .29, .17], catch: [.78, 1, .18] };
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const safe = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) / 4294967296; };
+const esc2 = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+$('#n-styles').textContent = DREAMS.length;
+
+// ---------- Rasterising records ----------
+// An SVG drawn as an image can't reach the page's fonts, so each one carries its fonts inline as data URLs.
+let fontsP = null;
+function fonts() {
+  if (fontsP) return fontsP;
+  fontsP = (async () => {
+    const out = [{ family: 'Excalifont', css: `@font-face{font-family:'Excalifont';src:url(data:font/ttf;base64,${EXCALI}) format('truetype');}` }];
+    try {
+      const css = await (await fetch(FONTS_URL)).text();
+      const jobs = [];
+      for (const m of css.matchAll(/\/\* latin \*\/\s*@font-face\s*{([^}]*)}/g)) {
+        const body = m[1], fam = /font-family:\s*'([^']+)'/.exec(body)?.[1], url = /url\(([^)]+)\)/.exec(body)?.[1];
+        if (!fam || !url) continue;
+        jobs.push(fetch(url).then(r => r.blob()).then(b => new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); }))
+          .then(d => out.push({ family: fam, css: `@font-face{${body.replace(url, d)}}` })));
+      }
+      await Promise.allSettled(jobs);
+    } catch { /* offline: the records fall back to system fonts */ }
+    return out;
+  })();
+  return fontsP;
+}
+async function rasterSVG(style, state) {
+  const svg = record(state, { ...style, sheen: false }, 'd');
+  const css = (await fonts()).filter(f => svg.includes(f.family)).map(f => f.css).join('');
+  return svg.replace(/^\s*<svg ([^>]*)>/, `<svg $1 width="1024" height="1024"><style>${css}</style>`);
+}
+const flatSVG = (style, state) => record(state, style, 'f' + Math.random().toString(36).slice(2, 7));
+
+// ---------- WebGL ----------
+const canvas = $('#gl');
+const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false });
+if (!gl) $('#nogl').classList.add('on');
+const parallel = gl && gl.getExtension('KHR_parallel_shader_compile');
+const VS = `#version 300 es
+void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2. - 1., 0., 1.); }`;
+const UNI = ['uA', 'uB', 'uOff', 'uSize', 'uTilt', 'uMouse', 'uAcc', 'uT', 'uMix', 'uSpin', 'uSpinV', 'uHover', 'uKick', 'uSeed', 'uDim', 'uTr'];
+const programs = new Map();
+let vsh = null;
+function program(dream) {
+  if (!gl) return null;
+  let p = programs.get(dream.id);
+  if (p) return p;
+  if (!vsh) { vsh = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vsh, VS); gl.compileShader(vsh); }
+  const fs = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(fs, shaderFor(dream, 'gl')); gl.compileShader(fs);
+  const pr = gl.createProgram(); gl.attachShader(pr, vsh); gl.attachShader(pr, fs); gl.linkProgram(pr);
+  p = { pr, fs, ready: false, failed: false, u: null };
+  programs.set(dream.id, p);
+  return p;
+}
+function usable(p) {
+  if (!p || p.failed) return false;
+  if (p.ready) return true;
+  if (parallel && !gl.getProgramParameter(p.pr, parallel.COMPLETION_STATUS_KHR)) return false;
+  if (!gl.getProgramParameter(p.pr, gl.LINK_STATUS)) { p.failed = true; console.error(gl.getShaderInfoLog(p.fs) || gl.getProgramInfoLog(p.pr)); return false; }
+  p.u = Object.fromEntries(UNI.map(n => [n, gl.getUniformLocation(p.pr, n)]));
+  return (p.ready = true);
+}
+
+// Record textures, loaded a few at a time and dropped when long unused.
+const texes = new Map();
+const queue = [];
+let loading = 0;
+function tex(style, state) {
+  const key = style.id + ':' + state.id;
+  let t = texes.get(key);
+  if (!t) { t = { key, tex: null, ready: false, used: 0 }; texes.set(key, t); queue.push(() => load(t, style, state)); pump(); }
+  t.used = performance.now();
+  return t;
+}
+function pump() {
+  while (loading < 3 && queue.length) { loading++; queue.shift()().finally(() => { loading--; pump(); }); }
+}
+async function load(t, style, state) {
+  if (!gl) return;
+  const url = URL.createObjectURL(new Blob([await rasterSVG(style, state)], { type: 'image/svg+xml' }));
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const tx = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tx);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    t.tex = tx; t.ready = true;
+  } catch (e) { console.warn('could not rasterise', t.key, e); }
+  finally { URL.revokeObjectURL(url); }
+}
+function evict(now, keep) {
+  if (texes.size <= 64) return;
+  const old = [...texes.values()].filter(t => t.ready && !keep.has(t) && now - t.used > 4000).sort((a, b) => a.used - b.used);
+  for (const t of old.slice(0, texes.size - 64)) { gl.deleteTexture(t.tex); texes.delete(t.key); }
+}
+
+// ---------- Views: a square on the page that one shared canvas paints into ----------
+const easeIO = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+function makeView(el, dream, state, opts = {}) {
+  const v = { el, dream, style: BY_ID[dream.id]?.style, state, tr: dream.tr ?? 0, spin: Math.random() * 6, spinV: dream.spin ?? -.3, base: dream.spin ?? -.3,
+    tilt: [0, 0], mouse: [0, 0], hover: 0, hoverT: 0, kick: 0, A: null, B: null, mixT0: 0, dur: 1100, pending: null, visible: false,
+    compare: false, seed: hash(dream.id), phase: Math.random() * 10, drag: null, ...opts };
+  bindPointer(v);
+  return v;
+}
+function bindPointer(v) {
+  const el = v.el, TAU = Math.PI * 2;
+  const at = e => { const r = el.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2]; };
+  el.addEventListener('pointermove', e => {
+    v.mouse = at(e); v.hoverT = 1;
+    if (v.drag) {
+      const a = Math.atan2(v.mouse[1], v.mouse[0]); let d = a - v.drag.a; d = ((d + Math.PI) % TAU + TAU) % TAU - Math.PI;
+      const now = performance.now(), dt = Math.max(8, now - v.drag.t) / 1000;
+      v.spin += d; v.spinV = v.spinV * .5 + (d / dt) * .5; v.drag.a = a; v.drag.t = now; v.drag.moved += Math.abs(d);
+    }
+  });
+  el.addEventListener('pointerenter', () => { v.hoverT = 1; v.onFocus?.(); });
+  el.addEventListener('pointerleave', () => { v.hoverT = 0; });
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const m = at(e); v.drag = { a: Math.atan2(m[1], m[0]), t: performance.now(), moved: 0 };
+    el.setPointerCapture(e.pointerId);
+  });
+  const end = () => { if (!v.drag) return; const click = v.drag.moved < .04; v.drag = null; if (click) v.onClick?.(); };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', () => { v.drag = null; });
+}
+function setState(v, state, tr) {
+  v.state = state;
+  v.pending = tex(v.style, state);
+  if (tr != null) v.trNext = tr;
+  v.onState?.();
+}
+function setDream(v, dream, state) {
+  v.dream = dream; v.style = BY_ID[dream.id].style; v.state = state; v.tr = dream.tr ?? 0; v.base = dream.spin ?? -.3; v.seed = hash(dream.id);
+  v.A = tex(v.style, state); v.B = null; v.pending = null;
+}
+
+let speed = 1, clock = 0, last = performance.now();
+function step(v, now, dt) {
+  // Spin: drag sets it directly; otherwise ease back to the record's own speed.
+  if (!v.drag) { v.spinV += (v.base - v.spinV) * Math.min(1, dt * 1.6); v.spin += v.spinV * dt * speed; }
+  v.hover += (v.hoverT - v.hover) * Math.min(1, dt * 6);
+  const idle = [Math.sin(clock * .41 + v.phase) * .07, Math.cos(clock * .33 + v.phase) * .06];
+  const want = v.hoverT ? [v.mouse[0] * .32, v.mouse[1] * .32] : idle;
+  v.tilt[0] += (want[0] - v.tilt[0]) * Math.min(1, dt * 5); v.tilt[1] += (want[1] - v.tilt[1]) * Math.min(1, dt * 5);
+  v.kick *= Math.exp(-dt * 7);
+  if (!v.A) v.A = tex(v.style, v.state);
+  if (v.pending && v.pending.ready && !v.B && v.A.ready && v.pending !== v.A) { v.B = v.pending; v.pending = null; v.mixT0 = now; v.curTr = v.trNext ?? v.tr; v.trNext = null; }
+  else if (v.pending && v.pending === v.A) v.pending = null;
+  let mix = 0;
+  if (v.B) { const p = (now - v.mixT0) / v.dur; if (p >= 1) { v.A = v.B; v.B = null; } else mix = easeIO(Math.max(0, p)); }
+  v.mix = mix;
+}
+
+function draw(v, dpr, clipBottom) {
+  const p = program(v.dream);
+  const ready = usable(p) && v.A && v.A.ready && !v.compare;
+  v.el.classList.toggle('flat-on', !ready);
+  v.el.classList.toggle('comparing', v.compare);
+  if (!ready) return;
+  const r = v.el.getBoundingClientRect();
+  const x0 = Math.max(r.left, 0), y0 = Math.max(r.top, 0), x1 = Math.min(r.right, innerWidth), y1 = Math.min(r.bottom, clipBottom);
+  if (x1 <= x0 || y1 <= y0) return;
+  const H = canvas.height, vx = Math.round(r.left * dpr), vy = Math.round(H - r.bottom * dpr), vw = Math.round(r.width * dpr), vh = Math.round(r.height * dpr);
+  gl.viewport(vx, vy, vw, vh);
+  gl.scissor(Math.round(x0 * dpr), Math.round(H - y1 * dpr), Math.round((x1 - x0) * dpr), Math.round((y1 - y0) * dpr));
+  gl.useProgram(p.pr);
+  const u = p.u;
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, v.A.tex);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, (v.B || v.A).tex);
+  gl.uniform1i(u.uA, 0); gl.uniform1i(u.uB, 1);
+  gl.uniform2f(u.uOff, vx, vy); gl.uniform2f(u.uSize, vw, vh);
+  gl.uniform2f(u.uTilt, v.tilt[0], v.tilt[1]); gl.uniform2f(u.uMouse, v.mouse[0], v.mouse[1]);
+  gl.uniform3fv(u.uAcc, SEV_RGB[v.state.sev] || SEV_RGB.info);
+  gl.uniform1f(u.uT, clock + v.phase); gl.uniform1f(u.uMix, v.mix || 0); gl.uniform1f(u.uSpin, v.spin);
+  gl.uniform1f(u.uSpinV, v.spinV); gl.uniform1f(u.uHover, v.hover); gl.uniform1f(u.uKick, v.kick); gl.uniform1f(u.uSeed, v.seed);
+  gl.uniform1f(u.uDim, v.dim ?? 1); gl.uniform1i(u.uTr, v.curTr ?? v.tr);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ---------- Decisions ----------
+const KEY = 'dream-pressings-decisions';
+let decisions = {};
+try { decisions = JSON.parse(safe.get(KEY) || '{}') || {}; } catch { decisions = {}; }
+function decide(id, val) {
+  decisions[id] = decisions[id] === val ? undefined : val;
+  if (!decisions[id]) delete decisions[id];
+  safe.set(KEY, JSON.stringify(decisions));
+  paintDecisions();
+}
+
+// ---------- Cards ----------
+const grid = $('#grid');
+const cards = [];
+const SECTIONS = { keep: ['The final cut', 'Twenty-one records, kept after two rounds.'], maybe: ['Maybe', ''] };
+let lastKind = null, focused = null, lbCard = null;
+DREAMS.forEach((d, i) => {
+  const { style, kind: family } = BY_ID[d.id];
+  const kind = d.pick || 'maybe';
+  if (kind !== lastKind) { lastKind = kind; const s = document.createElement('div'); s.className = 'sect'; s.dataset.kind = kind; s.innerHTML = `<h2>${SECTIONS[kind][0]}</h2><p>${SECTIONS[kind][1]}</p>`; grid.append(s); }
+  const state = SEQ.find(s => s.id === d.state) || STATES[0];
+  const el = document.createElement('article');
+  el.className = 'card'; el.tabIndex = 0; el.dataset.id = d.id; el.dataset.kind = kind;
+  el.innerHTML = `<div class="view"><div class="flat"></div><span class="tag">Today</span></div>
+    <div class="meta">
+      <div class="top"><span class="idx">${String(i + 1).padStart(2, '0')}</span><h3>${esc2(style.name)}</h3><span class="kind">${family}</span></div>
+      <p class="dname">${esc2(d.dream)}</p>
+      <p class="pitch">${esc2(d.pitch)}</p>
+      <ul class="tech">${d.tech.map(t => `<li>${esc2(t)}</li>`).join('')}</ul>
+      <div class="ctl"><div class="state"><button data-step="-1" aria-label="Previous state">‹</button><span></span><button data-step="1" aria-label="Next state">›</button></div><button class="btn cmp" type="button">Hold: today</button></div>
+      <div class="decide"><button data-v="keep"><u>K</u>eep</button><button data-v="maybe"><u>M</u>aybe</button><button data-v="cut">Cut <u>X</u></button></div>
+    </div>`;
+  grid.append(el);
+  const v = makeView(el.querySelector('.view'), d, state);
+  const c = { el, d, kind, family, v, auto: family === 'Morph', next: 0 };
+  v.onState = () => paintState(c);
+  v.onClick = () => openLB(c);
+  v.onFocus = () => setFocus(c);
+  el.addEventListener('focus', () => setFocus(c));
+  el.querySelectorAll('.state button').forEach(b => b.addEventListener('click', () => stepState(c, +b.dataset.step)));
+  el.querySelectorAll('.decide button').forEach(b => b.addEventListener('click', () => decide(d.id, b.dataset.v)));
+  holdCompare(el.querySelector('.cmp'), () => c.v);
+  paintState(c);
+  cards.push(c);
+});
+function paintState(c) {
+  const s = c.v.state;
+  const span = c.el.querySelector('.state span');
+  span.style.setProperty('--sev', `var(--${s.sev})`);
+  span.innerHTML = `<i>${esc2(s.code)}</i>${esc2(s.title)}`;
+  c.v.el.querySelector('.flat').innerHTML = flatSVG(c.v.style, s);
+  if (lbCard === c) paintLB();
+}
+function stepState(c, dir) {
+  const i = SEQ.indexOf(c.v.state);
+  setState(c.v, SEQ[(i + dir + SEQ.length) % SEQ.length]);
+  c.next = performance.now() + 4200;
+}
+function setFocus(c) { if (focused) focused.el.classList.remove('focus'); focused = c; c.el.classList.add('focus'); }
+function holdCompare(btn, getV) {
+  const on = e => { e.preventDefault(); getV().compare = true; }, off = () => { getV().compare = false; };
+  btn.addEventListener('pointerdown', on); btn.addEventListener('pointerup', off); btn.addEventListener('pointerleave', off); btn.addEventListener('pointercancel', off);
+}
+
+const io = new IntersectionObserver(es => { for (const e of es) { const c = cards.find(c => c.el === e.target); if (c) c.v.visible = e.isIntersecting; } }, { rootMargin: '300px 0px' });
+cards.forEach(c => io.observe(c.el));
+
+let filter = 'all';
+$('#filter').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  filter = b.dataset.f;
+  $('#filter').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  paintDecisions();
+});
+$('#speed').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  speed = +b.dataset.s;
+  $('#speed').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+});
+if (reduced) $('#speed [data-s="0"]').click();
+
+function paintDecisions() {
+  const n = { keep: 0, maybe: 0, cut: 0 };
+  for (const c of cards) {
+    const d = decisions[c.d.id];
+    if (d) n[d]++;
+    c.el.dataset.d = d || '';
+    c.el.querySelectorAll('.decide button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === d));
+    c.el.hidden = !(filter === 'all' || (filter === 'open' ? !d : d === filter));
+    c.v.dim = d === 'cut' ? .45 : 1;
+  }
+  document.querySelectorAll('.sect').forEach(s => { s.hidden = !cards.some(c => c.kind === s.dataset.kind && !c.el.hidden); s.style.display = s.hidden ? 'none' : ''; });
+  const total = cards.length, open = total - n.keep - n.maybe - n.cut;
+  $('#f-all').textContent = total; $('#f-open').textContent = open; $('#f-keep').textContent = n.keep; $('#f-maybe').textContent = n.maybe; $('#f-cut').textContent = n.cut;
+  $('#track').innerHTML = ['keep', 'maybe', 'cut'].map(k => `<i style="width:${n[k] / total * 100}%;background:var(--${k})"></i>`).join('');
+  $('#nums').innerHTML = `<span><b>${total - open}</b> of ${total} decided</span>` + ['keep', 'maybe', 'cut'].map(k => `<span><i class="dot" style="background:var(--${k})"></i><b>${n[k]}</b> ${k}</span>`).join('');
+  if (lbCard) paintLBDecision();
+}
+
+function listText() {
+  const groups = { keep: [], maybe: [], cut: [], open: [] };
+  DREAMS.forEach(d => groups[decisions[d.id] || 'open'].push(`${BY_ID[d.id].style.name} (${d.id}, “${d.dream}”)`));
+  const sec = (t, a) => a.length ? `${t} (${a.length}):\n${a.map(x => '- ' + x).join('\n')}` : '';
+  return ['Dream pressings, my picks:', sec('KEEP', groups.keep), sec('MAYBE', groups.maybe), sec('CUT', groups.cut), sec('NOT DECIDED', groups.open)].filter(Boolean).join('\n\n');
+}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 1800); }
+$('#copy').addEventListener('click', async () => {
+  const txt = listText();
+  try { await navigator.clipboard.writeText(txt); toast('Copied. Paste it back to Claude.'); }
+  catch { const ta = document.createElement('textarea'); ta.value = txt; document.body.append(ta); ta.select(); try { document.execCommand('copy'); toast('Copied. Paste it back to Claude.'); } catch { toast('Copy failed'); } ta.remove(); }
+});
+$('#reset').addEventListener('click', () => { if (confirm('Clear every Keep, Maybe and Cut?')) { decisions = {}; safe.set(KEY, '{}'); paintDecisions(); } });
+
+// ---------- Hero: the studio light over every style's best record, mixed with random transitions ----------
+const heroOrder = [...DREAMS].sort(() => Math.random() - .5);
+let heroI = 0;
+const heroView = makeView($('#hero-view'), { ...STUDIO, tr: 0, spin: -.35 }, null);
+function heroSet(i) {
+  const d = heroOrder[i % heroOrder.length];
+  const state = SEQ.find(s => s.id === d.state);
+  heroView.style = BY_ID[d.id].style; heroView.heroDream = d;
+  if (!heroView.A) { heroView.state = state; heroView.A = tex(heroView.style, state); }
+  else { setState(heroView, state, [0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 14][Math.floor(Math.random() * 12)]); }
+  $('#hero-cap').innerHTML = `<b>${esc2(BY_ID[d.id].style.name)} → ${esc2(d.dream)}</b><span>${esc2(state.code)} · ${esc2(state.title)}</span>`;
+  $('#hero-view .flat').innerHTML = flatSVG(heroView.style, state);
+}
+heroSet(0);
+let heroNext = performance.now() + 4200;
+$('#hero-view').addEventListener('dblclick', () => { heroNext = 0; });
+heroView.onClick = () => { const c = cards.find(c => c.d.id === heroView.heroDream.id); if (c) openLB(c); };
+
+// ---------- Lightbox ----------
+const lb = $('#lb');
+const lbView = makeView($('#lb-view'), DREAMS[0], STATES[0]);
+holdCompare($('#lb .cmp'), () => lbView);
+lbView.onState = () => paintLB();
+function openLB(c) {
+  lbCard = c;
+  setDream(lbView, c.d, c.v.state);
+  lbView.spin = c.v.spin;
+  paintLB(); paintLBDecision();
+  if (!lb.open) { lb.showModal(); lb.append(canvas); }
+}
+function paintLB() {
+  if (!lbCard) return;
+  const { d, kind } = lbCard, s = lbView.state, st = BY_ID[d.id].style;
+  $('#lb-idx').textContent = `${String(DREAMS.indexOf(d) + 1).padStart(2, '0')} / ${DREAMS.length}`;
+  $('#lb-kind').textContent = lbCard.family;
+  $('#lb-name').textContent = st.name;
+  $('#lb-dream').textContent = d.dream;
+  $('#lb-pitch').textContent = d.pitch;
+  $('#lb-tech').innerHTML = d.tech.map(t => `<li>${esc2(t)}</li>`).join('');
+  const span = $('#lb-state span'); span.style.setProperty('--sev', `var(--${s.sev})`); span.innerHTML = `<i>${esc2(s.code)}</i>${esc2(s.title)}`;
+  $('#lb-view .flat').innerHTML = flatSVG(st, s);
+  $('#lb-thumb').innerHTML = flatSVG(st, s);
+  $('#lb-note').innerHTML = `<b style="color:var(--ink)">Today:</b> ${esc2(st.note)}`;
+}
+function paintLBDecision() { $('#lb-decide').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === decisions[lbCard.d.id])); }
+function lbStep(dir) { const i = SEQ.indexOf(lbView.state); setState(lbView, SEQ[(i + dir + SEQ.length) % SEQ.length]); }
+function lbStyle(dir) {
+  const vis = cards.filter(c => !c.el.hidden); if (!vis.length) return;
+  const i = vis.indexOf(lbCard); openLB(vis[(i + dir + vis.length) % vis.length]);
+}
+$('#lb-state').addEventListener('click', e => { const b = e.target.closest('button'); if (b) lbStep(+b.dataset.step); });
+$('#lb-decide').addEventListener('click', e => { const b = e.target.closest('button'); if (b) decide(lbCard.d.id, b.dataset.v); });
+$('#lb-close').addEventListener('click', () => lb.close());
+lb.addEventListener('close', () => { document.body.prepend(canvas); if (lbCard) { lbCard.el.focus({ preventScroll: true }); } lbCard = null; });
+lb.addEventListener('click', e => { if (e.target === lb) lb.close(); });
+
+// ---------- Keyboard ----------
+const held = new Set();
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.closest && e.target.closest('input, textarea, select')) return;
+  const k = e.key.toLowerCase();
+  const inLB = lb.open && lbCard;
+  const target = inLB ? lbCard : focused;
+  const v = inLB ? lbView : focused?.v;
+  if (k === 'k' || k === 'm' || k === 'x') { if (target) decide(target.d.id, { k: 'keep', m: 'maybe', x: 'cut' }[k]); e.preventDefault(); }
+  else if (k === 'arrowright' || k === 'arrowleft') { if (inLB) lbStep(k === 'arrowright' ? 1 : -1); else if (focused) stepState(focused, k === 'arrowright' ? 1 : -1); e.preventDefault(); }
+  else if (inLB && (k === 'arrowdown' || k === 'arrowup')) { lbStyle(k === 'arrowdown' ? 1 : -1); e.preventDefault(); }
+  else if (k === ' ' && v) { v.compare = true; held.add(v); e.preventDefault(); }
+  else if (k === 'enter' && !inLB && focused) { openLB(focused); e.preventDefault(); }
+});
+addEventListener('keyup', e => { if (e.key === ' ') { held.forEach(v => { v.compare = false; }); held.clear(); } });
+
+// ---------- Frame ----------
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now; clock += dt * speed;
+  if (!gl) { requestAnimationFrame(frame); return; }
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  gl.disable(gl.SCISSOR_TEST); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.SCISSOR_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  const clipBottom = lb.open ? innerHeight : innerHeight - document.querySelector('.dock').offsetHeight;
+  const live = new Set();
+  const views = [];
+  if (lb.open && lbCard) views.push(lbView);
+  else {
+    const hr = heroView.el.getBoundingClientRect();
+    if (hr.bottom > 0 && hr.top < innerHeight) views.push(heroView);
+    for (const c of cards) if (c.v.visible && !c.el.hidden) {
+      views.push(c.v);
+      if (c.auto && speed && !c.v.hoverT && now > c.next) { if (c.next) stepState(c, 1); c.next = now + 3400 + Math.random() * 800; }
+    }
+    if (speed && now > heroNext) { heroI++; heroSet(heroI); heroNext = now + 4200; }
+  }
+  for (const v of views) { step(v, now, dt); draw(v, dpr, clipBottom); [v.A, v.B, v.pending].forEach(t => t && live.add(t)); }
+  evict(now, live);
+  requestAnimationFrame(frame);
+}
+paintDecisions();
+fonts();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

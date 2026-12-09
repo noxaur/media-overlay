@@ -10,6 +10,7 @@ use crate::paint::{Color, Path};
 
 pub mod cover;
 pub mod disc;
+pub mod dream;
 pub mod halo;
 pub mod tab;
 pub mod vinyl;
@@ -103,7 +104,11 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
             let spec = LayerSpec::new("disc", Rect::from_center(center, Size::new(d + 12.0, d + 12.0)))
                 .transform(pose(m, center, view, pump, scale))
                 .opacity(disc_opacity);
-            comp.layer(&spec, &mut |c| disc::draw_disc(c, m, n, center, d));
+            let (shown, _) = dream::shown(m);
+            comp.layer(&spec, &mut |c| {
+                disc::draw_disc(c, m, n, center, d);
+                dream::draw_shown(c, &shown, center, d / 2.0);
+            });
         }
     }
 

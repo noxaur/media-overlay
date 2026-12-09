@@ -42,7 +42,10 @@ struct Follower {
 impl MprisMedia {
     /// Follows whatever playerctl can see. Needs the GLib main loop running to hear anything.
     pub fn new() -> Rc<MprisMedia> {
-        MprisMedia::following(which("playerctl"))
+        let playerctl = which("playerctl");
+        let media = MprisMedia::following(playerctl.clone());
+        media.missing.set(playerctl.is_none());
+        media
     }
 
     /// `playerctl` is the program to run (a stand-in, in tests); None builds one that never listens.
@@ -213,6 +216,8 @@ impl MonitorAudio {
                     if !heard {
                         a.first.set((index + 1) % CANDIDATES.len());
                     }
+                    // Not listening until the next one is heard.
+                    a.failed.set(true);
                     *a.recorder.borrow_mut() = None;
                     let tx = sender.clone();
                     mainloop::after(Duration::from_secs(2), move || {
@@ -239,6 +244,7 @@ impl MonitorAudio {
             let ring = self.ring.clone();
             let heard = Arc::new(AtomicBool::new(false));
             let heard_in = heard.clone();
+            let heard_here = heard.clone();
             let mut decoder = Decoder::default();
             let tx = tx.clone();
             let recorder = StreamingProcess::spawn(
@@ -255,9 +261,13 @@ impl MonitorAudio {
             if recorder.is_some() {
                 *self.recorder.borrow_mut() = recorder;
                 *self.backend.borrow_mut() = Some(name.to_string());
+                *self.heard.borrow_mut() = Some(heard_here);
+                self.unheard.set(false);
                 return;
             }
         }
+        // Neither parec nor pw-record is installed, or neither would start.
+        self.unheard.set(true);
     }
 }
 
