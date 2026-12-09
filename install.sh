@@ -79,6 +79,11 @@ install_linux() {
       tar -xzf "$TMP/linux.tar.gz" -C "$TMP/out"
       BIN=$(find "$TMP/out" -type f -name MediaOverlay | head -1)
       ICON_SRC=$(find "$TMP/out" -type f -name icon.png | head -1)
+      # Built against a newer glibc than this system has: the loader would refuse it.
+      if [ -n "$BIN" ] && ldd "$BIN" 2>&1 | grep -q "GLIBC_.* not found"; then
+        echo "The release build needs a newer glibc than this system has; building from source."
+        BIN=""
+      fi
     else
       echo "No Linux build for $ARCH in the latest release; building from source."
     fi
@@ -87,7 +92,9 @@ install_linux() {
     command -v cargo >/dev/null || { echo "Building from source needs Rust: https://rustup.rs" >&2; exit 1; }
     SRC=$(source_dir)
     (cd "$SRC" && cargo build --release -p media-overlay)
-    BIN="$SRC/target/release/MediaOverlay"
+    TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+    case "$TARGET_DIR" in /*) ;; *) TARGET_DIR="$SRC/$TARGET_DIR" ;; esac
+    BIN="$TARGET_DIR/release/MediaOverlay"
     ICON_SRC="$SRC/assets/icon.png"
   fi
   [ -x "$BIN" ] || { echo "No MediaOverlay binary found." >&2; exit 1; }
@@ -100,7 +107,8 @@ install_linux() {
   if [ -n "$missing" ]; then
     echo "Missing:$missing" >&2
     echo "On Arch: sudo pacman -S gtk4 gtk4-layer-shell libpulse vulkan-icd-loader (and your GPU's Vulkan driver)" >&2
-    echo "On Debian/Ubuntu: sudo apt install libgtk-4-1 libgtk4-layer-shell0 libvulkan1 mesa-vulkan-drivers pulseaudio-utils" >&2
+    echo "On Debian 13 / Ubuntu 24.10 or later: sudo apt install libgtk-4-1 libgtk4-layer-shell0 libvulkan1 mesa-vulkan-drivers pulseaudio-utils" >&2
+    echo "(Ubuntu 24.04 doesn't package gtk4-layer-shell: build it from https://github.com/wmww/gtk4-layer-shell)" >&2
   fi
 
   pkill -x MediaOverlay 2>/dev/null || true
@@ -112,12 +120,14 @@ install_linux() {
 
   [ -f "$ICON_SRC" ] && cp "$ICON_SRC" "$DATA_DIR/icons/hicolor/256x256/apps/media-overlay.png"
 
+  # Exec= quoting from the desktop entry spec: the path in double quotes, with " ` $ \ escaped.
+  EXEC=$(printf '%s' "$BIN_DIR/MediaOverlay" | sed 's/[\\"`$]/\\\\&/g')
   cat > "$DATA_DIR/applications/media-overlay.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Media Overlay
 Comment=A record that floats on your desktop and plays along with whatever is playing
-Exec=$BIN_DIR/MediaOverlay
+Exec="$EXEC"
 Icon=media-overlay
 Terminal=false
 Categories=AudioVideo;Audio;
