@@ -270,21 +270,41 @@ impl Face {
     /// larger strikes), falling back to other strikes that have the glyph.
     pub(crate) fn bitmap(&self, gid: u16, want: f64) -> Option<RawBitmap<'_>> {
         let score = |p: u16| if p as f64 >= want { p as f64 - want } else { (want - p as f64) * 4.0 };
+        if self.has_table(b"sbix") {
+            return self.sbix(gid, score);
+        }
         let strikes = self.font().bitmap_strikes();
         let mut order: Vec<_> = strikes.iter().collect();
         order.sort_by(|a, b| score(a.ppem()).total_cmp(&score(b.ppem())));
         let g = order.into_iter().find_map(|s| s.get(GlyphId::new(gid as u32)))?;
         let Pixels::Png(data) = g.pixels() else { return None };
-        // Outer bearings are font units; inner ones are pixels to the image's corner.
-        let ppem = g.ppem();
-        let px = |units: i32| units as f32 * ppem as f32 / self.units_per_em as f32;
+        // CBDT: the bearings are pixels to the image's top left corner.
         let (w, h) = (g.width() as f32, g.height() as f32);
-        let bottom = match g.origin() {
-            Origin::BottomLeft => g.inner_y_bearing() as f32,
-            Origin::TopLeft => g.inner_y_bearing() as f32 - h,
-        };
-        let size = (g.origin() == Origin::TopLeft).then_some((w, h));
-        Some(RawBitmap { data, ppem, left: px(g.x_bearing()) + g.inner_x_bearing() as f32, bottom: px(g.y_bearing()) + bottom, size })
+        let bottom = g.inner_y_bearing() as f32 - if g.origin() == Origin::TopLeft { h } else { 0.0 };
+        Some(RawBitmap { data, ppem: g.ppem(), left: g.inner_x_bearing() as f32, bottom, size: Some((w, h)) })
+    }
+
+    /// An `sbix` image, read from the table itself: the model leaves out JPEG and TIFF, and adds
+    /// outline bearings that Core Text doesn't. A `dupe` record points at another glyph's image.
+    fn sbix(&self, gid: u16, score: impl Fn(u16) -> f64) -> Option<RawBitmap<'_>> {
+        let raw = FontRef::from_index(self.blob.bytes(), self.index).ok()?;
+        let mut strikes: Vec<_> = raw.sbix().ok()?.strikes().iter().filter_map(Result::ok).collect();
+        strikes.sort_by(|a, b| score(a.ppem()).total_cmp(&score(b.ppem())));
+        strikes.into_iter().find_map(|strike| {
+            let mut g = gid;
+            for _ in 0..2 {
+                let rec = strike.glyph_data(GlyphId::new(g as u32)).ok()??;
+                match &rec.graphic_type().into_bytes() {
+                    b"dupe" => g = u16::from_be_bytes(rec.data().get(..2)?.try_into().ok()?),
+                    b"png " | b"jpg " | b"tiff" => {
+                        let (left, bottom) = (rec.origin_offset_x() as f32, rec.origin_offset_y() as f32);
+                        return Some(RawBitmap { data: rec.data(), ppem: strike.ppem(), left, bottom, size: None });
+                    }
+                    _ => return None,
+                }
+            }
+            None
+        })
     }
 
     /// The `trak` table's normal-track adjustment at `size` points, in font units per glyph.

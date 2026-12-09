@@ -212,7 +212,7 @@ pub(crate) fn shape_uncached(text: &str, font: &Font) -> ShapedText {
         while j < slots.len() && same(&slots[j]) {
             j += 1;
         }
-        runs.push(shape_run(&slots[i..j], font, size, &mut metrics));
+        runs.push(shape_run(&slots, i..j, font, size, &mut metrics));
         i = j;
     }
 
@@ -238,7 +238,11 @@ pub(crate) fn shape_uncached(text: &str, font: &Font) -> ShapedText {
     out
 }
 
-fn shape_run(slots: &[Slot], font: &Font, size: f64, metrics: &mut LineMetrics) -> Run {
+/// Shapes `slots[range]`, the text around it given as context (so Arabic joins across a change of face).
+fn shape_run(all: &[Slot], range: std::ops::Range<usize>, font: &Font, size: f64, metrics: &mut LineMetrics) -> Run {
+    let context = |s: &[Slot]| s.iter().map(|s| s.c as u32).collect::<Vec<u32>>();
+    let (before, after) = (context(&all[range.start.saturating_sub(5)..range.start]), context(&all[range.end..all.len().min(range.end + 5)]));
+    let slots = &all[range];
     let face = slots[0].face.clone();
     let donor = slots[0].metrics.clone();
     let level = slots[0].level;
@@ -257,7 +261,10 @@ fn shape_run(slots: &[Slot], font: &Font, size: f64, metrics: &mut LineMetrics) 
     for (k, s) in slots.iter().enumerate() {
         buf.push(s.c as u32, k as u32);
     }
-    buf.set_direction(if level % 2 == 1 { Direction::RightToLeft } else { Direction::LeftToRight });
+    buf.set_pre_context_codepoints(&before);
+    buf.set_post_context_codepoints(&after);
+    let rtl = level % 2 == 1;
+    buf.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
     // Joiners and selectors the font didn't ligate take no space and draw nothing.
     buf.set_flags(BufferFlags::REMOVE_DEFAULT_IGNORABLES);
     buf.guess_segment_properties();
@@ -284,6 +291,8 @@ fn shape_run(slots: &[Slot], font: &Font, size: f64, metrics: &mut LineMetrics) 
     });
 
     let mut glyphs = Vec::with_capacity(buf.len());
+    // How far the last base glyph's origin moved from where HarfRust put marks relative to it.
+    let mut base_shift = 0.0;
     for (info, pos) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
         let gid = info.glyph_id as u16;
         // HarfRust gives marks no advance; they hang off the glyph before them by their offset.
@@ -303,6 +312,13 @@ fn shape_run(slots: &[Slot], font: &Font, size: f64, metrics: &mut LineMetrics) 
                 g.dx += (adv - g.advance) / 2.0;
                 g.advance = adv;
             }
+        }
+        // Tracking and metrics donors change a base's advance after HarfRust anchored its marks: in
+        // left-to-right text the marks follow it, so they move back by what the base gained.
+        if mark {
+            g.dx += if rtl { 0.0 } else { base_shift };
+        } else {
+            base_shift = (pos.x_advance as f64 * size / upem - g.advance) + (g.dx - pos.x_offset as f64 * size / upem);
         }
         g.kind = match color.then(|| bitmap_glyph(&face, gid, g.advance, size, apple_emoji)).flatten() {
             Some((image, rect)) => Kind::Bitmap(image, rect),
