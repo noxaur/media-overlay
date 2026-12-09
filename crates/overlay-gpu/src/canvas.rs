@@ -1,6 +1,6 @@
 //! `GpuCanvas`: overlay-draw's `Canvas` recorded for the GPU.
 //!
-//! The semantics are the CPU renderer's (`overlay-raster`), which are Core Graphics': `set_alpha`
+//! The semantics are Core Graphics': `set_alpha`
 //! multiplies, a blend applies where the shape is (`DestinationIn` also clears the rest of the clip), a
 //! layer starts from alpha 1, normal blending and no shadow and is composited with the state outside it,
 //! a blur's radius is its standard deviation and a shadow's blur twice its standard deviation, and shadow
@@ -17,9 +17,9 @@ use overlay_draw::{
     Affine, BlendMode, Canvas, Color, FillRule, Font, FontFamily, Image, Material, Paint, Path, PathEl, Shadow, Stop, StrokeStyle,
     TextMetrics,
 };
-use overlay_raster::flatten::{flatten, max_scale, Poly};
-use overlay_raster::raster::IRect;
-use overlay_raster::stroke::stroke;
+use crate::flatten::{flatten, max_scale, Poly};
+use crate::irect::IRect;
+use crate::stroke::stroke;
 
 use crate::cache::{Picture, Resources};
 use crate::cells::{self, Grid, CELL_H, CELL_W};
@@ -492,7 +492,7 @@ impl<'a> GpuCanvas<'a> {
     }
 
     /// Covers `rect` (device pixels) fully with `spec`, under the current clip. A picture composited this
-    /// way only touches its own rectangle, whatever the blend (as the CPU renderer composites layers).
+    /// way only touches its own rectangle, whatever the blend (as Core Graphics composites layers).
     fn fill_rect(&mut self, rect: IRect, spec: PaintSpec, blend: FillBlend) {
         let area = rect.intersect(&self.state.clip.rect).intersect(&self.target().rect);
         if area.is_empty() {
@@ -1010,7 +1010,7 @@ impl Canvas for GpuCanvas<'_> {
     }
 
     fn measure_text(&mut self, text: &str, font: &Font) -> TextMetrics {
-        overlay_raster::text::measure(text, font)
+        crate::text::measure(text, font)
     }
 
     fn draw_text(&mut self, text: &str, font: &Font, origin: Point, color: Color) {
@@ -1031,7 +1031,7 @@ impl Canvas for GpuCanvas<'_> {
             self.note_f(v);
         }
         self.note(family * 1000 + font.weight as u64 * 2 + font.monospaced_digits as u64);
-        let run = overlay_raster::text::layout(text, font);
+        let run = crate::text::layout(text, font);
         if run.outline.is_empty() && run.bitmaps.is_empty() {
             return;
         }

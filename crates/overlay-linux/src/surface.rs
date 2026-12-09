@@ -14,7 +14,7 @@ use crate::layer_shell::{self, Edge, KeyboardMode, Layer, LayerShell};
 use crate::menu;
 use crate::platform::LinuxPlatform;
 use crate::region::{self, Cell as Rect};
-use crate::scene::{GskCompositor, LayerCache, SceneWidget};
+use crate::scene::SceneWidget;
 
 /// Draws one frame of the scene into the compositor it is given. False when it couldn't (the core is mid-frame).
 pub type SceneFn = Box<dyn Fn(&mut dyn overlay_draw::Compositor) -> bool>;
@@ -47,7 +47,6 @@ struct State {
     window: gtk4::Window,
     area: SceneWidget,
     scene: SceneFn,
-    cache: RefCell<LayerCache>,
 }
 
 pub struct LayerSurface {
@@ -113,7 +112,6 @@ impl LayerSurface {
             window,
             area,
             scene,
-            cache: RefCell::new(LayerCache::new()),
         });
         install_input(&st);
         let weak = Rc::downgrade(&st);
@@ -234,23 +232,12 @@ impl OverlaySurface for LayerSurface {
 // MARK: click-through
 
 impl State {
-    /// Draws the scene; the window is told only when the picture changed. On the GPU (see `gpu`) the
-    /// whole frame comes back as one texture; on the CPU each layer is a texture GTK places.
+    /// Draws the scene on the GPU (see `gpu`): the whole frame comes back as one texture, and the window
+    /// is told only when the picture changed.
     fn paint(&self) {
         let scale = self.window.surface().map(|s| s.scale()).unwrap_or(1.0);
-        if let Some(texture) = crate::gpu::with(|g| g.frame(self.size, scale, |comp| (self.scene)(comp))) {
-            if let Some(t) = texture {
-                self.area.show_texture(&t, scale);
-            }
-            return;
-        }
-        let mut cache = self.cache.borrow_mut();
-        let mut comp = GskCompositor::new(&mut cache, scale);
-        if !(self.scene)(&mut comp) {
-            return;
-        }
-        if let Some(node) = comp.finish() {
-            self.area.show_node(node);
+        if let Some(Some(t)) = crate::gpu::with(|g| g.frame(self.size, scale, |comp| (self.scene)(comp))) {
+            self.area.show_texture(&t, scale);
         }
     }
 

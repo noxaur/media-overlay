@@ -7,6 +7,10 @@
 //! at a little more than the screen's density and given mips, so they stay crisp as they spin and tilt,
 //! and smooth as they shrink. The transforms are applied by the GPU with perspective-correct sampling,
 //! not approximated by a flat map. A frame that changes nothing produces no picture.
+//!
+//! Where the system composites layers itself (Core Animation on macOS), `layers` draws only their
+//! contents instead: every layer that changed, in one submission, each handed back as pixels at exactly
+//! the screen's density, for the system to place with its transform.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -15,7 +19,7 @@ use std::sync::Arc;
 
 use overlay_core::geom::Size;
 use overlay_draw::{Affine, Canvas, Compositor, Image, LayerSpec};
-use overlay_raster::raster::IRect;
+use crate::irect::IRect;
 
 use crate::cache::Resources;
 use crate::canvas::GpuCanvas;
@@ -55,6 +59,25 @@ struct Layer {
     seen: bool,
 }
 
+/// A layer as `Renderer::layers` hands it back.
+pub struct DrawnLayer {
+    pub spec: LayerSpec,
+    /// Its pixels (premultiplied RGBA, the bounds' size rounded up to whole points, at the scale) when they
+    /// changed since the layer was last handed back; None when the system should keep what it shows.
+    pub image: Option<Image>,
+}
+
+/// A layer drawn for `layers`: where it is drawn, its 8-bit copy, and where that is read back to.
+struct Exported {
+    target: Rc<Texture>,
+    out: Rc<Texture>,
+    buf: Rc<Buffer>,
+    key: Option<u64>,
+    print: u64,
+    drawn_for: (f64, f64, f64),
+    seen: bool,
+}
+
 /// An output image, and whether the consumer still holds it.
 struct Slot {
     tex: Rc<Texture>,
@@ -80,6 +103,7 @@ pub struct Renderer {
     side: Option<Encoder>,
     res: Resources,
     layers: HashMap<&'static str, Layer>,
+    exported: HashMap<&'static str, Exported>,
     accum: Option<Rc<Texture>>,
     slots: Vec<Slot>,
     slots_for: Option<(u32, u32, Output)>,
@@ -117,6 +141,7 @@ impl Renderer {
             side: None,
             res,
             layers: HashMap::new(),
+            exported: HashMap::new(),
             accum: None,
             slots: Vec::new(),
             slots_for: None,
@@ -259,6 +284,52 @@ impl Renderer {
         let busy = Arc::new(AtomicBool::new(false));
         self.slots.push(Slot { tex: tex.clone(), busy: busy.clone() });
         Ok(Some(SlotRef { tex, busy }))
+    }
+
+    /// Draws the contents of `scene`'s layers at `scale` pixels per point, for a system that places them
+    /// itself: every visible layer in order, with pixels for those that changed. A layer is drawn again only
+    /// when its content key changes (or, without one, when it draws something different), and all of them
+    /// in one submission. Each texture, and the memory it is read back through, is kept for the next frame.
+    pub fn layers(&mut self, scale: f64, scene: impl FnOnce(&mut dyn Compositor)) -> Result<Vec<DrawnLayer>, String> {
+        let t0 = std::time::Instant::now();
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        for l in self.exported.values_mut() {
+            l.seen = false;
+        }
+        let mut rec = Recording::default();
+        let mut comp = ExportCompositor { r: self, rec: &mut rec, scale, drawn: Vec::new(), failed: None };
+        scene(&mut comp);
+        let ExportCompositor { drawn, failed, .. } = comp;
+        if let Some(e) = failed {
+            self.res.abandon();
+            // What was half recorded is gone: every layer is drawn afresh next time.
+            self.exported.clear();
+            return Err(e);
+        }
+        self.exported.retain(|_, l| l.seen);
+        let changed = drawn.iter().filter(|(_, d)| d.is_some()).count();
+        let mut gpu_ms = 0.0;
+        if changed > 0 {
+            let t1 = std::time::Instant::now();
+            if let Err(e) = self.enc.run(&self.pipes, rec) {
+                self.exported.clear();
+                return Err(e);
+            }
+            gpu_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        }
+        self.res.end_frame();
+        self.tick_stats(t0, changed > 0, gpu_ms);
+        Ok(drawn
+            .into_iter()
+            .map(|(spec, read)| {
+                let image = read.map(|(buf, w, h)| {
+                    let mut px = vec![0u8; (w * h * 4) as usize];
+                    buf.read(0, &mut px);
+                    Image::from_premultiplied(w, h, px)
+                });
+                DrawnLayer { spec, image }
+            })
+            .collect())
     }
 
     /// Draws `draw` on a transparent `width × height` point canvas at `scale` and returns the pixels
@@ -417,5 +488,87 @@ impl Compositor for GpuCompositor<'_> {
         }
         self.print = h;
         self.quads.push((tex, words));
+    }
+}
+
+/// Where a layer's new pixels are read from, and their width and height.
+type Readback = (Rc<Buffer>, u32, u32);
+
+/// Receives one frame's layers for `Renderer::layers`.
+struct ExportCompositor<'a> {
+    r: &'a mut Renderer,
+    rec: &'a mut Recording,
+    scale: f64,
+    /// Each visible layer, back to front, with where its new pixels will be read from (and their size).
+    drawn: Vec<(LayerSpec, Option<Readback>)>,
+    failed: Option<String>,
+}
+
+impl ExportCompositor<'_> {
+    fn draw(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) -> Result<Option<Readback>, String> {
+        let (b, s) = (spec.bounds, self.scale);
+        // As big as the bounds rounded up to whole points, as the system shows it (pixels 1:1).
+        let (pw, ph) = (b.width.ceil().max(1.0), b.height.ceil().max(1.0));
+        let (w, h) = (((pw * s).ceil() as u32).clamp(1, 8192), ((ph * s).ceil() as u32).clamp(1, 8192));
+        let drawn_for = (b.width, b.height, s);
+        let r = &mut *self.r;
+        let old = r.exported.get_mut(spec.id);
+        if let Some(l) = old.as_ref() {
+            if spec.content_key.is_some() && l.key == spec.content_key && l.drawn_for == drawn_for {
+                r.exported.get_mut(spec.id).unwrap().seen = true;
+                return Ok(None);
+            }
+        }
+        let fits = old.as_ref().is_some_and(|l| l.target.width == w && l.target.height == h);
+        if !fits {
+            let target = Texture::new(&r.gpu, w, h, Kind::Target, false)?;
+            let out = Texture::new(&r.gpu, w, h, Kind::Output, false)?;
+            let buf = Rc::new(Buffer::new(&r.gpu, w as u64 * h as u64 * 4, ash::vk::BufferUsageFlags::TRANSFER_DST)?);
+            r.exported.insert(spec.id, Exported { target, out, buf, key: None, print: 0, drawn_for: (0.0, 0.0, 0.0), seen: true });
+        }
+        let l = r.exported.get_mut(spec.id).unwrap();
+        l.seen = true;
+        let (target, out, buf) = (l.target.clone(), l.out.clone(), l.buf.clone());
+        let mark = self.rec.mark();
+        let journal = r.res.journal();
+        let t0 = std::time::Instant::now();
+        let ctm = Affine::translate(-b.x, -b.y).then(Affine::scale(s, s));
+        let print = {
+            let side = crate::canvas::Side { pipes: &r.pipes, enc: &mut r.side };
+            let mut c = GpuCanvas::new(self.rec, &mut r.res, target.clone(), IRect::new(0, 0, w as i32, h as i32), s, ctm).with_side(side);
+            draw(&mut c);
+            c.print()
+        };
+        let l = r.exported.get_mut(spec.id).unwrap();
+        if spec.content_key.is_none() && fits && l.print == print && l.drawn_for == drawn_for {
+            // The same drawing as last time: nothing to run or hand over.
+            self.rec.rewind(mark);
+            r.res.forget_since(journal);
+            r.res.forget_tables_from(mark.words());
+            return Ok(None);
+        }
+        (l.key, l.print, l.drawn_for) = (spec.content_key, print, drawn_for);
+        self.rec.clear(&out, (0, 0));
+        self.rec.pass(&out, (0, 0)).cmds.push(Cmd::Resolve { src: target, dither: true });
+        self.rec.steps.push(Step::Readback(out, buf.clone()));
+        if let Some(st) = r.stats.as_mut() {
+            let e = st.drawn.entry(spec.id).or_default();
+            e.0 += 1;
+            e.1 += t0.elapsed().as_secs_f64() * 1000.0;
+        }
+        Ok(Some((buf, w, h)))
+    }
+}
+
+impl Compositor for ExportCompositor<'_> {
+    fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        let b = spec.bounds;
+        if self.failed.is_some() || spec.opacity <= 0.001 || b.width <= 0.0 || b.height <= 0.0 {
+            return;
+        }
+        match self.draw(spec, draw) {
+            Ok(read) => self.drawn.push((spec.clone(), read)),
+            Err(e) => self.failed = Some(format!("layer {}: {e}", spec.id)),
+        }
     }
 }

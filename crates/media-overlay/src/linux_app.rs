@@ -78,7 +78,7 @@ fn fresh_model() -> Model {
     model
 }
 
-/// A default model ticked a few frames, drawn flat: for headless checks of the scenes.
+/// A default model ticked a few frames, composited as the overlay shows it: for headless checks of the scenes.
 fn render_scene(path: &str) {
     let model = fresh_model();
     let size = window_size();
@@ -218,6 +218,13 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
     model.flags = Rc::new(FeatureFlags::new(platform.preferences()));
     let flags = model.flags.clone();
     let slot: Slot = Rc::new(RefCell::new(Weak::new()));
+
+    // Everything is drawn on the GPU: without one, the record plays in the terminal.
+    if !overlay_linux::gpu::active() {
+        println!("No Vulkan GPU to draw the record with, so it plays in the terminal.\n");
+        run_in_terminal(&platform);
+        return;
+    }
 
     let size = window_size();
     let scene: SceneFn = {

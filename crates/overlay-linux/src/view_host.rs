@@ -1,4 +1,4 @@
-//! Hosts the drawn panels (the menu bar card, the settings page) in GTK: overlay-raster draws the page into
+//! Hosts the drawn panels (the menu bar card, the settings page) in GTK: overlay-gpu draws the page into
 //! a drawing area, and pointer events go back to it as `ViewEvent`s. The same job `CanvasView` does on macOS.
 
 use std::cell::{Cell, RefCell};

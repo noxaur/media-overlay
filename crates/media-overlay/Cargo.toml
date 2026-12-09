@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 overlay-core.workspace = true
 overlay-draw.workspace = true
-overlay-raster = { path = "../overlay-raster" }
+overlay-gpu = { path = "../overlay-gpu" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 overlay-mac = { path = "../overlay-mac" }

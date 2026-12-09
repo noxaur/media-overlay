@@ -1,16 +1,16 @@
-//! `Compositor` for Core Animation: one CALayer per `LayerSpec.id`, its contents a CGImage drawn at the
-//! backing scale, placed with a real CATransform3D so the tilt keeps its perspective on the GPU. Layers of
-//! plain shapes are handed over as outlines (CAShapeLayer), with no pixels drawn or uploaded.
+//! The scene on Core Animation: one CALayer per `LayerSpec.id`, its contents drawn by overlay-gpu at the
+//! backing scale (`Renderer::layers`: only the layers that changed, all in one go), placed with a real
+//! CATransform3D so the tilt keeps its perspective. Turning and tilting a layer only moves the CALayer,
+//! which draws nothing.
 
 use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColor, CGImage, CGMutablePath};
-use objc2_quartz_core::{CALayer, CAShapeLayer, CATransaction, CATransform3D};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_quartz_core::{CALayer, CATransaction, CATransform3D};
 use overlay_core::geom::Rect;
-use overlay_draw::{Canvas, Color, Compositor, LayerSpec, Path, PathEl, Transform3D};
+use overlay_draw::{Compositor, LayerSpec, Transform3D};
 
 struct Entry {
     /// A flat, full-size holder for `layer`. Core Animation treats sibling layers with 3D transforms as one
@@ -21,11 +21,6 @@ struct Entry {
     /// intact), and the holders, all flat, simply stack in draw order.
     holder: Retained<CALayer>,
     layer: Retained<CALayer>,
-    /// For a layer of shapes: one shape layer per shape, inside `layer`.
-    shapes: Vec<Retained<CAShapeLayer>>,
-    key: Option<u64>,
-    /// Size and scale the current contents were drawn for.
-    drawn_for: (f64, f64, f64),
     seen: bool,
 }
 
@@ -36,26 +31,37 @@ pub struct LayerCompositor {
     /// Layer order of the frame being built, back to front, and of the last frame that was stacked.
     order: Vec<&'static str>,
     stacked: Vec<&'static str>,
-    scale: f64,
 }
 
 impl LayerCompositor {
     pub fn new(root: Retained<CALayer>) -> LayerCompositor {
         root.setGeometryFlipped(true);
-        LayerCompositor { root, entries: HashMap::new(), order: Vec::new(), stacked: Vec::new(), scale: 2.0 }
+        LayerCompositor { root, entries: HashMap::new(), order: Vec::new(), stacked: Vec::new() }
     }
 
-    /// Draws one frame: `f` hands layers to the compositor, then whatever it left out is hidden.
+    /// Draws one frame: `f` hands layers to the renderer, the ones that changed get their new pixels, every
+    /// one is placed, and whatever `f` left out is hidden. When the GPU can't draw, the frame is skipped.
     pub fn frame(&mut self, scale: f64, f: impl FnOnce(&mut dyn Compositor)) {
-        self.scale = scale;
+        let Some(drawn) = crate::draw::layers(scale, f) else { return };
         self.order.clear();
         for e in self.entries.values_mut() {
             e.seen = false;
         }
+        let root = self.root.bounds();
         // Implicit animations would make every property change glide.
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        f(self);
+        for d in drawn {
+            let entry = self.entry(&d.spec, scale);
+            if let Some(img) = d.image {
+                let image = crate::draw::cg_image(img);
+                // SAFETY: a CGImage is a valid CALayer contents object (CF types are toll-free bridged).
+                let obj: &AnyObject = unsafe { &*(&*image as *const objc2_core_graphics::CGImage as *const AnyObject) };
+                unsafe { entry.layer.setContents(Some(obj)) };
+                entry.layer.setContentsScale(scale);
+            }
+            place(entry, &d.spec, root);
+        }
         for e in self.entries.values() {
             if !e.seen {
                 e.holder.setHidden(true);
@@ -75,14 +81,8 @@ impl LayerCompositor {
 }
 
 impl LayerCompositor {
-    /// The native layer for `spec`, made on first use and marked as part of this frame; `None` when there is
-    /// nothing to show.
-    fn entry(&mut self, spec: &LayerSpec) -> Option<&mut Entry> {
-        let b = spec.bounds;
-        if spec.opacity <= 0.001 || b.width <= 0.0 || b.height <= 0.0 {
-            return None;
-        }
-        let scale = self.scale;
+    /// The native layer for `spec`, made on first use and marked as part of this frame.
+    fn entry(&mut self, spec: &LayerSpec, scale: f64) -> &mut Entry {
         self.order.push(spec.id);
         let entry = self.entries.entry(spec.id).or_insert_with(|| {
             let layer = CALayer::new();
@@ -93,96 +93,11 @@ impl LayerCompositor {
             let holder = CALayer::new();
             holder.addSublayer(&layer);
             self.root.addSublayer(&holder);
-            Entry { holder, layer, shapes: Vec::new(), key: None, drawn_for: (0.0, 0.0, 0.0), seen: false }
+            Entry { holder, layer, seen: false }
         });
         entry.seen = true;
-        Some(entry)
+        entry
     }
-}
-
-impl Compositor for LayerCompositor {
-    fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) {
-        let (b, scale, root) = (spec.bounds, self.scale, self.root.bounds());
-        let Some(entry) = self.entry(spec) else { return };
-        // A layer that held shapes before shows pixels now.
-        for s in entry.shapes.drain(..) {
-            s.removeFromSuperlayer();
-        }
-        let drawn_for = (b.width, b.height, scale);
-        let reuse = spec.content_key.is_some() && entry.key == spec.content_key && entry.drawn_for == drawn_for;
-        if !reuse {
-            let t0 = std::time::Instant::now();
-            let image: CFRetained<CGImage> = crate::draw::layer_image(b, scale, draw);
-            layer_stats(spec.id, t0.elapsed(), b, scale);
-            // SAFETY: a CGImage is a valid CALayer contents object (CF types are toll-free bridged).
-            let obj: &AnyObject = unsafe { &*(&*image as *const CGImage as *const AnyObject) };
-            unsafe { entry.layer.setContents(Some(obj)) };
-            entry.layer.setContentsScale(scale);
-            entry.key = spec.content_key;
-            entry.drawn_for = drawn_for;
-        }
-        place(entry, spec, root);
-    }
-
-    fn shapes(&mut self, spec: &LayerSpec, shapes: &[(Path, Color)]) {
-        let (b, scale, root) = (drawn_box(spec.bounds), self.scale, self.root.bounds());
-        let Some(entry) = self.entry(spec) else { return };
-        if entry.key.is_some() || entry.drawn_for != (0.0, 0.0, 0.0) {
-            unsafe { entry.layer.setContents(None) };
-            (entry.key, entry.drawn_for) = (None, (0.0, 0.0, 0.0));
-        }
-        while entry.shapes.len() < shapes.len() {
-            let s = CAShapeLayer::new();
-            s.setContentsScale(scale);
-            entry.layer.addSublayer(&s);
-            entry.shapes.push(s);
-        }
-        let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(b.width, b.height));
-        for (i, s) in entry.shapes.iter().enumerate() {
-            let Some((path, color)) = shapes.get(i) else {
-                s.setHidden(true);
-                continue;
-            };
-            s.setHidden(false);
-            s.setFrame(frame);
-            s.setContentsScale(scale);
-            s.setPath(Some(&cg_path(path, b)));
-            s.setFillColor(Some(&CGColor::new_srgb(color.r, color.g, color.b, color.a)));
-        }
-        place(entry, spec, root);
-    }
-}
-
-/// `path` (scene points, y down) in a layer showing `bounds`: from its corner, y up like the layer itself.
-fn cg_path(path: &Path, bounds: Rect) -> CFRetained<CGMutablePath> {
-    let cg = CGMutablePath::new();
-    let at = |p: overlay_core::geom::Point| (p.x - bounds.x, bounds.height - (p.y - bounds.y));
-    let null = std::ptr::null();
-    for el in &path.els {
-        // SAFETY: a null transform is allowed and means none.
-        unsafe {
-            match *el {
-                PathEl::MoveTo(p) => {
-                    let (x, y) = at(p);
-                    CGMutablePath::move_to_point(Some(&cg), null, x, y);
-                }
-                PathEl::LineTo(p) => {
-                    let (x, y) = at(p);
-                    CGMutablePath::add_line_to_point(Some(&cg), null, x, y);
-                }
-                PathEl::QuadTo(c, p) => {
-                    let ((cx, cy), (x, y)) = (at(c), at(p));
-                    CGMutablePath::add_quad_curve_to_point(Some(&cg), null, cx, cy, x, y);
-                }
-                PathEl::CubicTo(c1, c2, p) => {
-                    let ((ax, ay), (bx, by), (x, y)) = (at(c1), at(c2), at(p));
-                    CGMutablePath::add_curve_to_point(Some(&cg), null, ax, ay, bx, by, x, y);
-                }
-                PathEl::Close => CGMutablePath::close_subpath(Some(&cg)),
-            }
-        }
-    }
-    cg
 }
 
 /// What a layer's drawing covers: its bounds from their corner, rounded up to whole points as the canvas
@@ -239,36 +154,4 @@ fn ca_transform(t: &Transform3D) -> CATransform3D {
         m43: m[3][2],
         m44: m[3][3],
     }
-}
-
-/// With `MO_FRAME_STATS` set: how long each layer takes to draw, and how big it is, every two seconds.
-fn layer_stats(id: &'static str, took: std::time::Duration, b: overlay_core::geom::Rect, scale: f64) {
-    use std::cell::RefCell;
-    /// Since when, and per layer: redraws, milliseconds spent, and its size.
-    type Seen = (Option<std::time::Instant>, HashMap<&'static str, (u32, f64, String)>);
-    thread_local! {
-        static ON: bool = std::env::var_os("MO_FRAME_STATS").is_some();
-        static SEEN: RefCell<Seen> = RefCell::new((None, HashMap::new()));
-    }
-    if !ON.with(|on| *on) {
-        return;
-    }
-    SEEN.with(|s| {
-        let mut s = s.borrow_mut();
-        let start = *s.0.get_or_insert_with(std::time::Instant::now);
-        let e = s.1.entry(id).or_insert((0, 0.0, String::new()));
-        e.0 += 1;
-        e.1 += took.as_secs_f64() * 1000.0;
-        e.2 = format!("{:.0}x{:.0}px", b.width * scale, b.height * scale);
-        if start.elapsed().as_secs_f64() >= 2.0 {
-            let span = start.elapsed().as_secs_f64();
-            let mut line = String::new();
-            for (id, (n, ms, size)) in s.1.iter() {
-                line += &format!("  {id}: {:.0}/s {:.2} ms ({size})", *n as f64 / span, ms / *n as f64);
-            }
-            eprintln!("layers{line}");
-            s.0 = Some(std::time::Instant::now());
-            s.1.clear();
-        }
-    });
 }

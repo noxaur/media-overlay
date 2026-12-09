@@ -3,8 +3,9 @@
 //! sides can (no copy), else as pixels; the panels and the icon are read back as pixels (they are small,
 //! and the tray protocol wants pixels anyway).
 //!
-//! When there is no usable Vulkan GPU, or with `MO_RENDERER=cpu`, `with` gives nothing and callers draw
-//! with overlay-raster instead. `MO_DMABUF=0` forces the overlay's read-back.
+//! It is the only renderer: when there is no usable Vulkan GPU, `with` gives nothing and nothing is drawn
+//! (the app checks first, with `active`, and plays in the terminal instead). `MO_DMABUF=0` forces the
+//! overlay's read-back.
 
 use std::cell::RefCell;
 
@@ -28,7 +29,7 @@ enum Slot {
     Off,
 }
 
-/// Times the renderer may be started again after failing before the CPU takes over for good.
+/// Times the renderer may be started again after failing before drawing stops for good.
 const RESTARTS: u32 = 3;
 
 thread_local! {
@@ -36,8 +37,8 @@ thread_local! {
     static RESTARTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// Runs `f` with the shared renderer, starting it on first use. None when drawing on the CPU (no GPU,
-/// `MO_RENDERER=cpu`, or a draw already under way on this thread).
+/// Runs `f` with the shared renderer, starting it on first use. None when it can't draw (no GPU, or a draw
+/// already under way on this thread).
 pub fn with<R>(f: impl FnOnce(&mut Gpu) -> R) -> Option<R> {
     GPU.with(|slot| {
         let mut slot = slot.try_borrow_mut().ok()?;
@@ -62,13 +63,10 @@ pub fn active() -> bool {
 
 impl Gpu {
     fn start() -> Option<Gpu> {
-        if matches!(std::env::var("MO_RENDERER").as_deref(), Ok("cpu") | Ok("raster")) {
-            return None;
-        }
         let renderer = match Renderer::new() {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("media-overlay: no GPU renderer ({e}); drawing on the CPU");
+                eprintln!("media-overlay: no GPU renderer: {e}");
                 return None;
             }
         };

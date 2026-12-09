@@ -1,6 +1,6 @@
 [package]
 name = "overlay-gpu"
-description = "Media Overlay's GPU renderer: overlay-draw's Canvas and Compositor on Vulkan, with exact-area antialiasing and true perspective."
+description = "Media Overlay's GPU renderer: overlay-draw's Canvas and Compositor on Vulkan, with exact-area antialiasing and true perspective. The only renderer Media Overlay has."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,9 @@ license.workspace = true
 [dependencies]
 overlay-core.workspace = true
 overlay-draw.workspace = true
-overlay-raster = { path = "../overlay-raster" }
+overlay-text = { path = "../overlay-text" }
 ash = { version = "0.38", default-features = false, features = ["loaded", "debug", "std"] }
 bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

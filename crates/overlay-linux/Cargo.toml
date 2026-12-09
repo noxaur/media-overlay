@@ -9,7 +9,6 @@ license.workspace = true
 [dependencies]
 overlay-core.workspace = true
 overlay-draw.workspace = true
-overlay-raster = { path = "../overlay-raster" }
 libc.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

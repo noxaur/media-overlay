@@ -4,6 +4,7 @@
 #   --universal  Apple silicon + Intel (what releases ship)
 #   --zip        also write build/MediaOverlay.zip for a release
 # VERSION=1.2.3 sets the version shown in Finder.
+# MOLTENVK=path/to/libMoltenVK.dylib bundles that MoltenVK instead of the pinned release.
 set -e
 cd "$(dirname "$0")/.."
 
@@ -42,10 +43,36 @@ else
   BRIDGE=target/release/libmediaremote_bridge.dylib
 fi
 
+# MoltenVK: Vulkan on Metal, which everything is drawn with (overlay-gpu finds it in Contents/Frameworks).
+# The pinned Khronos release, universal like the app, is downloaded once into build/.
+MVK_VERSION=v1.4.2
+MVK_SHA256=f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
+if [ -z "$MOLTENVK" ]; then
+  MOLTENVK="build/moltenvk-$MVK_VERSION/libMoltenVK.dylib"
+  if [ ! -f "$MOLTENVK" ]; then
+    echo "Downloading MoltenVK $MVK_VERSION"
+    mkdir -p "build/moltenvk-$MVK_VERSION"
+    curl -fL --progress-bar -o build/MoltenVK-macos.tar \
+      "https://github.com/KhronosGroup/MoltenVK/releases/download/$MVK_VERSION/MoltenVK-macos.tar"
+    echo "$MVK_SHA256  build/MoltenVK-macos.tar" | shasum -a 256 -c - >/dev/null \
+      || { echo "MoltenVK download doesn't match its checksum" >&2; rm -f build/MoltenVK-macos.tar; exit 1; }
+    tar -xf build/MoltenVK-macos.tar -C "build/moltenvk-$MVK_VERSION" --strip-components 5 \
+      MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib
+    rm build/MoltenVK-macos.tar
+  fi
+fi
+[ -f "$MOLTENVK" ] || { echo "no MoltenVK at $MOLTENVK" >&2; exit 1; }
+if [ "$UNIVERSAL" = 1 ]; then
+  for arch in arm64 x86_64; do
+    lipo -archs "$MOLTENVK" | tr ' ' '\n' | grep -qx "$arch" || { echo "$MOLTENVK has no $arch slice" >&2; exit 1; }
+  done
+fi
+
 APP=build/MediaOverlay.app
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/MediaOverlay"
+cp "$MOLTENVK" "$APP/Contents/Frameworks/libMoltenVK.dylib"
 
 # Now Playing bridge: loaded into /usr/bin/perl at runtime (see crates/overlay-mac/src/media.rs).
 cp "$BRIDGE" "$APP/Contents/Resources/MediaRemoteBridge.dylib"
@@ -56,7 +83,7 @@ cp assets/fonts/* "$APP/Contents/Resources/"
 # App icon, drawn by the app itself from the real disc scene.
 ICONSET=build/AppIcon.iconset
 rm -rf "$ICONSET"; mkdir -p "$ICONSET"
-"$BIN" --render-icon build/icon-1024.png
+MO_VULKAN="$MOLTENVK" "$BIN" --render-icon build/icon-1024.png
 for size in 16 32 128 256 512; do
   sips -z $size $size build/icon-1024.png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
   double=$((size * 2))

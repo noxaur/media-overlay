@@ -169,10 +169,12 @@ impl TrayItem {
         let s = f64::from(ICON_PIXELS) / size.width.max(size.height).max(1.0);
         let side = f64::from(ICON_PIXELS) / s;
         let dark = platform.prefers_dark();
-        let img = crate::render::image(side, side, s, |c| {
+        let Some(img) = crate::render::image(side, side, s, |c| {
             c.translate((size.width.max(size.height) - size.width) / 2.0, (size.width.max(size.height) - size.height) / 2.0);
             content.draw(c, dark);
-        });
+        }) else {
+            return;
+        };
         if img.width != ICON_PIXELS as u32 || img.height != ICON_PIXELS as u32 {
             return;
         }

@@ -9,7 +9,7 @@ license.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 overlay-core.workspace = true
 overlay-draw.workspace = true
-overlay-raster = { path = "../overlay-raster" }
+overlay-gpu = { path = "../overlay-gpu" }
 libc.workspace = true
 objc2 = "0.6"
 block2 = "0.6"

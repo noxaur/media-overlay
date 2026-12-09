@@ -7,8 +7,8 @@
 //! a pixel deep inside a shape does no work at all, and one on an edge looks only at the few segments near
 //! it. Cells with nothing in them are left out.
 
-use overlay_raster::flatten::Poly;
-use overlay_raster::raster::IRect;
+use crate::flatten::Poly;
+use crate::irect::IRect;
 
 use crate::frame::{CellRec, Data, NONE};
 
