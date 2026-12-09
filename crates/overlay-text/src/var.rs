@@ -4,7 +4,7 @@
 //! Coordinates are "normalized": -1...1 per axis, with 0 the font's default, stored as 2.14 fixed
 //! point in an `i16` so an instance can be hashed and used as a cache key.
 
-use crate::reader::{tail, u16_at, u32_at, Reader};
+use crate::reader::{offset_pair, tail, u16_at, u32_at, Reader};
 
 /// One design axis from `fvar`.
 #[derive(Clone, Debug)]
@@ -361,11 +361,7 @@ pub fn gvar_deltas(gvar: &[u8], gid: u16, coords: &[i16], points: &[(f32, f32)],
     if gid >= glyph_count {
         return Some(total);
     }
-    let (start, end) = if flags & 1 != 0 {
-        (u32_at(gvar, 20 + gid as usize * 4)? as usize, u32_at(gvar, 24 + gid as usize * 4)? as usize)
-    } else {
-        (u16_at(gvar, 20 + gid as usize * 2)? as usize * 2, u16_at(gvar, 22 + gid as usize * 2)? as usize * 2)
-    };
+    let (start, end) = offset_pair(tail(gvar, 20)?, gid as usize, flags & 1 != 0)?;
     if end <= start {
         return Some(total);
     }

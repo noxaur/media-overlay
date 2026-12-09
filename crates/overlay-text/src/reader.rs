@@ -130,6 +130,16 @@ pub fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
     Reader::at(data, offset)?.u32()
 }
 
+/// Entries `i` and `i + 1` of a `loca`-style offset array: `u32` byte offsets when `long`, else
+/// `u16` word offsets (doubled into bytes).
+pub fn offset_pair(t: &[u8], i: usize, long: bool) -> Option<(usize, usize)> {
+    if long {
+        Some((u32_at(t, i * 4)? as usize, u32_at(t, i * 4 + 4)? as usize))
+    } else {
+        Some((u16_at(t, i * 2)? as usize * 2, u16_at(t, i * 2 + 2)? as usize * 2))
+    }
+}
+
 /// `data[offset..]`, or None when out of range.
 pub fn tail(data: &[u8], offset: usize) -> Option<&[u8]> {
     data.get(offset..)
