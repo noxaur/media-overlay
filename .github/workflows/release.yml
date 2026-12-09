@@ -28,7 +28,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends libgtk-4-dev libwayland-dev wayland-protocols libfontconfig-dev \
-            meson ninja-build pkg-config git ca-certificates curl build-essential dbus playerctl pulseaudio-utils fontconfig \
+            meson ninja-build pkg-config git ca-certificates curl build-essential dbus pulseaudio-utils fontconfig \
             mesa-vulkan-drivers libvulkan1
           git clone --depth 1 --branch v1.0.4 https://github.com/wmww/gtk4-layer-shell /tmp/gtk4-layer-shell
           cd /tmp/gtk4-layer-shell

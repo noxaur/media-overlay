@@ -1,65 +1,41 @@
 //! The default output's volume, for the turntable's knob: WirePlumber's `wpctl` when there is one, PulseAudio's
-//! `pactl` otherwise (PipeWire answers both). Both run on worker threads, so the main loop never waits on a
-//! process: `level` returns the last value read, and `set` hands the newest one to a writer that skips what
-//! a quick turn of the knob has already passed.
+//! `pactl` otherwise (PipeWire answers both). One worker thread runs them, so the main loop never waits on a process:
+//! `level` returns the last value read, and `set` hands the newest one to the worker, which skips what a quick turn of
+//! the knob has already passed and otherwise reads the volume again a few times a second, as the keyboard keys and
+//! other apps move it.
 
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlay_core::OutputVolume;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Tool {
-    Wpctl,
-    Pactl,
-}
-
-impl Tool {
-    /// The program and arguments that print the default output's volume.
-    fn get(self) -> (&'static str, [&'static str; 2]) {
-        match self {
-            Tool::Wpctl => ("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"]),
-            Tool::Pactl => ("pactl", ["get-sink-volume", "@DEFAULT_SINK@"]),
-        }
-    }
-}
-
-fn detect() -> Option<Tool> {
-    [Tool::Wpctl, Tool::Pactl].into_iter().find(|tool| {
-        let (program, args) = tool.get();
-        Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-    })
-}
-
 /// "Volume: 0.45" or "Volume: 0.45 [MUTED]" → 0.45.
 pub fn parse_wpctl(out: &str) -> Option<f64> {
-    let v: f64 = out.split_whitespace().nth(1)?.parse().ok()?;
-    Some(v.clamp(0.0, 1.0))
+    Some(out.split_whitespace().nth(1)?.parse::<f64>().ok()?.clamp(0.0, 1.0))
 }
 
 /// "Volume: front-left: 29491 /  45% / -20.00 dB, ..." → 0.45 (the first channel's percentage).
 pub fn parse_pactl(out: &str) -> Option<f64> {
     let pct = out.split('/').find(|part| part.trim().ends_with('%'))?;
-    let v: f64 = pct.trim().trim_end_matches('%').trim().parse().ok()?;
-    Some((v / 100.0).clamp(0.0, 1.0))
+    Some((pct.trim().trim_end_matches('%').trim().parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0))
 }
 
-fn read(tool: Tool) -> Option<f64> {
-    let (program, args) = tool.get();
-    let out = Command::new(program).args(args).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    match tool {
-        Tool::Wpctl => parse_wpctl(&text),
-        Tool::Pactl => parse_pactl(&text),
-    }
+/// The default output's volume as `wpctl` (or else `pactl`) reads it; None when it isn't there or makes no sense.
+fn read(wpctl: bool) -> Option<f64> {
+    let (program, args, parse): (_, _, fn(&str) -> Option<f64>) = match wpctl {
+        true => ("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"], parse_wpctl),
+        false => ("pactl", ["get-sink-volume", "@DEFAULT_SINK@"], parse_pactl),
+    };
+    let out = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then(|| parse(&String::from_utf8_lossy(&out.stdout))).flatten()
 }
 
-fn write(tool: Tool, level: f64) {
-    let _ = match tool {
-        Tool::Wpctl => Command::new("wpctl").args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &format!("{level:.3}")]).status(),
-        Tool::Pactl => Command::new("pactl").args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{:.0}%", level * 100.0)]).status(),
+fn write(wpctl: bool, level: f64) {
+    let _ = match wpctl {
+        true => Command::new("wpctl").args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &format!("{level:.3}")]).status(),
+        false => Command::new("pactl").args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{:.0}%", level * 100.0)]).status(),
     };
 }
 
@@ -69,31 +45,29 @@ pub struct SystemVolume {
 }
 
 impl SystemVolume {
-    /// None when there is no tool to ask (the knob is then drawn without a level).
+    /// Without a tool to ask, the knob is drawn without a level.
     pub fn new() -> SystemVolume {
-        let level = Arc::new(Mutex::new(None));
-        let Some(tool) = detect() else { return SystemVolume { level, writer: None } };
-        *level.lock().unwrap() = read(tool);
-
-        // Follows the volume as the keyboard keys and other apps move it.
-        let shared = Arc::downgrade(&level);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(400));
-            let Some(level) = shared.upgrade() else { return };
-            if let Some(v) = read(tool) {
-                *level.lock().unwrap() = Some(v);
-            }
-        });
-
+        let first = [true, false].into_iter().find_map(|wpctl| read(wpctl).map(|v| (wpctl, v)));
+        let level = Arc::new(Mutex::new(first.map(|f| f.1)));
+        let Some((wpctl, _)) = first else { return SystemVolume { level, writer: None } };
         let (tx, rx) = channel::<f64>();
-        std::thread::spawn(move || {
-            while let Ok(mut v) = rx.recv() {
-                // Only the newest of a quick run of turns is worth a process.
-                while let Ok(newer) = rx.try_recv() {
-                    v = newer;
+        let shared = level.clone();
+        std::thread::spawn(move || loop {
+            match rx.recv_timeout(Duration::from_millis(400)) {
+                Ok(mut v) => {
+                    // Only the newest of a quick run of turns is worth a process.
+                    while let Ok(newer) = rx.try_recv() {
+                        v = newer;
+                    }
+                    write(wpctl, v);
+                    std::thread::sleep(Duration::from_millis(25));
                 }
-                write(tool, v);
-                std::thread::sleep(Duration::from_millis(25));
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(v) = read(wpctl) {
+                        *shared.lock().unwrap() = Some(v);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         });
         SystemVolume { level, writer: Some(tx) }

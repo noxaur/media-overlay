@@ -1,5 +1,5 @@
-//! The GLib main loop is the app's one thread. Everything else (playerctl readers, the audio recorder,
-//! D-Bus) hands its news to it through channels, and timers run on it.
+//! The GLib main loop is the app's one thread. Everything else (the audio recorder, D-Bus) hands its news to it
+//! through channels or futures, and timers run on it.
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -23,11 +23,16 @@ pub fn init() {
     }
 }
 
+/// Runs the future `f` on the main loop.
+pub fn spawn<F: std::future::Future + 'static>(f: F) -> glib::JoinHandle<F::Output> {
+    init();
+    glib::MainContext::ref_thread_default().spawn_local(f)
+}
+
 /// Calls `handler` on the main loop for everything sent on the channel, until it returns false
 /// or every sender is gone.
 pub fn listen<T: 'static>(rx: Receiver<T>, mut handler: impl FnMut(T) -> bool + 'static) {
-    init();
-    glib::MainContext::ref_thread_default().spawn_local(async move {
+    spawn(async move {
         while let Ok(v) = rx.recv().await {
             if !handler(v) {
                 break;
@@ -57,8 +62,7 @@ pub fn stdin_lines(handler: impl FnMut(String) -> bool + 'static) {
 
 /// Runs `f` once on the main loop after `delay`.
 pub fn after(delay: Duration, f: impl FnOnce() + 'static) {
-    init();
-    glib::MainContext::ref_thread_default().spawn_local(async move {
+    spawn(async move {
         glib::timeout_future(delay).await;
         f();
     });
@@ -66,8 +70,7 @@ pub fn after(delay: Duration, f: impl FnOnce() + 'static) {
 
 /// Runs `f` on the main loop every `period` while it returns true.
 pub fn every(period: Duration, mut f: impl FnMut() -> bool + 'static) {
-    init();
-    glib::MainContext::ref_thread_default().spawn_local(async move {
+    spawn(async move {
         loop {
             glib::timeout_future(period).await;
             if !f() {
