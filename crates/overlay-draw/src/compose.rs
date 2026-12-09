@@ -9,8 +9,8 @@
 use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::platform::MenuEntry;
 
-use crate::canvas::Canvas;
-use crate::paint::{Affine, BlendMode, Color, FillRule, Paint, Path};
+use crate::canvas::{fill, Canvas};
+use crate::paint::{Affine, BlendMode, Color, FillRule, Path};
 
 /// A 4×4 transform acting on row vectors `[x y z 1]` (CATransform3D's layout), in scene points (y down).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,7 +230,7 @@ pub trait Compositor {
     fn shapes(&mut self, spec: &LayerSpec, shapes: &[(Path, Color)]) {
         self.layer(spec, &mut |c| {
             for (path, color) in shapes {
-                c.fill(path, FillRule::NonZero, &Paint::Solid(*color));
+                fill(c, path, *color);
             }
         });
     }

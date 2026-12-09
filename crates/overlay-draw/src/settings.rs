@@ -12,10 +12,10 @@ use std::time::Instant;
 use overlay_core::geom::{pt, Rect, Size};
 use overlay_core::{FeatureFlag, FeatureFlags};
 
-use crate::canvas::{fit_text, Canvas, Font};
+use crate::canvas::{fill, fit_text, stroke, Canvas, Font};
 use crate::compose::{Response, View, ViewEvent};
 use crate::paint::{BlendMode, Color, FillRule, Paint, Path, StrokeStyle};
-use crate::sketch::{self, Palette, Spr, Tween};
+use crate::sketch::{self, lap, Palette, Presses, Spr, Tween};
 
 pub const WIDTH: f64 = 340.0;
 /// Space the window's title bar takes above the page (the traffic lights float over it).
@@ -82,7 +82,7 @@ struct RowAnim {
 pub struct SettingsView {
     pub flags: Rc<FeatureFlags>,
     rows: HashMap<&'static str, RowAnim>,
-    press: HashMap<Hit, Spr>,
+    press: Presses<Hit>,
     down: Option<Hit>,
     last: Option<Instant>,
     /// Width of "Reset all" in the hand font, measured at the first draw (a guess until then).
@@ -94,7 +94,7 @@ impl SettingsView {
         let mut v = SettingsView {
             flags,
             rows: HashMap::new(),
-            press: HashMap::new(),
+            press: Presses::new(),
             down: None,
             last: None,
             reset_text_w: Cell::new(68.0),
@@ -107,7 +107,7 @@ impl SettingsView {
     /// Whether something is still moving, so the host keeps redrawing.
     pub fn animating(&self) -> bool {
         self.rows.values().any(|r| !r.hatch.settled() || !r.reset.settled() || !r.knob.settled())
-            || self.press.values().any(|s| !s.settled())
+            || !self.press.settled()
     }
 
     /// Advances every animation by `dt` seconds (`draw` does this with the wall clock).
@@ -117,10 +117,7 @@ impl SettingsView {
             r.reset.step(dt);
             r.knob.step(dt);
         }
-        for s in self.press.values_mut() {
-            s.step(dt);
-        }
-        self.press.retain(|_, s| !(s.settled() && s.target == 0.0));
+        self.press.step(dt);
     }
 
     /// The tooltip for what is under `p`, if any.
@@ -267,18 +264,11 @@ impl SettingsView {
     }
 
     fn press_to(&mut self, hit: Option<Hit>) {
-        for s in self.press.values_mut() {
-            s.target = 0.0;
-        }
-        if let Some(h) = hit {
-            if !matches!(h, Hit::Text(_)) {
-                self.press.entry(h).or_insert_with(|| Spr::new(0.0, 0.2, 0.65)).target = 1.0;
-            }
-        }
+        self.press.press(hit.filter(|h| !matches!(h, Hit::Text(_))));
     }
 
     fn press_scale(&self, h: Hit) -> f64 {
-        1.0 - 0.08 * self.press.get(&h).map_or(0.0, |s| s.x)
+        1.0 - 0.08 * self.press.get(&h)
     }
 
     fn fire(&mut self, hit: Hit) {
@@ -303,10 +293,8 @@ impl View for SettingsView {
     }
 
     fn draw(&mut self, c: &mut dyn Canvas, dark: bool) {
-        let now = Instant::now();
-        let dt = self.last.map_or(0.0, |t| now.duration_since(t).as_secs_f64().min(0.1));
-        self.last = Some(now);
         self.sync();
+        let dt = lap(&mut self.last);
         self.step(dt);
 
         let pal = Palette::of(dark);
@@ -317,12 +305,12 @@ impl View for SettingsView {
         }
         let lay = self.layout();
 
-        c.fill(&Path::rect(Rect::new(0.0, 0.0, lay.size.width, lay.size.height)), FillRule::NonZero, &Paint::Solid(pal.paper));
+        fill(c, &Path::rect(Rect::new(0.0, 0.0, lay.size.width, lay.size.height)), pal.paper);
 
         // Heading.
         let base = sketch::hand_baseline(lay.heading_top, 26.0);
         c.draw_text("Feature flags", &Font::hand(26.0), pt(PAD_X, base), pal.ink);
-        c.fill(&sketch::underline(lay.underline, 3), FillRule::NonZero, &Paint::Solid(pal.marker));
+        fill(c, &sketch::underline(lay.underline, 3), pal.marker);
 
         let pen = |w: f64| StrokeStyle::round(w);
 
@@ -441,13 +429,13 @@ fn draw_toggle(c: &mut dyn Canvas, pal: &Palette, on: bool, seed: u64, hatch: f6
     c.translate(frame.x + 4.0 + knob * travel + k / 2.0, 0.0);
     c.rotate(knob * travel / (k / 2.0));
     let r = k / 2.0;
-    c.fill(&Path::circle(pt(0.0, 0.0), r), FillRule::NonZero, &Paint::Solid(pal.ink));
-    c.stroke(&Path::circle(pt(0.0, 0.0), r - 3.5), &StrokeStyle::new(0.7), &Paint::Solid(pal.paper.opacity(0.18)));
+    fill(c, &Path::circle(pt(0.0, 0.0), r), pal.ink);
+    stroke(c, &Path::circle(pt(0.0, 0.0), r - 3.5), 0.7, pal.paper.opacity(0.18));
     let label: Color = if on { pal.marker } else { pal.paper.opacity(0.85) };
-    c.fill(&Path::circle(pt(0.0, 0.0), r - 6.2), FillRule::NonZero, &Paint::Solid(label));
+    fill(c, &Path::circle(pt(0.0, 0.0), r - 6.2), label);
     // A mark on the label, so you can see it roll.
-    c.fill(&Path::rounded_rect(Rect::new(-0.6, -2.6 - 1.5, 1.2, 3.0), 0.6, false), FillRule::NonZero, &Paint::Solid(pal.ink.opacity(0.8)));
-    c.fill(&Path::circle(pt(0.0, 0.0), 0.8), FillRule::NonZero, &Paint::Solid(pal.ink));
+    fill(c, &Path::rounded_rect(Rect::new(-0.6, -2.6 - 1.5, 1.2, 3.0), 0.6, false), pal.ink.opacity(0.8));
+    fill(c, &Path::circle(pt(0.0, 0.0), 0.8), pal.ink);
     c.restore();
 }
 

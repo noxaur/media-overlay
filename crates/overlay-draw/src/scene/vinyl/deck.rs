@@ -9,6 +9,7 @@ use overlay_core::{Model, SplitMix};
 
 use super::util::*;
 use super::wood::wood;
+use crate::scene::{mix, snap};
 use crate::canvas::Canvas;
 use crate::paint::{stop, Affine, BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path};
 
@@ -95,17 +96,18 @@ pub fn draw_deck_part(c: &mut dyn Canvas, m: &Model, mode: Mode) {
 pub fn body_key(m: &Model) -> u64 {
     let (rot, la, lift) = frame(m);
     let mut h = 0x6A09_E667_F3BC_C908u64;
-    let mut f = |v: f64, step: f64| h = (h ^ ((v / step).round() as i64 as u64)).wrapping_mul(0x0100_0000_01B3).rotate_left(7);
-    f(rot, 1e-4);
-    f(la, 1e-3);
-    f(lift.dx, 1e-3);
-    f(lift.dy, 1e-3);
-    f(m.light.intensity, 1e-3);
-    // The arm creeps along with the song: a sixteenth of a point at a time is plenty.
-    f(m.arm_travel.x, 1.0 / 16.0);
-    f(m.arm_lift.x, 1e-3);
-    f(m.knob.x, 1e-3);
-    f(m.dial_turn.x, 1e-3);
+    // Each rounded to its own step (so many to the unit): the arm creeps along with the song, a sixteenth of
+    // a point at a time is plenty.
+    let mut f = |v: f64, per: f64| h = mix(h, snap(v, per));
+    f(rot, 1e4);
+    f(la, 1e3);
+    f(lift.dx, 1e3);
+    f(lift.dy, 1e3);
+    f(m.light.intensity, 1e3);
+    f(m.arm_travel.x, 16.0);
+    f(m.arm_lift.x, 1e3);
+    f(m.knob.x, 1e3);
+    f(m.dial_turn.x, 1e3);
     f(m.output_level.is_some() as u8 as f64, 1.0);
     f(m.pressed_deck_button.map_or(-1.0, |k| k as f64), 1.0);
     h
@@ -172,20 +174,16 @@ impl Deck<'_> {
 
     /// Everything the body's look depends on (its parallax and the light), for `Canvas::cached`.
     fn pose_key(&self, part: u64) -> u64 {
-        let mut h = 0xA076_1D64_78BD_642Fu64 ^ part;
-        for v in [self.lift.dx, self.lift.dy, self.to_light.dx, self.to_light.dy, self.intensity] {
-            h = (h.rotate_left(7) ^ v.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-        h
+        [self.lift.dx, self.lift.dy, self.to_light.dx, self.to_light.dy, self.intensity]
+            .iter()
+            .fold(0xA076_1D64_78BD_642Fu64 ^ part, |h, v| mix(h, v.to_bits()))
     }
 
     /// Everything the lit teak depends on (the light, not the parallax).
     fn light_key(&self, pocket: bool) -> u64 {
-        let mut h = 0x2D35_8DCC_AA6C_78A5u64 ^ pocket as u64;
-        for v in [self.to_light.dx, self.to_light.dy, self.intensity] {
-            h = (h.rotate_left(7) ^ v.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-        h
+        [self.to_light.dx, self.to_light.dy, self.intensity]
+            .iter()
+            .fold(0x2D35_8DCC_AA6C_78A5u64 ^ pocket as u64, |h, v| mix(h, v.to_bits()))
     }
 
     /// Room for the body and everything that leans off it as it lifts.
@@ -812,7 +810,7 @@ impl Deck<'_> {
         let (sdx, sdy) = (-tl.dx * reach - (stylus.x - s), -tl.dy * reach - stylus.y);
         let blur = 0.6 + 1.6 * lift;
         blurred(c, &shell, black(0.5 - 0.15 * lift), blur, sdx, sdy);
-        blurred(c, &ribbon(&finger_pts, 1.0), black(0.4), blur, sdx, sdy);
+        blurred(c, &Path::ribbon(&finger_pts, |_| 0.5), black(0.4), blur, sdx, sdy);
         fill(c, &cart, gray(0.06));
         fill(
             c,

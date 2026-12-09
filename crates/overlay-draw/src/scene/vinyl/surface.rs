@@ -22,6 +22,7 @@ use overlay_core::turntable as t;
 use overlay_core::{SplitMix, Vec3};
 
 use super::grooves::bands;
+use crate::scene::{mix, snap};
 use crate::paint::{Material, SpanShader, VinylMaterial, VINYL_CHANNELS as CH};
 
 /// Table samples per point of radius.
@@ -180,10 +181,9 @@ impl Vinyl {
         let ll = (lx * lx + ly * ly).sqrt().max(1e-6);
         // The soft reflection follows the half-way vector across the record (as the CD's gloss does).
         let r = t::R as f32;
-        let mut key = profile.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (l.picture as u64) << 63;
-        for v in [d.x, d.y, d.z, n.x, n.y, n.z, l.color.x, l.color.y, l.color.z, l.intensity, l.ambient] {
-            key = (key.rotate_left(7) ^ ((v * 4096.0).round() as i64 as u64)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
+        let key = [d.x, d.y, d.z, n.x, n.y, n.z, l.color.x, l.color.y, l.color.z, l.intensity, l.ambient]
+            .iter()
+            .fold(mix(profile.seed, l.picture as u64), |h, v| mix(h, snap(*v, 4096.0)));
         Vinyl {
             profile,
             key,

@@ -14,6 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use overlay_core::geom::{pt, Point};
 
 use crate::canvas::{Canvas, Image};
+use crate::scene::mix;
 use crate::paint::{CustomPaint, DreamMaterial, FillRule, Material, Paint, Path, SpanShader};
 
 mod styles;
@@ -198,11 +199,10 @@ impl SpanShader for Dream {
 
     fn key(&self) -> Option<u64> {
         let m = &self.material;
-        let mut h = 0xCBF2_9CE4_8422_2325u64 ^ m.record.id ^ ((m.style as u64) << 48);
-        for v in [m.center[0], m.center[1], m.radius, m.time, m.mix, m.spin, m.spin_velocity, m.tilt[0], m.tilt[1], m.light_dir[0], m.light_dir[1], m.hover, m.pointer[0], m.pointer[1]] {
-            h = (h ^ v.to_bits() as u64).wrapping_mul(0x0100_0000_01B3);
-        }
-        Some(h)
+        let floats = [m.center[0], m.center[1], m.radius, m.time, m.mix, m.spin, m.spin_velocity, m.tilt[0], m.tilt[1]]
+            .into_iter()
+            .chain([m.light_dir[0], m.light_dir[1], m.hover, m.pointer[0], m.pointer[1]]);
+        Some(floats.fold(mix(m.record.id, m.style as u64), |h, v| mix(h, v.to_bits() as u64)))
     }
 
     fn material(&self) -> Option<Material> {

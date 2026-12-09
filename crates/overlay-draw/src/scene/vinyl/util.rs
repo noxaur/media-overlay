@@ -3,6 +3,7 @@
 
 use overlay_core::geom::{pt, Point, Rect};
 
+pub use crate::canvas::{fill, stroke};
 use crate::canvas::Canvas;
 use crate::paint::{even_stops, Affine, Color, FillRule, LineCap, LineJoin, Paint, Path, Stop, StrokeStyle};
 
@@ -22,15 +23,6 @@ pub fn white(a: f64) -> Color {
 /// colour at zero alpha keeps the middle of the ramp from going grey.
 pub fn clear_of(c: Color) -> Color {
     Color { a: 0.0, ..c }
-}
-
-pub fn fill(c: &mut dyn Canvas, p: &Path, paint: impl Into<Paint>) {
-    c.fill(p, FillRule::NonZero, &paint.into());
-}
-
-/// `stroke(_, with:, lineWidth:)`: butt caps, miter joins.
-pub fn stroke(c: &mut dyn Canvas, p: &Path, width: f64, paint: impl Into<Paint>) {
-    c.stroke(p, &StrokeStyle::new(width), &paint.into());
 }
 
 pub fn stroke_cap(c: &mut dyn Canvas, p: &Path, width: f64, cap: LineCap, join: LineJoin, paint: impl Into<Paint>) {
@@ -107,26 +99,6 @@ pub fn line_outline(a: Point, b: Point, width: f64, round: bool) -> Path {
     p.add_arc(a, hw, th - std::f64::consts::FRAC_PI_2, th - 3.0 * std::f64::consts::FRAC_PI_2);
     p.close();
     p
-}
-
-/// The outline of a polyline stroked `width` wide with butt ends.
-pub fn ribbon(pts: &[Point], width: f64) -> Path {
-    let hw = width / 2.0;
-    let n = pts.len();
-    let mut left = Vec::with_capacity(n);
-    let mut right = Vec::with_capacity(n);
-    for i in 0..n {
-        let a = pts[i.saturating_sub(1)];
-        let b = pts[(i + 1).min(n - 1)];
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let len = dx.hypot(dy).max(1e-9);
-        let (nx, ny) = (-dy / len * hw, dx / len * hw);
-        left.push(pt(pts[i].x + nx, pts[i].y + ny));
-        right.push(pt(pts[i].x - nx, pts[i].y - ny));
-    }
-    right.reverse();
-    left.extend(right);
-    polygon(&left)
 }
 
 /// A quadratic Bézier flattened to points.

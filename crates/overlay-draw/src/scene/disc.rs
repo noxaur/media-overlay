@@ -2,7 +2,7 @@
 //!
 
 use std::f64::consts::PI;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::math::{remainder, v3};
@@ -10,6 +10,7 @@ use overlay_core::{Model, Vec3};
 
 use crate::canvas::{Canvas, Font, Image};
 use crate::paint::{stop, BlendMode, Color, FillRule, Paint, Path, Shadow, Stop, StrokeStyle};
+use crate::scene::Lru;
 use crate::scene::cover::{self, adjusted, cover_image, draw_image_fill, grain_image};
 
 /// The disc's surface normal for a tilt (degrees about each axis), for lighting.
@@ -44,18 +45,8 @@ fn adjust_color(col: Color, saturation: f64, contrast: f64) -> Color {
 
 /// Covers are printed with a bit more punch; adjusting pixels costs, so the result is kept per image.
 fn printed(img: &Image) -> Image {
-    static CACHE: OnceLock<Mutex<Vec<(u64, Image)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    if let Some((_, out)) = cache.lock().unwrap().iter().find(|(id, _)| *id == img.id) {
-        return out.clone();
-    }
-    let out = adjusted(&shrunk(img, 768), 1.25, 1.08);
-    let mut c = cache.lock().unwrap();
-    if c.len() >= 4 {
-        c.remove(0);
-    }
-    c.push((img.id, out.clone()));
-    out
+    static CACHE: Lru<u64, Image> = Lru::new(4);
+    CACHE.get_or(img.id, || adjusted(&shrunk(img, 768), 1.25, 1.08))
 }
 
 /// Box-filters a big cover down so its longest side is at most `max` pixels.

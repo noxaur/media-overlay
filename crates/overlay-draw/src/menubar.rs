@@ -1,6 +1,5 @@
 //! The record in the menu bar (or tray), and the dropdown card it opens into.
 
-use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::time::Instant;
 
@@ -8,11 +7,11 @@ use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::metrics::{DISC_DIAMETER, MENUBAR_DISC, PANEL_DISC_INSET, PANEL_MARGIN, PANEL_WIDTH};
 use overlay_core::{clock, smoothstep, Model};
 
-use crate::canvas::{fit_text, Canvas, Font};
+use crate::canvas::{fill, fit_text, stroke, Canvas, Font};
 use crate::compose::{Response, ViewEvent};
 use crate::paint::{BlendMode, Color, FillRule, Paint, Path, StrokeStyle};
 use crate::scene::cover::draw_cover;
-use crate::sketch::{Spr, Tween};
+use crate::sketch::{lap, Presses, Tween};
 
 /// The status item's view, `metrics::MENUBAR_ITEM_WIDTH` × 22 points.
 pub const ICON_SIZE: Size = Size::new(28.0, 22.0);
@@ -67,7 +66,7 @@ pub fn draw_icon(c: &mut dyn Canvas, m: &Model, size: Size, dark: bool) {
     c.rotate(m.disc_angle);
     draw_cover(c, &m.info, Rect::new(-r, -r, d, d), true);
     c.restore();
-    c.stroke(&Path::circle(pt(0.0, 0.0), r - 0.25), &StrokeStyle::new(0.5), &Paint::Solid(ink.opacity(0.3)));
+    stroke(c, &Path::circle(pt(0.0, 0.0), r - 0.25), 0.5, ink.opacity(0.3));
     c.restore();
 
     if grouped {
@@ -128,8 +127,7 @@ fn geometry() -> Geometry {
 /// The dropdown under the menu bar icon (`metrics::PANEL_WIDTH` × `PANEL_HEIGHT`). The record floats in its own
 /// window over the top of this card, so the card leaves room for it and then lists the track, a seek bar and the transport.
 pub struct MenubarPanel {
-    /// How far each button is pressed in (0...1), springing.
-    press: HashMap<Btn, Spr>,
+    press: Presses<Btn>,
     /// The control the pointer went down on.
     down: Option<Btn>,
     /// Where the seek bar is being dragged to, in seconds.
@@ -141,7 +139,7 @@ pub struct MenubarPanel {
 
 impl Default for MenubarPanel {
     fn default() -> Self {
-        MenubarPanel { press: HashMap::new(), down: None, scrub: None, active: Tween::new(0.0), last: None }
+        MenubarPanel { press: Presses::new(), down: None, scrub: None, active: Tween::new(0.0), last: None }
     }
 }
 
@@ -157,17 +155,14 @@ impl MenubarPanel {
     /// Whether something is still moving (a press springing back, the seek bar settling), so the host keeps redrawing.
     /// While the track plays the host redraws for the clock anyway.
     pub fn animating(&self) -> bool {
-        !self.active.settled() || self.press.values().any(|s| !s.settled())
+        !self.active.settled() || !self.press.settled()
     }
 
     /// Advances the animations by `dt` seconds (`draw` does this with the wall clock).
     pub fn step(&mut self, dt: f64) {
         self.active.go(if self.scrub.is_some() { 1.0 } else { 0.0 }, 0.12);
         self.active.step(dt);
-        for s in self.press.values_mut() {
-            s.step(dt);
-        }
-        self.press.retain(|_, s| !(s.settled() && s.target == 0.0));
+        self.press.step(dt);
     }
 
     /// The control under `p`; None when it is dead (no track, no player).
@@ -211,12 +206,7 @@ impl MenubarPanel {
     }
 
     fn press_to(&mut self, b: Option<Btn>) {
-        for s in self.press.values_mut() {
-            s.target = 0.0;
-        }
-        if let Some(b) = b.filter(|b| *b != Btn::Seek) {
-            self.press.entry(b).or_insert_with(|| Spr::new(0.0, 0.2, 0.65)).target = 1.0;
-        }
+        self.press.press(b.filter(|b| *b != Btn::Seek));
     }
 
     fn scrub_to(&mut self, x: f64, m: &Model) {
@@ -230,9 +220,7 @@ impl MenubarPanel {
 
     /// Draws the card's content over the platform's glass or frosted background (the host draws that).
     pub fn draw(&mut self, c: &mut dyn Canvas, m: &Model, dark: bool) {
-        let now = Instant::now();
-        let dt = self.last.map_or(0.0, |t| now.duration_since(t).as_secs_f64().min(0.1));
-        self.last = Some(now);
+        let dt = lap(&mut self.last);
         self.step(dt);
 
         let base = if dark { Color::WHITE } else { Color::BLACK };
@@ -283,7 +271,7 @@ impl MenubarPanel {
     /// A button's label, pressed in the way SwiftUI's `Press` style does: half-faded, a little smaller, springing.
     fn button(&self, c: &mut dyn Canvas, b: Btn, enabled: f64, label: impl FnOnce(&mut dyn Canvas, Point)) {
         let r = Self::rect_of(b);
-        let p = self.press.get(&b).map_or(0.0, |s| s.x);
+        let p = self.press.get(&b);
         let (s, alpha) = (1.0 - 0.12 * p, (1.0 - 0.5 * p) * enabled);
         c.save();
         c.translate(r.mid_x(), r.mid_y());
@@ -310,8 +298,8 @@ impl MenubarPanel {
         let h = 5.0 + 2.0 * a;
         let w = g.seek.width;
         let bar = |width: f64| Path::rounded_rect(Rect::new(g.seek.x, g.seek.mid_y() - h / 2.0, width, h), h / 2.0, false);
-        c.fill(&bar(w), FillRule::NonZero, &Paint::Solid(primary.opacity(0.12)));
-        c.fill(&bar((w * fraction).max(5.0)), FillRule::NonZero, &Paint::Solid(primary.opacity(0.7 + 0.2 * a)));
+        fill(c, &bar(w), primary.opacity(0.12));
+        fill(c, &bar((w * fraction).max(5.0)), primary.opacity(0.7 + 0.2 * a));
 
         let f = Font::system(10.0, 500).mono_digits();
         let met = c.measure_text("0", &f);
@@ -429,7 +417,7 @@ fn symbol(c: &mut dyn Canvas, sym: Sym, at: Point, s: f64, color: Color) {
         Sym::Pause => {
             let (w, h, gap) = (0.23 * s, 0.80 * s, 0.20 * s);
             for x in [-gap / 2.0 - w, gap / 2.0] {
-                c.fill(&Path::rounded_rect(Rect::new(x, -h / 2.0, w, h), 0.07 * s, false), FillRule::NonZero, &Paint::Solid(solid));
+                fill(c, &Path::rounded_rect(Rect::new(x, -h / 2.0, w, h), 0.07 * s, false), solid);
             }
         }
         Sym::Backward | Sym::Forward => {
@@ -446,7 +434,7 @@ fn symbol(c: &mut dyn Canvas, sym: Sym, at: Point, s: f64, color: Color) {
         Sym::Ellipsis => {
             let (r, gap) = (0.11 * s, 0.38 * s);
             for i in -1..=1 {
-                c.fill(&Path::circle(pt(i as f64 * gap, 0.0), r), FillRule::NonZero, &Paint::Solid(solid));
+                fill(c, &Path::circle(pt(i as f64 * gap, 0.0), r), solid);
             }
         }
         Sym::OpenApp => {
@@ -631,7 +619,7 @@ mod tests {
         let g = geometry();
         p.event(ViewEvent::Down(g.next.center()), &mut m);
         p.step(0.1);
-        assert!(p.press[&Btn::Next].x > 0.3 && p.animating());
+        assert!(p.press.get(&Btn::Next) > 0.3 && p.animating());
         p.event(ViewEvent::Up(g.next.center()), &mut m);
         for _ in 0..120 {
             p.step(1.0 / 60.0);

@@ -14,6 +14,7 @@ use overlay_core::SplitMix;
 use super::util::*;
 use crate::canvas::{Canvas, Font, Image};
 use crate::paint::{BlendMode, Color, FillRule, Path};
+use crate::scene::Lru;
 use crate::scene::cover::{adjusted, cover_image, default_cover, draw_image_fill};
 
 /// The cover with `.saturation(s)` applied, scaled to fill `rect` (the caller clips it).
@@ -26,10 +27,7 @@ pub fn draw_cover_saturated(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, sa
 /// tint into the kept pixels costs nothing per frame, where a multiply over the drawn cover is a second pass.
 pub fn draw_cover_tinted(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, saturation: f64, tint: Color) {
     /// Tinted covers by (source, saturation, tint).
-    type Tinted = Vec<((u64, u32, u32), Image)>;
-    thread_local! {
-        static CACHE: RefCell<Tinted> = const { RefCell::new(Vec::new()) };
-    }
+    static CACHE: Lru<(u64, u32, u32), Image> = Lru::new(6);
     let (src, fill_rect) = match cover_image(info) {
         Some(img) => (img, true),
         None => (default_cover().clone(), false),
@@ -38,19 +36,10 @@ pub fn draw_cover_tinted(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, satur
     let q = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
     let tint_key = (q(tint.r) << 16) | (q(tint.g) << 8) | q(tint.b);
     let key = (src.id, (saturation * 1000.0) as u32, tint_key);
-    let img = CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if let Some((_, img)) = c.iter().find(|(k, _)| *k == key) {
-            return img.clone();
-        }
+    let img = CACHE.get_or(key, || {
         // Cropped square once here, so a spinning cover needs no clip (a turning clip is a new mask every frame).
         let src = if fill_rect && rect.width == rect.height { square(&src) } else { src.clone() };
-        let img = tinted(&adjusted(&src, saturation, 1.0), [q(tint.r), q(tint.g), q(tint.b)]);
-        if c.len() >= 6 {
-            c.remove(0);
-        }
-        c.push((key, img.clone()));
-        img
+        tinted(&adjusted(&src, saturation, 1.0), [q(tint.r), q(tint.g), q(tint.b)])
     });
     if fill_rect {
         draw_image_fill(c, &img, rect);
