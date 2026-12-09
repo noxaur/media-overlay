@@ -9,7 +9,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential curl ca-certificates git pkg-config meson ninja-build \
     libgtk-4-dev libwayland-dev wayland-protocols libfontconfig-dev \
-    playerctl pulseaudio-utils fontconfig dbus sway grim \
+    pulseaudio-utils fontconfig dbus sway grim \
  && git clone --depth 1 --branch v1.0.4 https://github.com/wmww/gtk4-layer-shell /tmp/gtk4-layer-shell \
  && cd /tmp/gtk4-layer-shell \
  && meson setup build --prefix=/usr --libdir=lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH) \

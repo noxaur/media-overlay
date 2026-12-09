@@ -76,7 +76,7 @@ The app is a Cargo workspace split into layers, so a new platform only means a n
 | Shared application core | `overlay-core` | Playback and winding (`Deck`), frame state (`Model`), gestures and docking (`OverlayController`, `DockingPolicy`), audio analysis, sky lighting, turntable geometry. |
 | Platform abstraction | `overlay-core::platform` | Traits for media, audio, windows, the status area and capabilities. |
 | macOS adapter | `overlay-mac`, `mediaremote-bridge` | AppKit through [objc2](https://github.com/madsmtm/objc2): `NSPanel`, `NSStatusItem`, Liquid Glass, one `CALayer` per scene layer, its contents drawn by `overlay-gpu`, so the tilt keeps its perspective and the record's spin is Core Animation's job. The MediaRemote bridge, a Core Audio process tap, the output volume. |
-| Linux adapter | `overlay-linux` | MPRIS through `playerctl`, the PipeWire/PulseAudio monitor, the output volume (`wpctl`/`pactl`), a GTK 4 wlr-layer-shell surface showing the frames `overlay-gpu` finishes (handed over as DMA-BUFs, so GTK only places them; idle frames aren't handed over at all; frames follow the display's refresh, capped by `MO_MAX_FPS`, 120 by default), the dropdown card and settings page as layer-shell panels, a StatusNotifierItem tray icon, Hyprland IPC and layer rules (no animation, a blurred card), desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). `MO_FRAME_STATS=1` prints what each layer costs. |
+| Linux adapter | `overlay-linux` | MPRIS over D-Bus (zbus), the PipeWire/PulseAudio monitor, the output volume (`wpctl`/`pactl`), a GTK 4 wlr-layer-shell surface showing the frames `overlay-gpu` finishes (handed over as DMA-BUFs, so GTK only places them; idle frames aren't handed over at all; frames follow the display's refresh, capped by `MO_MAX_FPS`, 120 by default), the dropdown card and settings page as layer-shell panels, a StatusNotifierItem tray icon, Hyprland IPC and layer rules (no animation, a blurred card), desktop detection (Omarchy, GNOME, KDE, Sway, X11/Wayland). `MO_FRAME_STATS=1` prints what each layer costs. |
 
 `crates/media-overlay` is the composition root: it picks the adapter for the platform it was built on and wires it to the core and the scenes.
 
@@ -118,7 +118,7 @@ cargo run --release -- --capabilities   # what this desktop allows, and what wor
 cargo run --release -- --terminal       # now playing + spectrum in the terminal; p, n, b, f, r, q then Enter
 ```
 
-Needs `playerctl`, `gtk4`, `gtk4-layer-shell`, a Vulkan driver with its loader, and `parec` or `pw-record` for the scribble. On Arch: `pacman -S playerctl gtk4 gtk4-layer-shell libpulse vulkan-icd-loader` (plus your GPU's Vulkan driver: `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`).
+Needs `gtk4`, `gtk4-layer-shell`, a Vulkan driver with its loader, and `parec` or `pw-record` for the scribble. On Arch: `pacman -S gtk4 gtk4-layer-shell libpulse vulkan-icd-loader` (plus your GPU's Vulkan driver: `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`).
 
 Everything is drawn with Vulkan: without a usable GPU the record plays in the terminal instead. `MO_GPU=<index or part of the name>` picks a GPU (by default an integrated one, then any), `MO_DMABUF=0` reads frames back instead of sharing them, and `MO_VK_VALIDATE=1` turns on the Vulkan validation layer when it is installed.
 

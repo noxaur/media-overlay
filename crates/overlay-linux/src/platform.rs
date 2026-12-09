@@ -17,12 +17,11 @@ use overlay_draw::Canvas;
 use crate::desktop::LinuxDesktop;
 use crate::hyprland::{HyprMonitor, HyprlandIpc, ScreenSpace};
 use crate::mainloop;
-use crate::monitor_audio::{MonitorAudio, CANDIDATES};
+use crate::audio::MonitorAudio;
 use crate::mpris::MprisMedia;
 use crate::panels::{CardPanel, ClickAwayToken, SettingsWindow, SharedCard};
 use crate::view_host::ContentRef;
 use crate::preferences::FilePreferences;
-use crate::process::which;
 use crate::tray::{TrayHandle, TrayItem};
 
 /// What the tray icon shows: the record, drawn by the app from its model.
@@ -164,8 +163,8 @@ impl LinuxPlatform {
     /// What this build can do here right now.
     pub fn implemented(&self) -> PlatformCapabilities {
         let mut c = PlatformCapabilities::NONE;
-        c.media_control = which("playerctl").is_some();
-        c.system_audio = CANDIDATES.iter().any(|(exe, _)| which(exe).is_some());
+        c.media_control = crate::mpris::session_bus_present();
+        c.system_audio = crate::audio::available();
         if crate::runtime::started() && crate::layer_shell::is_supported() {
             c.free_placement = true;
             c.click_through = true;

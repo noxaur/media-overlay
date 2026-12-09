@@ -2,30 +2,26 @@
 //! Everything (the overlay, the panels and the tray icon) is drawn by overlay-gpu on Vulkan; GTK only gets
 //! finished pictures.
 //!
-//! The parsers, desktop detection, preferences, Hyprland IPC and input-region sampling are plain Rust and
-//! build everywhere (so they are tested on every OS). Everything that touches GTK, Cairo or D-Bus is gated
+//! Desktop detection, preferences, Hyprland IPC and input-region sampling are plain Rust and
+//! build everywhere (so they are tested on every OS). Everything that touches GTK, D-Bus or the audio system is gated
 //! to Linux.
-
-// The MPRIS and audio state is read by the Linux-only glue (live.rs); other hosts only compile and test the rest.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 pub mod desktop;
 pub mod hyprland;
-pub mod monitor_audio;
-pub mod mpris;
 pub mod preferences;
-pub mod process;
 pub mod region;
 pub mod terminal;
 
+#[cfg(target_os = "linux")]
+pub mod audio;
 #[cfg(target_os = "linux")]
 pub mod gpu;
 #[cfg(target_os = "linux")]
 pub mod layer_shell;
 #[cfg(target_os = "linux")]
-pub mod live;
-#[cfg(target_os = "linux")]
 pub mod menu;
+#[cfg(target_os = "linux")]
+pub mod mpris;
 #[cfg(target_os = "linux")]
 pub mod mainloop;
 #[cfg(target_os = "linux")]

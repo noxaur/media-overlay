@@ -7,7 +7,6 @@
 //! channel; what the item shows is pushed to ksni from the main loop.
 
 use std::cell::{Cell, RefCell};
-use std::future::Future;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -124,15 +123,10 @@ fn rows(entries: &[MenuEntry]) -> (Vec<Row>, Vec<Option<Action>>) {
         .unzip()
 }
 
-fn spawn_local(f: impl Future<Output = ()> + 'static) {
-    mainloop::init();
-    glib::MainContext::ref_thread_default().spawn_local(f);
-}
-
 /// Serves `sni` on the session bus, handing its handle to `served` (None when there is no session bus).
 fn serve(sni: Sni, served: impl FnOnce(Option<Handle<Sni>>) + 'static) {
     // A watcher (the tray host) may come later, or go and come back: ksni registers with it whenever it is there.
-    spawn_local(async move {
+    mainloop::spawn(async move {
         let handle = sni.assume_sni_available(true).spawn().await;
         if let Err(e) = &handle {
             eprintln!("media-overlay: could not put the record in the tray: {e}");
@@ -223,7 +217,7 @@ impl TrayItem {
         if icon.is_none() && tooltip.is_none() && rows.is_none() {
             return;
         }
-        spawn_local(async move {
+        mainloop::spawn(async move {
             handle
                 .update(move |s| {
                     if let Some(data) = icon {
@@ -381,8 +375,6 @@ pub fn host_present() -> bool {
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
 
     use glib::prelude::ToVariant;
     use glib::Variant;
@@ -402,24 +394,6 @@ mod tests {
         assert_eq!(actions.iter().map(Option::is_some).collect::<Vec<_>>(), [false, false, true, true]);
     }
 
-    /// A private session bus, so the test never touches the real one. None when dbus-daemon isn't installed.
-    fn private_bus() -> Option<(std::process::Child, String)> {
-        let exe = crate::process::which("dbus-daemon")?;
-        let conf = std::env::temp_dir().join(format!("media-overlay-test-bus-{}.conf", std::process::id()));
-        std::fs::write(
-            &conf,
-            "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>\
-             <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
-             <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
-        )
-        .ok()?;
-        let mut child =
-            Command::new(exe).arg(format!("--config-file={}", conf.display())).args(["--nofork", "--print-address"]).stdout(Stdio::piped()).spawn().ok()?;
-        let mut address = String::new();
-        BufReader::new(child.stdout.take()?).read_line(&mut address).ok()?;
-        Some((child, address.trim().to_string()))
-    }
-
     /// A call whose reply is waited for by spinning the main loop.
     fn call(conn: &gio::DBusConnection, dest: &str, path: &str, iface: &str, method: &str, args: Variant) -> Variant {
         let slot: Rc<RefCell<Option<Result<Variant, glib::Error>>>> = Rc::default();
@@ -434,7 +408,7 @@ mod tests {
 
     #[test]
     fn serves_an_item_and_a_menu_and_registers_with_a_watcher() {
-        let Some((mut daemon, address)) = private_bus() else {
+        let Some((mut daemon, address)) = crate::mpris::private_bus() else {
             eprintln!("skipped: no dbus-daemon on PATH");
             return;
         };
@@ -512,7 +486,7 @@ mod tests {
             let h = handle.borrow().clone().expect("served");
             let done = Rc::new(Cell::new(false));
             let d = done.clone();
-            spawn_local(async move {
+            mainloop::spawn(async move {
                 h.update(|s| s.tooltip = ("Other".into(), String::new())).await;
                 d.set(true);
             });

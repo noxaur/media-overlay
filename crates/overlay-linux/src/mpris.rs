@@ -1,331 +1,336 @@
-//! Whatever Linux is playing, over MPRIS. Uses `playerctl`, which ships with Omarchy and most desktops,
-//! rather than linking a D-Bus library.
-//!
-//! This file holds the parts that need no operating system: reading playerctl's output, choosing which
-//! player to follow, and the playback state. `media.rs` runs playerctl and feeds it in.
+//! Whatever Linux is playing, over MPRIS: every `org.mpris.MediaPlayer2.*` player on the session bus, read and driven
+//! over D-Bus with zbus. Its futures run on the GLib main loop, so the state needs no locks.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::future::Future;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
 
+use futures_lite::StreamExt;
 use overlay_core::media::epoch_now;
-use overlay_core::{MediaController, PlaybackClock, TrackInfo, Trouble};
+use overlay_core::{Artwork, MediaController, PlaybackClock, TrackInfo, Trouble};
+use zbus::fdo::{DBusProxy, PropertiesProxy};
+use zbus::proxy::CacheProperties;
+use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::Connection;
 
-use crate::process::run_detached;
+use crate::mainloop::spawn;
 
-/// One line from `playerctl --follow`, split on the unit separator.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MprisUpdate {
+const PREFIX: &str = "org.mpris.MediaPlayer2.";
+const PATH: &str = "/org/mpris/MediaPlayer2";
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+
+/// One player's state, as its `Player` properties say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Player {
     pub playing: bool,
-    /// For `playerctl -p` and the D-Bus name, e.g. "firefox.instance_1_42".
-    pub instance: String,
-    /// Shown to people, e.g. "spotify".
-    pub player: String,
+    /// Shown to people: the bus name without its prefix and instance, e.g. "firefox".
+    pub name: String,
     pub title: String,
     pub artist: String,
     pub duration: f64,
     pub position: f64,
+    /// Playback speed (`Rate`); 0 when the player doesn't say, which the clock takes as normal speed.
+    pub rate: f64,
     pub art_url: String,
+    /// `mpris:trackid`, which `SetPosition` names.
+    pub track_id: String,
+    /// When it last started playing (a running count), and when it reported `position` (seconds since 1970).
+    started: u64,
+    at: f64,
 }
 
-pub const SEPARATOR: char = '\u{1F}';
-const FIELDS: usize = 8;
-
-impl MprisUpdate {
-    /// The template handed to `playerctl --format`; `parse` reads its output.
-    pub fn format() -> String {
-        ["status", "playerInstance", "playerName", "xesam:title", "xesam:artist", "mpris:length", "position", "mpris:artUrl"]
-            .iter()
-            .map(|f| format!("{{{{{f}}}}}"))
-            .collect::<Vec<_>>()
-            .join(&SEPARATOR.to_string())
+/// A variant's value, whatever boxes it came in.
+fn plain<'a>(v: &'a Value<'a>) -> &'a Value<'a> {
+    if let Value::Value(inner) = v {
+        plain(inner)
+    } else {
+        v
     }
+}
 
-    pub fn parse(line: &str) -> Option<MprisUpdate> {
-        let f: Vec<&str> = line.split(SEPARATOR).collect();
-        if f.len() != FIELDS {
-            return None;
+/// Strings, object paths and lists of them (several artists are joined with commas).
+fn text(v: &Value) -> String {
+    match plain(v) {
+        Value::Str(s) => s.to_string(),
+        Value::ObjectPath(p) => p.to_string(),
+        Value::Array(a) => a.iter().map(text).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "),
+        _ => String::new(),
+    }
+}
+
+/// MPRIS times are microseconds, in whichever number type the player picked.
+fn seconds(v: &Value) -> f64 {
+    match plain(v) {
+        Value::I64(n) => *n as f64 / 1e6,
+        Value::U64(n) => *n as f64 / 1e6,
+        Value::I32(n) => f64::from(*n) / 1e6,
+        Value::U32(n) => f64::from(*n) / 1e6,
+        Value::F64(n) => *n / 1e6,
+        _ => 0.0,
+    }
+}
+
+impl Player {
+    /// Reads the `Player` properties of `instance` (the bus name after the prefix), as `GetAll` hands them back.
+    pub fn read(instance: &str, props: &HashMap<String, OwnedValue>) -> Player {
+        let prop = |k: &str| props.get(k).map(|v| plain(v));
+        let mut meta = HashMap::new();
+        if let Some(Value::Dict(d)) = prop("Metadata") {
+            meta.extend(d.iter().filter_map(|(k, v)| if let Value::Str(k) = k { Some((k.as_str(), v)) } else { None }));
         }
-        // playerctl reports lengths and positions in microseconds.
-        let seconds = |s: &str| s.trim().parse::<f64>().unwrap_or(0.0) / 1_000_000.0;
-        Some(MprisUpdate {
-            playing: f[0] == "Playing",
-            instance: f[1].into(),
-            player: f[2].into(),
-            title: f[3].into(),
-            artist: f[4].into(),
-            duration: seconds(f[5]),
-            position: seconds(f[6]),
-            art_url: f[7].into(),
-        })
+        let meta_text = |k: &str| meta.get(k).map(|v| text(v)).unwrap_or_default();
+        Player {
+            playing: prop("PlaybackStatus").map(text).as_deref() == Some("Playing"),
+            name: instance.split(".instance").next().unwrap_or(instance).into(),
+            title: meta_text("xesam:title"),
+            artist: meta_text("xesam:artist"),
+            duration: meta.get("mpris:length").map_or(0.0, |v| seconds(v)),
+            position: prop("Position").map_or(0.0, seconds),
+            rate: if let Some(Value::F64(r)) = prop("Rate") { *r } else { 0.0 },
+            art_url: meta_text("mpris:artUrl"),
+            track_id: meta_text("mpris:trackid"),
+            ..Player::default()
+        }
     }
 }
 
-/// Splits a growing byte stream into newline-terminated lines.
 #[derive(Default)]
-pub struct LineBuffer {
-    buffer: Vec<u8>,
+struct State {
+    /// Every running player by instance, with a track or without (a stopped browser tab has no title).
+    players: HashMap<String, Player>,
+    /// The player the record follows.
+    current: Option<String>,
+    starts: u64,
+    clock: PlaybackClock,
+    /// The cover the followed track points at, once it has come.
+    art: (String, Option<Rc<Artwork>>),
 }
 
-impl LineBuffer {
-    pub fn push(&mut self, d: &[u8]) -> Vec<String> {
-        self.buffer.extend_from_slice(d);
-        let mut lines = Vec::new();
-        while let Some(nl) = self.buffer.iter().position(|&b| b == b'\n') {
-            lines.push(String::from_utf8_lossy(&self.buffer[..nl]).into_owned());
-            self.buffer.drain(..=nl);
-        }
-        lines
-    }
-}
-
-/// Splits playerctl output into records of `fields` separator-joined fields. A title or artist may itself contain
-/// a newline, so a line with too few fields is joined with the next. An empty line between records is None
-/// (playerctl's sign that a player went away).
-pub struct RecordFramer {
-    pub fields: usize,
-    lines: LineBuffer,
-    partial: Option<String>,
-}
-
-impl Default for RecordFramer {
-    fn default() -> Self {
-        RecordFramer { fields: FIELDS, lines: LineBuffer::default(), partial: None }
-    }
-}
-
-impl RecordFramer {
-    pub fn push(&mut self, d: &[u8]) -> Vec<Option<String>> {
-        let count = |s: &str| s.split(SEPARATOR).count();
-        let mut out = Vec::new();
-        for line in self.lines.push(d) {
-            if let Some(p) = self.partial.take() {
-                let joined = format!("{p}\n{line}");
-                if count(&joined) >= self.fields {
-                    out.push(Some(joined));
-                } else {
-                    self.partial = Some(joined);
-                }
-            } else if line.is_empty() {
-                out.push(None);
-            } else if count(&line) < self.fields {
-                self.partial = Some(line);
-            } else {
-                out.push(Some(line));
-            }
-        }
-        out
-    }
-}
-
-/// Which of several MPRIS players the record follows: the one you hear. Stay on the current player while it plays;
-/// otherwise take whichever most recently started playing; with nothing playing, keep the current one so it can resume.
-#[derive(Default)]
-pub struct PlayerSelection {
-    players: HashMap<String, MprisUpdate>,
-    pub current: Option<String>,
-    /// When each player last started playing, as a running count.
-    started_at: HashMap<String, u64>,
-    /// When each player's position was reported, so a cached one can be carried forward on a switch.
-    reported_at: HashMap<String, f64>,
-    clock: u64,
-    /// Every player that is running, with a track or without.
-    present: HashSet<String>,
-}
-
-impl PlayerSelection {
-    pub fn chosen(&self) -> Option<&MprisUpdate> {
-        self.current.as_ref().and_then(|c| self.players.get(c))
+impl State {
+    fn track(&self) -> Option<&Player> {
+        self.current.as_ref().and_then(|c| self.players.get(c)).filter(|p| !p.title.is_empty())
     }
 
-    /// Whether `instance` is still running (it may have no track).
-    pub fn is_running(&self, instance: &str) -> bool {
-        self.present.contains(instance)
-    }
-
-    /// When the chosen player last reported, in seconds since 1970.
-    pub fn reported_at(&self, instance: &str) -> Option<f64> {
-        self.reported_at.get(instance).copied()
-    }
-
-    /// One player changed. A player with no title (a stopped browser tab) doesn't count.
-    pub fn update(&mut self, u: &MprisUpdate) {
-        self.record(u);
-        self.choose();
-    }
-
-    /// Every player there is right now, from `playerctl --all-players`; the ones missing have gone away.
-    pub fn sync(&mut self, all: &[MprisUpdate]) {
-        let present: HashSet<&str> = all.iter().map(|u| u.instance.as_str()).collect();
-        self.players.retain(|k, _| present.contains(k.as_str()));
-        self.present.retain(|k| present.contains(k.as_str()));
-        for u in all {
-            self.record(u);
-        }
-        self.choose();
-    }
-
-    fn record(&mut self, u: &MprisUpdate) {
-        let was_playing = self.players.get(&u.instance).is_some_and(|p| p.playing);
-        self.present.insert(u.instance.clone());
-        if u.title.is_empty() {
-            self.players.remove(&u.instance);
-            self.reported_at.remove(&u.instance);
-        } else {
-            self.players.insert(u.instance.clone(), u.clone());
-            self.reported_at.insert(u.instance.clone(), epoch_now());
-        }
-        if u.playing && !was_playing && !u.title.is_empty() {
-            self.clock += 1;
-            self.started_at.insert(u.instance.clone(), self.clock);
-        }
-    }
-
+    /// Follows the player you hear: stay on the current one while it plays; otherwise take whichever most recently
+    /// started playing; with nothing playing, keep the current one so it can resume (or else the first with a track).
+    /// A player that went quiet is kept while it runs, so the record still names it.
     fn choose(&mut self) {
-        if let Some(c) = &self.current {
-            if self.players.get(c).is_some_and(|p| p.playing) {
-                return;
-            }
+        if self.track().is_some_and(|p| p.playing) {
+            return;
         }
-        let latest = self
-            .players
-            .values()
-            .filter(|p| p.playing)
-            .max_by_key(|p| self.started_at.get(&p.instance).copied().unwrap_or(0))
-            .map(|p| p.instance.clone());
-        if let Some(l) = latest {
-            self.current = Some(l);
-        } else if self.current.as_ref().is_none_or(|c| !self.players.contains_key(c)) {
-            self.current = self.players.keys().min().cloned();
+        let tracks = self.players.iter().filter(|(_, p)| !p.title.is_empty());
+        let latest = tracks.clone().filter(|(_, p)| p.playing).max_by_key(|(_, p)| p.started);
+        let pick = latest.or(if self.track().is_none() { tracks.min_by_key(|(k, _)| *k) } else { None }).map(|(k, _)| k.clone());
+        if pick.is_some() || self.current.as_ref().is_some_and(|c| !self.players.contains_key(c)) {
+            self.current = pick;
         }
     }
-}
-
-/// What `apply` wants done next.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Applied {
-    /// A cover to fetch, when the player pointed at a new one.
-    pub fetch_art: Option<String>,
-}
-
-pub(crate) struct State {
-    pub info: TrackInfo,
-    pub app_name: Option<String>,
-    pub clock: PlaybackClock,
-    /// The player's `playerctl -p` name.
-    pub instance: Option<String>,
-    pub art_url: String,
-    pub selection: PlayerSelection,
-    pub syncing: bool,
 }
 
 /// The MPRIS player the record follows, and a remote control for it.
 pub struct MprisMedia {
-    pub(crate) state: RefCell<State>,
-    /// None when playerctl isn't installed (or, in tests, when it must not run).
-    pub(crate) playerctl: Option<PathBuf>,
-    /// Looked for playerctl and it isn't installed (not set for the idle stand-in tests use).
-    pub(crate) missing: std::cell::Cell<bool>,
+    me: Weak<MprisMedia>,
+    state: RefCell<State>,
+    bus: RefCell<Option<Connection>>,
+    /// The session bus couldn't be reached.
+    no_bus: Cell<bool>,
+}
+
+/// Whether there is a session bus to find players on.
+pub fn session_bus_present() -> bool {
+    std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+        || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("bus").exists())
 }
 
 impl MprisMedia {
-    /// One that never runs playerctl: for tests, and the base `media.rs` builds on.
-    pub fn idle() -> Rc<MprisMedia> {
-        Rc::new(MprisMedia::with_playerctl(None))
+    /// Follows every player on the session bus. Needs the GLib main loop running to hear anything.
+    pub fn new() -> Rc<MprisMedia> {
+        MprisMedia::following(Connection::session())
     }
 
-    pub(crate) fn with_playerctl(playerctl: Option<PathBuf>) -> MprisMedia {
-        MprisMedia {
-            state: RefCell::new(State {
-                info: TrackInfo::nothing(),
-                app_name: None,
-                clock: PlaybackClock::new(),
-                instance: None,
-                art_url: String::new(),
-                selection: PlayerSelection::default(),
-                syncing: false,
-            }),
-            playerctl,
-            missing: std::cell::Cell::new(false),
-        }
-    }
-
-    /// False when playerctl isn't installed.
-    pub fn available(&self) -> bool {
-        self.playerctl.is_some()
-    }
-
-    /// None: the player went away.
-    /// `at`: when the player reported `u.position` (seconds since 1970); now when None.
-    pub fn apply(&self, u: Option<&MprisUpdate>, at: Option<f64>) -> Applied {
-        let mut s = self.state.borrow_mut();
-        let Some(u) = u.filter(|u| !u.title.is_empty()) else {
-            // A player that's still running only went quiet: keep its name, so the record says nothing is
-            // playing rather than that the player has gone.
-            let stays = s.instance.as_ref().is_some_and(|i| s.selection.is_running(i));
-            s.info = TrackInfo::nothing();
-            s.clock = PlaybackClock::new();
-            s.instance = None;
-            if !stays {
-                s.app_name = None;
+    /// Follows the players on the bus that `bus` connects to (one that never connects, in tests, follows nothing).
+    pub fn following(bus: impl Future<Output = zbus::Result<Connection>> + 'static) -> Rc<MprisMedia> {
+        let media = Rc::new_cyclic(|me| MprisMedia { me: me.clone(), state: RefCell::default(), bus: RefCell::new(None), no_bus: Cell::new(false) });
+        let me = media.me.clone();
+        spawn(async move {
+            let bus = bus.await;
+            let Some(m) = me.upgrade() else { return Ok(()) };
+            m.no_bus.set(bus.is_err());
+            *m.bus.borrow_mut() = bus.as_ref().ok().cloned();
+            drop(m);
+            if let Err(e) = follow(me.clone(), bus?).await {
+                eprintln!("media-overlay: stopped following MPRIS players: {e}");
             }
-            s.art_url.clear();
-            return Applied { fetch_art: None };
-        };
-        s.instance = Some(u.instance.clone());
-        s.app_name = if u.player.is_empty() {
-            None
-        } else {
-            let mut cs = u.player.chars();
-            cs.next().map(|f| f.to_uppercase().collect::<String>() + cs.as_str())
-        };
-        s.clock.playing = u.playing;
-        s.clock.duration = u.duration;
-        s.clock.report(u.position, at);
+            // The bus went away (the session is ending): nothing can be followed or driven any more.
+            if let Some(m) = me.upgrade() {
+                m.no_bus.set(true);
+                let players: Vec<String> = m.state.borrow().players.keys().cloned().collect();
+                players.iter().for_each(|p| m.update(p, None));
+            }
+            Ok::<(), zbus::Error>(())
+        });
+        media
+    }
 
-        s.info.title = u.title.clone();
-        s.info.artist = u.artist.clone();
-        let mut fetch_art = None;
-        if u.art_url != s.art_url {
-            s.art_url = u.art_url.clone();
-            s.info.artwork = None;
-            if !u.art_url.is_empty() {
-                fetch_art = Some(u.art_url.clone());
+    /// One player's news (None: it quit). Only the followed player's own news, or a new choice, moves the record:
+    /// the followed track goes into the clock, and its cover is fetched when it points at a new one.
+    fn update(&self, instance: &str, news: Option<Player>) {
+        let s = &mut *self.state.borrow_mut();
+        let before = s.current.clone();
+        let old = s.players.remove(instance).filter(|o| !o.title.is_empty());
+        if let Some(mut p) = news {
+            let starts = p.playing && !p.title.is_empty() && !old.as_ref().is_some_and(|o| o.playing);
+            s.starts += u64::from(starts);
+            p.started = if starts { s.starts } else { old.map_or(0, |o| o.started) };
+            p.at = epoch_now();
+            s.players.insert(instance.into(), p);
+        }
+        s.choose();
+        if s.current == before && before.as_deref() != Some(instance) && s.track().is_some() {
+            return;
+        }
+        let Some(p) = s.track().cloned() else {
+            (s.clock, s.art) = Default::default();
+            return;
+        };
+        s.clock.playing = p.playing;
+        s.clock.duration = p.duration;
+        s.clock.set_rate(p.rate);
+        s.clock.report(p.position, Some(p.at));
+        if p.art_url != s.art.0 {
+            s.art = (p.art_url.clone(), None);
+            if !p.art_url.is_empty() {
+                self.load_art(p.art_url);
             }
         }
-        Applied { fetch_art }
     }
 
     /// A cover came back. Ignored when the player has moved on to another one since.
     pub fn set_artwork(&self, url: &str, data: Vec<u8>) -> bool {
         let mut s = self.state.borrow_mut();
-        if data.is_empty() || s.art_url != url {
-            return false;
+        let fits = !data.is_empty() && s.art.0 == url;
+        if fits {
+            s.art.1 = Some(Artwork::new(data));
         }
-        s.info.artwork = Some(overlay_core::Artwork::new(data));
-        true
+        fits
     }
 
-    pub(crate) fn command(&self, args: &[&str]) {
-        let Some(exe) = &self.playerctl else { return };
-        let instance = self.state.borrow().instance.clone();
-        let mut full: Vec<String> = instance.map(|i| vec!["-p".into(), i]).unwrap_or_default();
-        full.extend(args.iter().map(|a| a.to_string()));
-        run_detached(exe, &full);
+    /// Reads a `file://` cover, or fetches an `http(s)://` one with curl (redirects, TLS; capped, it is small).
+    fn load_art(&self, url: String) {
+        let (tx, rx) = async_channel::bounded(1);
+        let u = url.clone();
+        std::thread::spawn(move || {
+            let data = if u.starts_with("file://") {
+                glib::filename_from_uri(&u).ok().and_then(|(p, _)| std::fs::read(p).ok())
+            } else if u.starts_with("http://") || u.starts_with("https://") {
+                let mut curl = std::process::Command::new("curl");
+                curl.args(["-sSL", "--max-time", "15", "--max-filesize", "20000000", &u]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().map(|o| o.stdout)
+            } else {
+                None
+            };
+            let _ = tx.send_blocking(data.unwrap_or_default());
+        });
+        let me = self.me.clone();
+        spawn(async move {
+            if let (Ok(data), Some(m)) = (rx.recv().await, me.upgrade()) {
+                m.set_artwork(&url, data);
+            }
+        });
+    }
+
+    /// Calls `method` on the followed player (or, with none, on any running one, as a stopped player has no track),
+    /// without waiting for the answer. The player is read again afterwards, so the record shows what it did, even when
+    /// it refused or quietly ignored the command (a seek in a player that can't seek).
+    fn call<B: serde::Serialize + zbus::zvariant::DynamicType + 'static>(&self, iface: &'static str, method: &'static str, body: B) {
+        let instance = { self.state.borrow().current.clone().or_else(|| self.state.borrow().players.keys().min().cloned()) };
+        let (Some(bus), Some(instance)) = (self.bus.borrow().clone(), instance) else { return };
+        let me = self.me.clone();
+        spawn(async move {
+            let name = format!("{PREFIX}{instance}");
+            if let Err(e) = bus.call_method(Some(name.as_str()), PATH, Some(iface), method, &body).await {
+                eprintln!("media-overlay: {method} on {instance}: {e}");
+            }
+            if let (Ok(all), Some(m)) = (read_player(&bus, &name).await, me.upgrade()) {
+                m.update(&instance, Some(Player::read(&instance, &all)));
+            }
+        });
+    }
+}
+
+/// Watches the bus for players coming and going.
+async fn follow(media: Weak<MprisMedia>, bus: Connection) -> zbus::Result<()> {
+    let dbus = DBusProxy::new(&bus).await?;
+    // Listening before listing, so no player slips between the two.
+    let owners = dbus.receive_name_owner_changed().await?;
+    let mut watching: HashMap<String, glib::JoinHandle<()>> = HashMap::new();
+    let names = dbus.list_names().await?.into_iter().map(|n| (n.to_string(), true));
+    let changes = owners.filter_map(|s| s.args().ok().map(|a| (a.name().to_string(), a.new_owner().is_some())));
+    let mut events = futures_lite::stream::iter(names).chain(changes);
+    while let Some((name, running)) = events.next().await {
+        let Some(instance) = name.strip_prefix(PREFIX) else { continue };
+        watching.remove(&name).inspect(|t| t.abort());
+        if running {
+            watching.insert(name.clone(), spawn(watch(media.clone(), bus.clone(), instance.to_string())));
+        } else if let Some(m) = media.upgrade() {
+            m.update(instance, None);
+        }
+    }
+    Ok(())
+}
+
+/// A player's `Player` properties, all at once. A player that doesn't answer within two seconds counts as failing.
+async fn read_player(bus: &Connection, name: &str) -> zbus::Result<HashMap<String, OwnedValue>> {
+    let call = bus.call_method(Some(name), PATH, Some("org.freedesktop.DBus.Properties"), "GetAll", &(PLAYER,));
+    let deadline = async {
+        glib::timeout_future(Duration::from_secs(2)).await;
+        Err(zbus::Error::Failure(format!("{name} did not answer")))
+    };
+    futures_lite::future::or(call, deadline).await?.body().deserialize()
+}
+
+/// Reads one player whenever it says something changed (its properties, or a jump in position). A read that fails (a
+/// player that took its name before it put up its `Player` interface) is tried again with the next change, or soon.
+async fn watch(media: Weak<MprisMedia>, bus: Connection, instance: String) {
+    let name = format!("{PREFIX}{instance}");
+    // No property caches: building one waits on the player, which may not be ready yet; the reads below are the ones
+    // that count.
+    let run = async {
+        let props = PropertiesProxy::builder(&bus).destination(name.as_str())?.path(PATH)?.cache_properties(CacheProperties::No).build().await?;
+        let player = zbus::proxy::Builder::<zbus::Proxy>::new(&bus).destination(name.as_str())?.path(PATH)?.interface(PLAYER)?;
+        let player = player.cache_properties(CacheProperties::No).build().await?;
+        let mut news = props.receive_properties_changed().await?.map(drop).or(player.receive_signal("Seeked").await?.map(drop));
+        loop {
+            let Some(m) = media.upgrade() else { return Ok(()) };
+            let read = read_player(&bus, &name).await.inspect(|all| m.update(&instance, Some(Player::read(&instance, all))));
+            drop(m);
+            let retry = async {
+                glib::timeout_future(Duration::from_secs(if read.is_ok() { 3600 } else { 2 })).await;
+                true
+            };
+            if !futures_lite::future::or(async { news.next().await.is_some() }, retry).await {
+                return Ok::<(), zbus::Error>(());
+            }
+        }
+    };
+    if let Err(e) = run.await {
+        eprintln!("media-overlay: stopped following {instance}: {e}");
     }
 }
 
 impl MediaController for MprisMedia {
     fn info(&self) -> TrackInfo {
-        self.state.borrow().info.clone()
+        let s = self.state.borrow();
+        s.track().map_or_else(TrackInfo::nothing, |p| TrackInfo::new(&p.title, &p.artist, s.art.1.clone()))
     }
-
     fn trouble(&self) -> Option<Trouble> {
-        self.missing.get().then_some(Trouble::NoPlayerctl)
+        self.no_bus.get().then_some(Trouble::Unknown)
     }
     fn app_name(&self) -> Option<String> {
-        self.state.borrow().app_name.clone()
+        let s = self.state.borrow();
+        let mut name = s.current.as_ref().and_then(|c| s.players.get(c))?.name.chars();
+        name.next().map(|f| f.to_uppercase().chain(name).collect())
     }
     fn is_playing(&self) -> bool {
         self.state.borrow().clock.playing
@@ -339,201 +344,238 @@ impl MediaController for MprisMedia {
 
     fn toggle(&self) {
         {
-            let mut s = self.state.borrow_mut();
-            s.clock.rebase();
-            s.clock.playing = !s.clock.playing;
+            let clock = &mut self.state.borrow_mut().clock;
+            clock.rebase();
+            clock.playing = !clock.playing;
         }
-        self.command(&["play-pause"]);
+        self.call(PLAYER, "PlayPause", ());
     }
-
     fn next(&self) {
-        self.command(&["next"]);
+        self.call(PLAYER, "Next", ());
     }
-
     fn previous(&self) {
-        self.command(&["previous"]);
+        self.call(PLAYER, "Previous", ());
     }
 
     fn seek(&self, seconds: f64) {
-        let target = {
-            let mut s = self.state.borrow_mut();
-            let t = s.clock.clamp_seek(seconds);
-            s.clock.report(t, None);
-            t
+        let (target, from, track) = {
+            let s = &mut *self.state.borrow_mut();
+            let (target, from) = (s.clock.clamp_seek(seconds), s.clock.elapsed());
+            s.clock.report(target, None);
+            (target, from, s.track().map(|p| p.track_id.clone()).unwrap_or_default())
         };
-        self.command(&["position", &format!("{target:.3}")]);
+        let us = |s: f64| (s * 1e6).round() as i64;
+        // To the spot in this track; a player that names no track can only be moved by an offset.
+        match ObjectPath::try_from(track) {
+            Ok(track) => self.call(PLAYER, "SetPosition", (track, us(target))),
+            Err(_) => self.call(PLAYER, "Seek", us(target - from)),
+        }
     }
 
     fn show_app(&self) {
-        let Some(instance) = self.state.borrow().instance.clone() else { return };
-        let Some(dbus) = crate::process::which("dbus-send") else { return };
-        run_detached(
-            &dbus,
-            &[
-                "--session".to_string(),
-                "--type=method_call".to_string(),
-                format!("--dest=org.mpris.MediaPlayer2.{instance}"),
-                "/org/mpris/MediaPlayer2".to_string(),
-                "org.mpris.MediaPlayer2.Raise".to_string(),
-            ],
-        );
+        self.call("org.mpris.MediaPlayer2", "Raise", ());
     }
+}
+
+/// A private session bus, so tests never touch the real one: its daemon and address. None without dbus-daemon.
+#[cfg(test)]
+pub(crate) fn private_bus() -> Option<(std::process::Child, String)> {
+    use std::io::BufRead;
+    // One file per bus: tests start theirs at the same time.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let conf = std::env::temp_dir().join(format!("media-overlay-test-bus-{}-{n}.conf", std::process::id()));
+    let policy = "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy>";
+    let config = format!("<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>{policy}</busconfig>");
+    std::fs::write(&conf, config).ok()?;
+    let mut daemon = std::process::Command::new("dbus-daemon");
+    daemon.arg(format!("--config-file={}", conf.display())).args(["--nofork", "--print-address"]);
+    let mut child = daemon.stdout(std::process::Stdio::piped()).spawn().ok()?;
+    let mut address = String::new();
+    std::io::BufReader::new(child.stdout.take()?).read_line(&mut address).ok()?;
+    Some((child, address.trim().to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mainloop;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
-    fn line(fields: [&str; 8]) -> String {
-        fields.join(&SEPARATOR.to_string())
+    /// Runs `f` with a record that follows nothing on a bus, so the test hands it the news.
+    fn offline(f: impl FnOnce(&MprisMedia)) {
+        mainloop::in_own_context(|| f(&MprisMedia::following(std::future::pending())))
     }
 
-    fn u(instance: &str, playing: bool, title: &str) -> MprisUpdate {
-        MprisUpdate {
-            playing,
-            instance: instance.into(),
-            player: instance.into(),
-            title: title.into(),
-            artist: String::new(),
-            duration: 100.0,
-            position: 0.0,
-            art_url: String::new(),
-        }
+    fn p(playing: bool, title: &str) -> Player {
+        Player { playing, name: "x".into(), title: title.into(), duration: 100.0, ..Player::default() }
     }
 
-    #[test]
-    fn parses_a_playerctl_line() {
-        let l = line(["Playing", "spotify", "spotify", "Song", "Band", "215000000", "61500000", "https://i.scdn.co/x"]);
-        let parsed = MprisUpdate::parse(&l).unwrap();
-        assert_eq!(
-            parsed,
-            MprisUpdate {
-                playing: true,
-                instance: "spotify".into(),
-                player: "spotify".into(),
-                title: "Song".into(),
-                artist: "Band".into(),
-                duration: 215.0,
-                position: 61.5,
-                art_url: "https://i.scdn.co/x".into(),
-            }
-        );
-        assert!(MprisUpdate::parse("garbage").is_none());
+    fn metadata(art: &str) -> HashMap<String, OwnedValue> {
+        let owned = |v: Value| OwnedValue::try_from(v).unwrap();
+        HashMap::from([
+            ("xesam:title".into(), owned("Song".into())),
+            ("xesam:artist".into(), owned(vec!["Band", "Guest"].into())),
+            ("mpris:length".into(), owned(200_000_000i64.into())),
+            ("mpris:artUrl".into(), owned(art.into())),
+            ("mpris:trackid".into(), owned(ObjectPath::from_static_str_unchecked("/track/1").into())),
+        ])
     }
 
     #[test]
-    fn format_has_eight_fields() {
-        let f = MprisUpdate::format();
-        assert_eq!(f.split(SEPARATOR).count(), 8);
-        assert!(f.starts_with("{{status}}") && f.ends_with("{{mpris:artUrl}}"));
-    }
-
-    #[test]
-    fn player_going_away_clears_the_track() {
-        let m = MprisMedia::idle();
-        let clip = MprisUpdate::parse(&line(["Paused", "mpv", "mpv", "Clip", "", "10000000", "0", ""]));
-        m.apply(clip.as_ref(), None);
-        assert_eq!(m.info().title, "Clip");
-        assert_eq!(m.app_name().as_deref(), Some("Mpv"));
-        assert!(!m.is_playing());
-        m.apply(None, None);
-        assert_eq!(m.info().title, TrackInfo::nothing().title);
-        assert!(!m.has_track());
-    }
-
-    #[test]
-    fn player_leaving_resets_the_clock() {
-        let m = MprisMedia::idle();
-        let mut x = u("x", true, "T");
-        x.duration = 90.0;
-        x.position = 42.0;
-        m.apply(Some(&x), None);
-        assert!(m.elapsed() >= 42.0);
-        m.apply(None, None);
-        assert!(m.duration() == 0.0 && m.elapsed() == 0.0 && !m.is_playing());
-    }
-
-    #[test]
-    fn a_new_cover_asks_for_a_fetch_once() {
-        let m = MprisMedia::idle();
-        let mut x = u("x", true, "T");
-        x.art_url = "https://example.test/a.jpg".into();
-        assert_eq!(m.apply(Some(&x), None).fetch_art.as_deref(), Some("https://example.test/a.jpg"));
-        assert_eq!(m.apply(Some(&x), None).fetch_art, None);
-        assert!(m.set_artwork("https://example.test/a.jpg", vec![1, 2, 3]));
-        assert!(m.info().artwork.is_some());
-        // A slow cover for the previous track is dropped.
-        x.art_url = "https://example.test/b.jpg".into();
-        m.apply(Some(&x), None);
-        assert!(m.info().artwork.is_none());
-        assert!(!m.set_artwork("https://example.test/a.jpg", vec![1]));
+    fn reads_a_players_properties() {
+        let owned = |v: Value| OwnedValue::try_from(v).unwrap();
+        let props = HashMap::from([
+            ("PlaybackStatus".to_string(), owned("Playing".into())),
+            ("Position".to_string(), owned(61_500_000u64.into())),
+            ("Rate".to_string(), owned(2.0f64.into())),
+            ("Metadata".to_string(), owned(metadata("https://i.scdn.co/x").into())),
+        ]);
+        let got = Player::read("firefox.instance_1_42", &props);
+        assert_eq!((got.title.as_str(), got.artist.as_str(), got.name.as_str()), ("Song", "Band, Guest", "firefox"));
+        assert_eq!((got.duration, got.position, got.rate, got.playing), (200.0, 61.5, 2.0, true));
+        assert_eq!((got.art_url.as_str(), got.track_id.as_str()), ("https://i.scdn.co/x", "/track/1"));
+        assert_eq!(Player::read("x", &HashMap::new()), Player { name: "x".into(), ..Player::default() });
     }
 
     #[test]
     fn follows_the_player_you_hear() {
-        // What the dev machine had: Spotify paused, an episode playing in mpv.
-        let mut s = PlayerSelection::default();
-        s.sync(&[u("spotify", false, "Track"), u("tsukimi.mpv", true, "Track"), u("chromium.instance1", false, "")]);
-        assert_eq!(s.current.as_deref(), Some("tsukimi.mpv"));
+        offline(|m| {
+            let current = || m.state.borrow().current.clone();
+            m.update("spotify", Some(p(true, "Track")));
+            m.update("mpv", Some(p(false, "Track")));
+            m.update("chromium.instance1", Some(p(false, "")));
+            assert_eq!(current().as_deref(), Some("spotify"));
+            m.update("mpv", Some(p(true, "Track"))); // both playing: keep the one we were on
+            assert_eq!(current().as_deref(), Some("spotify"));
+            m.update("spotify", Some(p(false, "Track"))); // paused: the one still playing takes over
+            assert_eq!(current().as_deref(), Some("mpv"));
+            m.update("mpv", Some(p(false, "Track"))); // nothing plays: keep it, so play resumes the same thing
+            assert_eq!(current().as_deref(), Some("mpv"));
+            m.update("mpv", None);
+            assert_eq!(current().as_deref(), Some("spotify"));
+            m.update("spotify", None);
+            assert_eq!(current(), None);
+        })
     }
 
     #[test]
-    fn stays_while_playing_then_moves_to_the_newest() {
-        let mut s = PlayerSelection::default();
-        s.update(&u("spotify", true, "Track"));
-        s.update(&u("mpv", false, "Track"));
-        assert_eq!(s.current.as_deref(), Some("spotify"));
-        s.update(&u("mpv", true, "Track")); // both playing: keep the one we were on
-        assert_eq!(s.current.as_deref(), Some("spotify"));
-        s.update(&u("spotify", false, "Track")); // paused: the one still playing takes over
-        assert_eq!(s.current.as_deref(), Some("mpv"));
+    fn a_player_going_quiet_then_away_clears_the_track_and_the_clock() {
+        offline(|m| {
+            m.update("mpv", Some(Player { duration: 90.0, position: 42.0, name: "mpv".into(), ..p(false, "Clip") }));
+            assert_eq!((m.info().title.as_str(), m.app_name().as_deref()), ("Clip", Some("Mpv")));
+            assert!(!m.is_playing() && m.elapsed() >= 42.0);
+            m.update("mpv", Some(Player { name: "mpv".into(), ..p(false, "") }));
+            assert!(!m.has_track() && m.duration() == 0.0 && m.elapsed() == 0.0);
+            assert_eq!(m.app_name().as_deref(), Some("Mpv"), "still running: the record says nothing plays, not that it went");
+            m.update("mpv", None);
+            assert_eq!(m.app_name(), None);
+        })
     }
 
     #[test]
-    fn keeps_a_paused_player_when_nothing_plays() {
-        let mut s = PlayerSelection::default();
-        s.update(&u("spotify", true, "Track"));
-        s.update(&u("mpv", false, "Track"));
-        s.update(&u("spotify", false, "Track"));
-        assert_eq!(s.current.as_deref(), Some("spotify")); // so play resumes the same thing
+    fn a_slow_cover_for_the_previous_track_is_dropped() {
+        offline(|m| {
+            m.update("x", Some(Player { art_url: "file:///nonexistent/a.jpg".into(), ..p(true, "T") }));
+            assert!(m.set_artwork("file:///nonexistent/a.jpg", vec![1, 2, 3]));
+            assert!(m.info().artwork.is_some());
+            m.update("x", Some(Player { art_url: "file:///nonexistent/b.jpg".into(), ..p(true, "T") }));
+            assert!(m.info().artwork.is_none());
+            assert!(!m.set_artwork("file:///nonexistent/a.jpg", vec![1]));
+        })
+    }
+
+    /// A stand-in player on the bus, logging what it is asked to do.
+    struct Fake(Arc<Mutex<Vec<String>>>, String);
+
+    #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+    impl Fake {
+        fn play_pause(&self) {
+            self.0.lock().unwrap().push("PlayPause".into());
+        }
+        fn next(&self) {
+            self.0.lock().unwrap().push("Next".into());
+        }
+        fn set_position(&self, track: ObjectPath<'_>, position: i64) {
+            self.0.lock().unwrap().push(format!("SetPosition {track} {position}"));
+        }
+        #[zbus(property)]
+        fn playback_status(&self) -> String {
+            "Playing".into()
+        }
+        #[zbus(property)]
+        fn position(&self) -> i64 {
+            5_000_000
+        }
+        #[zbus(property)]
+        fn metadata(&self) -> HashMap<String, OwnedValue> {
+            metadata(&self.1)
+        }
+    }
+
+    async fn connect(address: String) -> zbus::Result<Connection> {
+        zbus::connection::Builder::address(address.as_str())?.build().await
     }
 
     #[test]
-    fn drops_players_that_quit() {
-        let mut s = PlayerSelection::default();
-        s.sync(&[u("spotify", false, "Track"), u("mpv", true, "Track")]);
-        s.sync(&[u("spotify", false, "Track")]);
-        assert_eq!(s.current.as_deref(), Some("spotify"));
-        s.sync(&[]);
-        assert!(s.current.is_none() && s.chosen().is_none());
+    fn follows_a_player_on_the_bus_and_drives_it() {
+        let Some((mut daemon, address)) = private_bus() else { return eprintln!("skipped: no dbus-daemon on PATH") };
+        let cover = std::env::temp_dir().join(format!("mo-mpris-cover-{}.png", std::process::id()));
+        std::fs::write(&cover, b"not really a png").unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        mainloop::in_own_context(|| {
+            let media = MprisMedia::following(connect(address.clone()));
+            // The player turns up after the record started listening.
+            let fake = Fake(calls.clone(), format!("file://{}", cover.display()));
+            let player = zbus::connection::Builder::address(address.as_str()).unwrap().name("org.mpris.MediaPlayer2.fake.instance1").unwrap();
+            let player = futures_lite::future::block_on(player.serve_at(PATH, fake).unwrap().build()).unwrap();
+            assert!(mainloop::spin_until(Duration::from_secs(5), || media.info().artwork.is_some()), "no track and cover arrived");
+            assert_eq!((media.info().title.as_str(), media.info().artist.as_str()), ("Song", "Band, Guest"));
+            assert_eq!(media.info().artwork.unwrap().data, b"not really a png");
+            assert_eq!(media.app_name().as_deref(), Some("Fake"));
+            assert!(media.is_playing() && media.duration() == 200.0 && media.elapsed() >= 5.0);
+
+            media.toggle();
+            media.next();
+            media.seek(42.5);
+            let log = || calls.lock().unwrap().clone();
+            assert!(mainloop::spin_until(Duration::from_secs(5), || log().len() >= 3), "{:?}", log());
+            assert_eq!(log(), ["PlayPause", "Next", "SetPosition /track/1 42500000"]);
+            // The fake ignores seeks: the record goes back to where the player says it is.
+            assert!(mainloop::spin_until(Duration::from_secs(5), || media.elapsed() < 10.0), "the ignored seek stuck");
+
+            drop(player);
+            assert!(mainloop::spin_until(Duration::from_secs(5), || media.app_name().is_none()), "the player outlived its quitting");
+            assert!(!media.has_track());
+        });
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        let _ = std::fs::remove_file(cover);
     }
 
     #[test]
-    fn joins_a_title_with_a_newline() {
-        let mut f = RecordFramer::default();
-        let record = line(["Playing", "spotify", "spotify", "Two\nLines", "Band", "1", "0", ""]);
-        let out = f.push(format!("{record}\n").as_bytes());
-        assert_eq!(out.len(), 1);
-        let rec = out[0].as_deref().unwrap();
-        assert!(rec.contains("Two\nLines"));
-        assert_eq!(MprisUpdate::parse(rec).unwrap().title, "Two\nLines");
+    fn finds_a_player_that_names_itself_before_it_is_ready() {
+        let Some((mut daemon, address)) = private_bus() else { return eprintln!("skipped: no dbus-daemon on PATH") };
+        mainloop::in_own_context(|| {
+            let media = MprisMedia::following(connect(address.clone()));
+            let player = zbus::connection::Builder::address(address.as_str()).unwrap().name("org.mpris.MediaPlayer2.slow").unwrap();
+            let player = futures_lite::future::block_on(player.build()).unwrap();
+            mainloop::spin(Duration::from_millis(300));
+            // Only now does it put up its interface, and it says nothing about it.
+            futures_lite::future::block_on(player.object_server().at(PATH, Fake(Arc::default(), String::new()))).unwrap();
+            assert!(mainloop::spin_until(Duration::from_secs(5), || media.has_track()), "the player was never read again");
+        });
+        let _ = daemon.kill();
+        let _ = daemon.wait();
     }
 
     #[test]
-    fn empty_line_means_a_player_left() {
-        let mut f = RecordFramer::default();
-        let record = line(["Paused", "mpv", "mpv", "Clip", "", "1", "0", ""]);
-        let out = f.push(format!("{record}\n\n").as_bytes());
-        assert_eq!(out.iter().map(|o| o.is_none()).collect::<Vec<_>>(), [false, true]);
-    }
-
-    #[test]
-    fn records_split_across_reads() {
-        let mut f = RecordFramer::default();
-        let record = line(["Playing", "a", "a", "T", "", "1", "0", ""]);
-        let bytes = format!("{record}\n").into_bytes();
-        let (a, b) = bytes.split_at(10);
-        assert!(f.push(a).is_empty());
-        assert_eq!(f.push(b).len(), 1);
+    fn without_a_bus_nothing_plays() {
+        mainloop::in_own_context(|| {
+            let media = MprisMedia::following(connect("unix:path=/nonexistent/bus".into()));
+            assert!(mainloop::spin_until(Duration::from_secs(2), || media.trouble().is_some()));
+            assert!(!media.has_track());
+        })
     }
 }

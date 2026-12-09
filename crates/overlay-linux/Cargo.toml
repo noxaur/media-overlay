@@ -23,3 +23,6 @@ glib = "0.22"
 async-channel = "2"
 # The tray icon: a StatusNotifierItem and its dbusmenu, served on a thread of its own (async-io: no Tokio).
 ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
+# MPRIS: the players on the session bus, over the same zbus ksni serves the tray icon with.
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+futures-lite = "2"
