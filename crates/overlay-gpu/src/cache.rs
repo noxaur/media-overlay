@@ -43,8 +43,8 @@ pub struct Resources {
     pub dual_source: bool,
     pub frame: u64,
     images: HashMap<u64, Entry<Rc<Texture>>>,
-    pictures: HashMap<u64, Entry<Picture>>,
-    blurs: HashMap<u64, Entry<Picture>>,
+    /// `Canvas::cached` pictures and blurred shapes, by what they are and how they look.
+    pictures: HashMap<(Cache, u64), Entry<Picture>>,
     /// Free RGBA16F targets, and the frame each was given back.
     pool: Vec<(Rc<Texture>, u64)>,
     /// Scratch targets handed out this frame (not to be handed out again until it ends).
@@ -61,8 +61,8 @@ pub struct Resources {
     warned: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Cache {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Cache {
     Image,
     Picture,
     Blur,
@@ -76,7 +76,6 @@ impl Resources {
             frame: 0,
             images: HashMap::new(),
             pictures: HashMap::new(),
-            blurs: HashMap::new(),
             pool: Vec::new(),
             lent: Vec::new(),
             tables: HashMap::new(),
@@ -108,22 +107,18 @@ impl Resources {
         }
         // Pictures not asked for lately, then the least recently used past the budget, go back to the pool.
         let mut freed = Vec::new();
-        for map in [&mut self.pictures, &mut self.blurs] {
-            map.retain(|_, e| {
-                let keep = f.saturating_sub(e.used) <= KEEP_FRAMES;
-                if !keep {
-                    freed.push(e.value.tex.clone());
-                }
-                keep
-            });
-        }
+        self.pictures.retain(|_, e| {
+            let keep = f.saturating_sub(e.used) <= KEEP_FRAMES;
+            if !keep {
+                freed.push(e.value.tex.clone());
+            }
+            keep
+        });
         let bytes = |t: &Texture| t.width as u64 * t.height as u64 * 8;
-        let mut total: u64 = self.pictures.values().chain(self.blurs.values()).map(|e| bytes(&e.value.tex)).sum();
+        let mut total: u64 = self.pictures.values().map(|e| bytes(&e.value.tex)).sum();
         while total > PICTURE_BUDGET {
-            let oldest = self.pictures.iter().map(|(k, e)| (e.used, *k, false)).chain(self.blurs.iter().map(|(k, e)| (e.used, *k, true))).min();
-            let Some((_, k, blur)) = oldest else { break };
-            let e = if blur { self.blurs.remove(&k) } else { self.pictures.remove(&k) };
-            if let Some(e) = e {
+            let Some((_, k)) = self.pictures.iter().map(|(k, e)| (e.used, *k)).min() else { break };
+            if let Some(e) = self.pictures.remove(&k) {
                 total -= bytes(&e.value.tex);
                 freed.push(e.value.tex);
             }
@@ -150,17 +145,11 @@ impl Resources {
     /// Takes back the entries made since `journal` said `n`: what would have drawn them was thrown away.
     pub fn forget_since(&mut self, n: usize) {
         for (kind, key) in self.fresh.drain(n.min(self.fresh.len())..) {
-            match kind {
-                Cache::Image => {
-                    self.images.remove(&key);
-                    self.pending.remove(&key);
-                }
-                Cache::Picture => {
-                    self.pictures.remove(&key);
-                }
-                Cache::Blur => {
-                    self.blurs.remove(&key);
-                }
+            if kind == Cache::Image {
+                self.images.remove(&key);
+                self.pending.remove(&key);
+            } else {
+                self.pictures.remove(&(kind, key));
             }
         }
     }
@@ -241,39 +230,22 @@ impl Resources {
         Some(tex)
     }
 
-    pub fn picture(&mut self, key: u64) -> Option<Picture> {
-        if self.nested && self.is_fresh(Cache::Picture, key) {
+    /// The kept picture of `kind` (`Picture` or `Blur`) for `key`, if there is one.
+    pub fn picture(&mut self, kind: Cache, key: u64) -> Option<Picture> {
+        if self.nested && self.is_fresh(kind, key) {
             return None;
         }
         let f = self.frame;
-        self.pictures.get_mut(&key).map(|e| {
+        self.pictures.get_mut(&(kind, key)).map(|e| {
             e.used = f;
             e.value.clone()
         })
     }
 
-    pub fn keep_picture(&mut self, key: u64, p: Picture) {
-        self.pictures.insert(key, Entry { value: p, used: self.frame });
+    pub fn keep_picture(&mut self, kind: Cache, key: u64, p: Picture) {
+        self.pictures.insert((kind, key), Entry { value: p, used: self.frame });
         if !self.nested {
-            self.fresh.push((Cache::Picture, key));
-        }
-    }
-
-    pub fn blur(&mut self, key: u64) -> Option<Picture> {
-        if self.nested && self.is_fresh(Cache::Blur, key) {
-            return None;
-        }
-        let f = self.frame;
-        self.blurs.get_mut(&key).map(|e| {
-            e.used = f;
-            e.value.clone()
-        })
-    }
-
-    pub fn keep_blur(&mut self, key: u64, p: Picture) {
-        self.blurs.insert(key, Entry { value: p, used: self.frame });
-        if !self.nested {
-            self.fresh.push((Cache::Blur, key));
+            self.fresh.push((kind, key));
         }
     }
 

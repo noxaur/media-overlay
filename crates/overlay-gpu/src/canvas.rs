@@ -21,7 +21,7 @@ use crate::flatten::{flatten, max_scale, Poly};
 use crate::irect::IRect;
 use crate::stroke::stroke;
 
-use crate::cache::{Picture, Resources};
+use crate::cache::{Cache, Picture, Resources};
 use crate::cells::{self, Grid, CELL_H, CELL_W};
 use crate::device::SamplerKind;
 use crate::frame::{Cmd, DrawRec, Inst, PaintKind, Recording, Sampled, NONE};
@@ -292,10 +292,8 @@ impl<'a> GpuCanvas<'a> {
     fn stops(&mut self, stops: &[Stop]) -> (u32, u32) {
         let off = self.rec.data.words.len() as u32;
         for s in stops {
-            let c = s.color;
-            for v in [s.offset, c.r.clamp(0.0, 1.0), c.g.clamp(0.0, 1.0), c.b.clamp(0.0, 1.0), c.a.clamp(0.0, 1.0)] {
-                self.rec.data.word_f(v as f32);
-            }
+            let (c, q) = (s.color, |v: f64| v.clamp(0.0, 1.0) as f32);
+            self.rec.data.words_f(&[s.offset as f32, q(c.r), q(c.g), q(c.b), q(c.a)]);
         }
         (off, stops.len() as u32)
     }
@@ -353,23 +351,11 @@ impl<'a> GpuCanvas<'a> {
             at
         });
         let off = words.len() as u32;
-        let n = (v.sums.len() / overlay_draw::VINYL_CHANNELS) as u32;
-        words.push(table);
-        words.push(n);
-        let f = [
-            v.per_pt,
-            v.radius,
-            v.platter_radius,
-            v.light_color[0],
-            v.light_color[1],
-            v.light_color[2],
-            v.ambient,
-            v.intensity,
-        ];
-        words.extend(f.iter().map(|x| x.to_bits()));
-        words.push(v.picture as u32);
-        let g = [v.gloss_at[0], v.gloss_at[1], v.gloss, v.half[0], v.half[1], v.half_dir[0], v.half_dir[1], v.light_dir[0], v.light_dir[1]];
-        words.extend(g.iter().map(|x| x.to_bits()));
+        words.extend([table, (v.sums.len() / overlay_draw::VINYL_CHANNELS) as u32]);
+        let (l, g) = (v.light_color, v.gloss_at);
+        self.rec.data.words_f(&[v.per_pt, v.radius, v.platter_radius, l[0], l[1], l[2], v.ambient, v.intensity]);
+        self.rec.data.words.push(v.picture as u32);
+        self.rec.data.words_f(&[g[0], g[1], v.gloss, v.half[0], v.half[1], v.half_dir[0], v.half_dir[1], v.light_dir[0], v.light_dir[1]]);
         off
     }
 
@@ -469,6 +455,12 @@ impl<'a> GpuCanvas<'a> {
         pass.cmds.push(Cmd::Fill { blend, tex: spec.tex, first, count, scissor: [s.x0, s.y0, s.x1, s.y1] });
     }
 
+    /// Fills polygons with `spec` in the current blend mode.
+    fn fill_blended(&mut self, polys: &[Poly], rule: FillRule, spec: PaintSpec) {
+        let blend = self.fill_blend(self.state.blend);
+        self.fill_polys(polys, rule, spec, blend);
+    }
+
     /// Fills device-space polygons with `spec` under the current clip, alpha already in `spec`.
     fn fill_polys(&mut self, polys: &[Poly], rule: FillRule, spec: PaintSpec, blend: FillBlend) {
         let region = self.state.clip.rect.intersect(&self.target().rect);
@@ -526,9 +518,9 @@ impl<'a> GpuCanvas<'a> {
         self.shadowed(b, |c| {
             let ctm = c.state.ctm;
             let alpha = c.state.alpha;
-            let Some(spec) = c.paint_spec(paint, &ctm, alpha) else { return };
-            let blend = c.fill_blend(c.state.blend);
-            c.fill_polys(polys, rule, spec, blend);
+            if let Some(spec) = c.paint_spec(paint, &ctm, alpha) {
+                c.fill_blended(polys, rule, spec);
+            }
         });
     }
 
@@ -545,38 +537,18 @@ impl<'a> GpuCanvas<'a> {
         let c = ctm.apply(pt(d.center[0] as f64, d.center[1] as f64));
         let scale = (ctm.a * ctm.d - ctm.b * ctm.c).abs().sqrt() as f32;
         let words = self.rec.data.words.len() as u32;
-        let floats = [
-            c.x as f32,
-            c.y as f32,
-            d.radius * scale,
-            d.time,
-            d.mix,
-            -d.spin,
-            -d.spin_velocity,
-            d.hover,
-            d.seed,
-            d.tilt[0],
-            d.tilt[1],
-            d.pointer[0],
-            d.pointer[1],
-            d.accent[0],
-            d.accent[1],
-            d.accent[2],
-        ];
-        for v in floats {
-            self.rec.data.word_f(v);
-        }
-        self.rec.data.words.push(d.transition);
-        self.rec.data.word_f(d.light_dir[0]);
-        self.rec.data.word_f(-d.light_dir[1]);
-        self.rec.data.words.push(d.atlas as u32);
+        let data = &mut self.rec.data;
+        data.words_f(&[c.x as f32, c.y as f32, d.radius * scale, d.time, d.mix, -d.spin, -d.spin_velocity, d.hover, d.seed]);
+        data.words_f(&[d.tilt[0], d.tilt[1], d.pointer[0], d.pointer[1], d.accent[0], d.accent[1], d.accent[2]]);
+        data.words.push(d.transition);
+        data.words_f(&[d.light_dir[0], -d.light_dir[1]]);
+        data.words.push(d.atlas as u32);
         let origin = (b.x0, b.y0);
         self.rec.clear(&t, origin);
         self.rec.pass(&t, origin).cmds.push(Cmd::Dream { style: d.style as u32, src, words });
         self.shadowed(b, |c| {
             let spec = GpuCanvas::texture_spec(&t, b.x0 as f64, b.y0 as f64, c.state.alpha, SamplerKind::Clamp);
-            let blend = c.fill_blend(c.state.blend);
-            c.fill_polys(polys, rule, spec, blend);
+            c.fill_blended(polys, rule, spec);
         });
     }
 
@@ -606,8 +578,7 @@ impl<'a> GpuCanvas<'a> {
         let img = Image::from_premultiplied(w as u32, h as u32, px);
         let Some(tex) = self.res.image(&img, self.rec) else { return };
         let spec = GpuCanvas::texture_spec(&tex, b.x0 as f64, b.y0 as f64, self.state.alpha, SamplerKind::Clamp);
-        let blend = self.fill_blend(self.state.blend);
-        self.fill_polys(polys, rule, spec, blend);
+        self.fill_blended(polys, rule, spec);
     }
 
     // MARK: layers
@@ -709,8 +680,7 @@ impl<'a> GpuCanvas<'a> {
         let off = self.rec.data.words.len() as u32;
         self.rec.data.words.push(taps.len() as u32);
         for (o, wt) in taps {
-            self.rec.data.word_f(o as f32);
-            self.rec.data.word_f(wt as f32);
+            self.rec.data.words_f(&[o as f32, wt as f32]);
         }
         off
     }
@@ -888,7 +858,7 @@ impl Canvas for GpuCanvas<'_> {
         let whole = Affine { tx: 0.0, ty: 0.0, ..ctm };
         let k = key_of(&[key, whole.a.to_bits(), whole.b.to_bits(), whole.c.to_bits(), whole.d.to_bits(), bounds.x.to_bits(), bounds.y.to_bits(), bounds.width.to_bits(), bounds.height.to_bits(), self.scale.to_bits()]);
         let (alpha, blend, shadow) = (self.state.alpha, self.state.blend, self.state.shadow);
-        let pic = match self.res.picture(k) {
+        let pic = match self.res.picture(Cache::Picture, k) {
             Some(p) => p,
             None => {
                 let area = device_rect(&whole, bounds).outset(1);
@@ -912,7 +882,7 @@ impl Canvas for GpuCanvas<'_> {
                 self.stack.truncate(f.depth + 1);
                 self.state = self.stack.pop().unwrap();
                 let p = Picture { tex, rect: area };
-                self.res.keep_picture(k, p.clone());
+                self.res.keep_picture(Cache::Picture, k, p.clone());
                 p
             }
         };
@@ -953,7 +923,7 @@ impl Canvas for GpuCanvas<'_> {
             }
         }
         let key = key_of(&[kh, local.a.to_bits(), local.b.to_bits(), local.c.to_bits(), local.d.to_bits(), local.tx.to_bits(), local.ty.to_bits(), sigma.to_bits()]);
-        let mask = match self.res.blur(key) {
+        let mask = match self.res.picture(Cache::Blur, key) {
             Some(p) => Some(p),
             None => {
                 let pad = (sigma * 3.0).ceil() as i32 + 1;
@@ -972,7 +942,7 @@ impl Canvas for GpuCanvas<'_> {
                         self.drawing_into(Target { tex: tex.clone(), rect: area }, |c| c.fill_polys(&polys, FillRule::NonZero, spec, FillBlend::Normal));
                         let p = Picture { tex: self.blur(&tex, area, sigma)?, rect: area };
                         if keep {
-                            self.res.keep_blur(key, p.clone());
+                            self.res.keep_picture(Cache::Blur, key, p.clone());
                         }
                         Some(p)
                     })
@@ -1014,8 +984,7 @@ impl Canvas for GpuCanvas<'_> {
                 ..DrawRec::default()
             };
             let spec = PaintSpec { rec, tex: Some(Sampled { tex: tex.clone(), sampler: SamplerKind::Clamp }) };
-            let blend = c.fill_blend(c.state.blend);
-            c.fill_polys(&polys, FillRule::NonZero, spec, blend);
+            c.fill_blended(&polys, FillRule::NonZero, spec);
         });
     }
 
@@ -1054,8 +1023,7 @@ impl Canvas for GpuCanvas<'_> {
         }
         self.shadowed(bounds, |c| {
             let spec = PaintSpec { rec: DrawRec { color: premul(color, c.state.alpha), ..DrawRec::default() }, tex: None };
-            let blend = c.fill_blend(c.state.blend);
-            c.fill_polys(&polys, FillRule::NonZero, spec, blend);
+            c.fill_blended(&polys, FillRule::NonZero, spec);
             for (img, r) in &run.bitmaps {
                 c.draw_image(img, Rect::new(r.x + origin.x, r.y + origin.y, r.width, r.height));
             }

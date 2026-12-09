@@ -558,16 +558,9 @@ impl Compositor for GpuCompositor<'_> {
         let px = 1.0 / s;
         let quad = [b.x - px, b.y - px, b.x + (tex.width as f64 - 1.0) * px, b.y + (tex.height as f64 - 1.0) * px];
         let words = self.rec.data.words.len() as u32;
-        for row in &spec.transform.m {
-            for v in row {
-                self.rec.data.word_f(*v as f32);
-            }
+        for v in spec.transform.m.iter().flatten().copied().chain(quad).chain([spec.opacity, self.scale]) {
+            self.rec.data.words_f(&[v as f32]);
         }
-        for v in quad {
-            self.rec.data.word_f(v as f32);
-        }
-        self.rec.data.word_f(spec.opacity as f32);
-        self.rec.data.word_f(self.scale as f32);
         let mut h = mix(self.print, l.generation);
         h = mix(h, Rc::as_ptr(&tex) as u64);
         for v in spec.transform.m.iter().flatten().chain(&[spec.opacity, b.x, b.y, b.width, b.height]) {

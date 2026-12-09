@@ -69,8 +69,9 @@ pub struct Data {
 }
 
 impl Data {
-    pub fn word_f(&mut self, v: f32) {
-        self.words.push(v.to_bits());
+    /// Appends floats as words.
+    pub fn words_f(&mut self, vs: &[f32]) {
+        self.words.extend(vs.iter().map(|v| v.to_bits()));
     }
 }
 

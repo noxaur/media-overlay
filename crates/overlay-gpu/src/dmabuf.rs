@@ -1,7 +1,7 @@
 //! Linux only, for speed: finished frames as DMA-BUFs, so the system compositor (or GTK) reads the GPU's
 //! own memory instead of a copy made by the CPU. This is the one place the renderer knows about an OS.
 
-use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
 
 use ash::vk;
@@ -65,6 +65,14 @@ pub fn exportable(gpu: &Rc<Gpu>, width: u32, height: u32, allowed: &[u64]) -> Re
             .push_next(&mut list)
             .push_next(&mut ext);
         let image = d.create_image(&info, None).map_err(|e| format!("exportable image: {e}"))?;
+        // Whatever fails from here on lets go of the image, and of its memory once it has some.
+        let fail = |what: &str, e: vk::Result, mem: Option<vk::DeviceMemory>| {
+            d.destroy_image(image, None);
+            if let Some(m) = mem {
+                d.free_memory(m, None);
+            }
+            format!("{what}: {e}")
+        };
         let req = d.get_image_memory_requirements(image);
         let Some(ty) = gpu.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL) else {
             d.destroy_image(image, None);
@@ -73,48 +81,17 @@ pub fn exportable(gpu: &Rc<Gpu>, width: u32, height: u32, allowed: &[u64]) -> Re
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
         let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
         let alloc = vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ty).push_next(&mut dedicated).push_next(&mut export);
-        let mem = match d.allocate_memory(&alloc, None) {
-            Ok(m) => m,
-            Err(e) => {
-                d.destroy_image(image, None);
-                return Err(format!("exportable memory: {e}"));
-            }
-        };
-        if let Err(e) = d.bind_image_memory(image, mem, 0) {
-            d.destroy_image(image, None);
-            d.free_memory(mem, None);
-            return Err(format!("bind: {e}"));
-        }
-        let fd: RawFd = match fns
-            .fd
-            .get_memory_fd(&vk::MemoryGetFdInfoKHR::default().memory(mem).handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT))
-        {
-            Ok(fd) => fd,
-            Err(e) => {
-                d.destroy_image(image, None);
-                d.free_memory(mem, None);
-                return Err(format!("export fd: {e}"));
-            }
-        };
-        let fd = OwnedFd::from_raw_fd(fd);
+        let mem = d.allocate_memory(&alloc, None).map_err(|e| fail("exportable memory", e, None))?;
+        d.bind_image_memory(image, mem, 0).map_err(|e| fail("bind", e, Some(mem)))?;
+        let get_fd = vk::MemoryGetFdInfoKHR::default().memory(mem).handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+        let fd = OwnedFd::from_raw_fd(fns.fd.get_memory_fd(&get_fd).map_err(|e| fail("export fd", e, Some(mem)))?);
         let mut mp = vk::ImageDrmFormatModifierPropertiesEXT::default();
-        if let Err(e) = fns.modifier.get_image_drm_format_modifier_properties(image, &mut mp) {
+        fns.modifier.get_image_drm_format_modifier_properties(image, &mut mp).map_err(|e| fail("modifier of an exported image", e, Some(mem)))?;
+        let layout = d.get_image_subresource_layout(image, vk::ImageSubresource::default().aspect_mask(vk::ImageAspectFlags::MEMORY_PLANE_0_EXT));
+        let mut tex = Texture::wrap(gpu, image, mem, width, height, 1, vk::Format::R8G8B8A8_UNORM).inspect_err(|_| {
             d.destroy_image(image, None);
             d.free_memory(mem, None);
-            return Err(format!("modifier of an exported image: {e}"));
-        }
-        let layout = d.get_image_subresource_layout(
-            image,
-            vk::ImageSubresource::default().aspect_mask(vk::ImageAspectFlags::MEMORY_PLANE_0_EXT),
-        );
-        let mut tex = match Texture::wrap(gpu, image, mem, width, height, 1, vk::Format::R8G8B8A8_UNORM) {
-            Ok(t) => t,
-            Err(e) => {
-                d.destroy_image(image, None);
-                d.free_memory(mem, None);
-                return Err(e);
-            }
-        };
+        })?;
         Rc::get_mut(&mut tex).expect("a new texture").export =
             Some(Export { fd, modifier: mp.drm_format_modifier, offset: layout.offset, stride: layout.row_pitch });
         Ok(tex)
