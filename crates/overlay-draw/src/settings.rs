@@ -19,7 +19,7 @@ use crate::sketch::{self, lap, Palette, Presses, Spr, Tween};
 
 pub const WIDTH: f64 = 340.0;
 /// Space the window's title bar takes above the page (the traffic lights float over it).
-pub const TITLE_BAR: f64 = 28.0;
+const TITLE_BAR: f64 = 28.0;
 const PAD_X: f64 = 20.0;
 const PAD_TOP: f64 = 34.0;
 const PAD_BOTTOM: f64 = 16.0;

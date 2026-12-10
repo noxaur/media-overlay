@@ -38,7 +38,7 @@ impl Palette {
 
 /// Excalifont's line box (hhea ascent 886, descent 374 per 1000), for laying text out without a canvas.
 pub const HAND_ASCENT: f64 = 0.886;
-pub const HAND_LINE: f64 = 1.265;
+const HAND_LINE: f64 = 1.265;
 
 /// Height of one line of hand-font text, like SwiftUI's `Text`.
 pub fn hand_line_height(size: f64) -> f64 {
