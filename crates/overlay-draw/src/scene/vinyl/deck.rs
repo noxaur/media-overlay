@@ -11,7 +11,10 @@ use super::util::*;
 use super::wood::wood;
 use crate::scene::{mix, snap};
 use crate::canvas::Canvas;
-use crate::paint::{stop, Affine, BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path};
+use crate::paint::{stop, Affine, BlendMode, Color, FillRule, LineCap, LineJoin, Path};
+
+/// The walls' colours round the dial, evenly spaced.
+const WALL_SHADE: [Color; 5] = [Color::hex(0xB8875A), Color::hex(0x7A4C2A), Color::hex(0x4E2E18), Color::hex(0x7A4C2A), Color::hex(0xB8875A)];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -240,14 +243,7 @@ impl Deck<'_> {
         let (shelf_h, floor_h) = (t::SHELF_HEIGHT, t::POCKET_FLOOR_HEIGHT);
         let dial_c = pt(t::DIAL_ALONG, -t::DIAL_OUT);
         let la0 = tl.dy.atan2(tl.dx);
-        let wall_shade = [
-            stop(0.0, Color::hex(0xB8875A)),
-            stop(0.25, Color::hex(0x7A4C2A)),
-            stop(0.5, Color::hex(0x4E2E18)),
-            stop(0.75, Color::hex(0x7A4C2A)),
-            stop(1.0, Color::hex(0xB8875A)),
-        ];
-        let wall_paint = || Paint::Conic { center: dial_c, angle: la0 + PI, stops: wall_shade.to_vec() };
+        let wall_paint = || conic(dial_c, la0 + PI, &WALL_SHADE);
         c.cached(self.pose_key(1), bounds, &mut |c| {
             // The walls you can see: those facing away from where the top has shifted.
             let corners = [pt(base.min_x(), base.min_y()), pt(base.max_x(), base.min_y()), pt(base.max_x(), base.max_y()), pt(base.min_x(), base.max_y())];

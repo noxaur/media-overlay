@@ -253,9 +253,6 @@ impl Tween {
             self.from + (self.to - self.from) * ease_out(self.el / self.dur)
         }
     }
-    pub fn target(&self) -> f64 {
-        self.to
-    }
     /// Starts easing from wherever it is now.
     pub fn go(&mut self, to: f64, dur: f64) {
         if to == self.to {
