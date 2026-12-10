@@ -9,6 +9,7 @@ use std::rc::Rc;
 use ash::vk;
 use bytemuck::{Pod, Zeroable};
 
+use crate::cells::Scratch;
 use crate::device::{Gpu, SamplerKind};
 use crate::mem::{range, Buffer, Kind, Texture};
 use crate::pipes::{FillBlend, Pipes};
@@ -66,9 +67,19 @@ pub struct Data {
     pub insts: Vec<Inst>,
     pub draws: Vec<DrawRec>,
     pub words: Vec<u32>,
+    /// Working space for `cells::bin`, kept with the data so it is reused from shape to shape.
+    pub scratch: Scratch,
 }
 
 impl Data {
+    fn clear(&mut self) {
+        self.segs.clear();
+        self.cells.clear();
+        self.insts.clear();
+        self.draws.clear();
+        self.words.clear();
+    }
+
     /// Appends floats as words.
     pub fn words_f(&mut self, vs: &[f32]) {
         self.words.extend(vs.iter().map(|v| v.to_bits()));
@@ -130,20 +141,8 @@ pub struct Mark {
     cells: usize,
     insts: usize,
     draws: usize,
-    words: usize,
-    steps: usize,
-}
-
-impl Mark {
-    /// How many words there were.
-    pub fn words(&self) -> u32 {
-        self.words as u32
-    }
-
-    /// How many steps there were.
-    pub fn steps(&self) -> usize {
-        self.steps
-    }
+    pub words: usize,
+    pub steps: usize,
 }
 
 impl Recording {
@@ -199,6 +198,7 @@ impl Recording {
 /// The GPU side of a frame: its buffers, command buffer and fence, kept from frame to frame.
 pub struct Encoder {
     gpu: Rc<Gpu>,
+    pipes: Rc<Pipes>,
     pool: vk::CommandPool,
     cb: vk::CommandBuffer,
     fence: vk::Fence,
@@ -207,13 +207,15 @@ pub struct Encoder {
     /// Bound to set 1 for fills that sample nothing (every pipeline declares the set).
     dummy: Rc<Texture>,
     /// The submission the GPU may still be running: its steps hold every texture and buffer it uses.
-    in_flight: Option<Recording>,
+    in_flight: Option<Vec<Step>>,
+    /// The last recording's arrays, emptied, for the next one to fill without growing them again.
+    spare: Data,
 }
 
 const STORAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::STORAGE_BUFFER;
 
 impl Encoder {
-    pub fn new(gpu: &Rc<Gpu>) -> Result<Encoder, String> {
+    pub fn new(gpu: &Rc<Gpu>, pipes: &Rc<Pipes>) -> Result<Encoder, String> {
         unsafe {
             let d = &gpu.device;
             let pool = d
@@ -231,13 +233,24 @@ impl Encoder {
                 .allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(gpu.pool).set_layouts(&layouts))
                 .map_err(|e| e.to_string())?[0];
             let dummy = Texture::new(gpu, 1, 1, Kind::Target, false)?;
-            Ok(Encoder { gpu: gpu.clone(), pool, cb, fence, set, buffers: [None, None, None, None, None], dummy, in_flight: None })
+            Ok(Encoder { gpu: gpu.clone(), pipes: pipes.clone(), pool, cb, fence, set, buffers: [None, None, None, None, None], dummy, in_flight: None, spare: Data::default() })
         }
     }
 
+    /// A recording to fill, with the arrays of the last one to reuse.
+    pub fn recording(&mut self) -> Recording {
+        Recording { data: std::mem::take(&mut self.spare), steps: Vec::new() }
+    }
+
+    /// Takes back the arrays of a recording that won't run.
+    pub fn recycle(&mut self, mut data: Data) {
+        data.clear();
+        self.spare = data;
+    }
+
     /// Uploads the data, encodes the steps, submits, and waits for the GPU to finish.
-    pub fn run(&mut self, pipes: &Pipes, rec: Recording) -> Result<(), String> {
-        self.submit(pipes, rec)?;
+    pub fn run(&mut self, rec: Recording) -> Result<(), String> {
+        self.submit(rec)?;
         self.finish(true).map(|_| ())
     }
 
@@ -248,12 +261,16 @@ impl Encoder {
 
     /// Uploads the data, encodes the steps and submits them, without waiting: `finish` says when the GPU is
     /// done. The buffers and command buffer are shared, so whatever was in flight is finished first.
-    pub fn submit(&mut self, pipes: &Pipes, rec: Recording) -> Result<(), String> {
+    pub fn submit(&mut self, rec: Recording) -> Result<(), String> {
         self.finish(true)?;
-        if rec.steps.is_empty() {
+        let Recording { data, steps } = rec;
+        if steps.is_empty() {
+            self.recycle(data);
             return Ok(());
         }
-        self.upload(&rec.data)?;
+        let uploaded = self.upload(&data);
+        self.recycle(data);
+        uploaded?;
         unsafe {
             let d = &self.gpu.device;
             d.reset_command_buffer(self.cb, vk::CommandBufferResetFlags::empty()).map_err(|e| e.to_string())?;
@@ -262,15 +279,15 @@ impl Encoder {
             if self.dummy.layout.get() != vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL {
                 self.transition(&self.dummy, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, true);
             }
-            for step in &rec.steps {
-                self.encode(pipes, step);
+            for step in &steps {
+                self.encode(step);
             }
             d.end_command_buffer(self.cb).map_err(|e| e.to_string())?;
             let cbs = [self.cb];
             let submit = vk::SubmitInfo::default().command_buffers(&cbs);
             d.queue_submit(self.gpu.queue, &[submit], self.fence).map_err(|e| format!("submit: {e}"))?;
         }
-        self.in_flight = Some(rec);
+        self.in_flight = Some(steps);
         Ok(())
     }
 
@@ -377,7 +394,8 @@ impl Encoder {
         );
     }
 
-    unsafe fn encode(&self, pipes: &Pipes, step: &Step) {
+    unsafe fn encode(&self, step: &Step) {
+        let pipes = &self.pipes;
         let d = &self.gpu.device;
         let cb = self.cb;
         match step {

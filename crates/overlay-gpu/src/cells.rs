@@ -65,6 +65,15 @@ impl Seg {
     }
 }
 
+/// What `bin` works in, kept between shapes so it allocates only when a shape is bigger than any before.
+#[derive(Default)]
+pub struct Scratch {
+    pairs: Vec<(u32, Seg)>,
+    delta: Vec<f32>,
+    counts: Vec<u32>,
+    fill: Vec<u32>,
+}
+
 /// Bins `polys` (each closed implicitly) over `region`. With `all`, the grid covers the whole region (a
 /// blend that also changes what lies outside the shape needs every pixel); otherwise only where the shape
 /// is. Returns None when there's nothing to draw.
@@ -83,8 +92,10 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
     let ncell = (cols * rows) as usize;
 
     // Segments per cell, and per band each row's winding change at each column boundary.
-    let mut pairs: Vec<(u32, Seg)> = Vec::new();
-    let mut delta = vec![0.0f32; (rows * (cols + 1) * CELL_H) as usize];
+    let Scratch { pairs, delta, counts, fill } = &mut out.scratch;
+    pairs.clear();
+    delta.clear();
+    delta.resize((rows * (cols + 1) * CELL_H) as usize, 0.0);
     let mut add_backdrop = |band: i32, col: i32, s: &Seg| {
         if col > cols - 1 {
             return;
@@ -160,8 +171,9 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
     }
 
     // Counting sort of the segments into their cells.
-    let mut counts = vec![0u32; ncell + 1];
-    for (c, _) in &pairs {
+    counts.clear();
+    counts.resize(ncell + 1, 0);
+    for (c, _) in pairs.iter() {
         counts[*c as usize + 1] += 1;
     }
     for i in 0..ncell {
@@ -169,8 +181,9 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
     }
     let seg_base = out.segs.len() as u32;
     out.segs.resize(out.segs.len() + pairs.len(), [0.0; 4]);
-    let mut fill = counts.clone();
-    for (c, s) in &pairs {
+    fill.clear();
+    fill.extend_from_slice(counts);
+    for (c, s) in pairs.iter() {
         let at = fill[*c as usize];
         fill[*c as usize] += 1;
         out.segs[(seg_base + at) as usize] = [s.x0 as f32, s.y0 as f32, s.x1 as f32, s.y1 as f32];

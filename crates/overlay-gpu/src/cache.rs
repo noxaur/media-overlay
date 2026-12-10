@@ -8,8 +8,9 @@ use overlay_draw::Image;
 use crate::irect::IRect;
 
 use crate::device::Gpu;
-use crate::frame::{Mark, Recording, Step};
+use crate::frame::{Encoder, Mark, Recording, Step};
 use crate::mem::{Buffer, Kind, Texture};
+use crate::pipes::Pipes;
 
 /// Frames an unused picture is kept for. Pictures are keyed by how they look; one that wasn't asked for
 /// in a few frames has usually been replaced by a new one (the deck tilting, a blur growing).
@@ -39,8 +40,9 @@ pub struct Picture {
 
 pub struct Resources {
     pub gpu: Rc<Gpu>,
-    /// Whether Multiply and Copy have their dual-source pipelines.
-    pub dual_source: bool,
+    /// Runs snapshots (pictures a scene reads back) in submissions of their own, made when first needed.
+    side: Option<Encoder>,
+    pipes: Rc<Pipes>,
     pub frame: u64,
     images: HashMap<u64, Entry<Rc<Texture>>>,
     /// `Canvas::cached` pictures and blurred shapes, by what they are and how they look.
@@ -69,10 +71,11 @@ pub enum Cache {
 }
 
 impl Resources {
-    pub fn new(gpu: &Rc<Gpu>, dual_source: bool) -> Resources {
+    pub fn new(gpu: &Rc<Gpu>, pipes: &Rc<Pipes>) -> Resources {
         Resources {
             gpu: gpu.clone(),
-            dual_source,
+            side: None,
+            pipes: pipes.clone(),
             frame: 0,
             images: HashMap::new(),
             pictures: HashMap::new(),
@@ -159,7 +162,7 @@ impl Resources {
     pub fn rewind(&mut self, rec: &mut Recording, mark: Mark, journal: usize) {
         rec.rewind(mark);
         self.forget_since(journal);
-        self.tables.retain(|_, at| *at < mark.words());
+        self.tables.retain(|_, at| *at < mark.words as u32);
     }
 
     /// A frame recorded but never run: everything it made is taken back, and its scratch returned.
@@ -247,6 +250,14 @@ impl Resources {
         if !self.nested {
             self.fresh.push((kind, key));
         }
+    }
+
+    /// The encoder for snapshots.
+    pub fn side(&mut self) -> Option<&mut Encoder> {
+        if self.side.is_none() {
+            self.side = Encoder::new(&self.gpu, &self.pipes).ok();
+        }
+        self.side.as_mut()
     }
 
     /// Says once that a blend mode isn't drawn as asked.

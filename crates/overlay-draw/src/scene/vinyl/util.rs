@@ -1,52 +1,19 @@
-//! Small drawing helpers the vinyl scene shares: the SwiftUI idioms (default stroke, inverse clip,
-//! blurred strokes) spelled out against `Canvas`.
+//! Small drawing helpers the vinyl scene shares: the SwiftUI idioms (default stroke, blurred strokes)
+//! spelled out against `Canvas`, and the paint helpers every scene uses.
 
 use overlay_core::geom::{pt, Point, Rect};
 
 pub use crate::canvas::{fill, stroke};
 use crate::canvas::Canvas;
-use crate::paint::{even_stops, Affine, Color, FillRule, LineCap, LineJoin, Paint, Path, Stop, StrokeStyle};
-
-pub fn gray(w: f64) -> Color {
-    Color::white(w, 1.0)
-}
-
-pub fn black(a: f64) -> Color {
-    Color::BLACK.opacity(a)
-}
-
-pub fn white(a: f64) -> Color {
-    Color::WHITE.opacity(a)
-}
-
-/// SwiftUI's `.clear` is transparent black, but the gradients here fade a colour out; fading to the same
-/// colour at zero alpha keeps the middle of the ramp from going grey.
-pub fn clear_of(c: Color) -> Color {
-    Color { a: 0.0, ..c }
-}
+pub use crate::paint::{black, circle, clear_of, conic, gray, lin, radial, white};
+use crate::paint::{Affine, Color, LineCap, LineJoin, Paint, Path, Stop, StrokeStyle};
 
 pub fn stroke_cap(c: &mut dyn Canvas, p: &Path, width: f64, cap: LineCap, join: LineJoin, paint: impl Into<Paint>) {
-    c.stroke(p, &StrokeStyle { width, cap, join, dash: None }, &paint.into());
-}
-
-pub fn lin(start: Point, end: Point, colors: &[Color]) -> Paint {
-    Paint::Linear { start, end, stops: even_stops(colors) }
+    c.stroke(p, &StrokeStyle { width, cap, join }, &paint.into());
 }
 
 pub fn lin_stops(start: Point, end: Point, stops: Vec<Stop>) -> Paint {
     Paint::Linear { start, end, stops }
-}
-
-pub fn radial(center: Point, end_radius: f64, colors: &[Color]) -> Paint {
-    Paint::Radial { center, start_radius: 0.0, end_radius, stops: even_stops(colors) }
-}
-
-pub fn conic(center: Point, angle: f64, colors: &[Color]) -> Paint {
-    Paint::Conic { center, angle, stops: even_stops(colors) }
-}
-
-pub fn circle(cx: f64, cy: f64, r: f64) -> Path {
-    Path::circle(pt(cx, cy), r)
 }
 
 /// `Path(ellipseIn:)` for a rect given as x, y, w, h.
@@ -63,11 +30,6 @@ pub fn polygon(pts: &[Point]) -> Path {
     let mut p = Path::polyline(pts);
     p.close();
     p
-}
-
-/// SwiftUI's `clip(to:, options: .inverse)`: everything but `p`.
-pub fn clip_inverse(c: &mut dyn Canvas, p: &Path) {
-    c.clip_out(p, FillRule::EvenOdd);
 }
 
 /// A circle ring from `r0` to `r1`, wound so that a non-zero fill leaves the middle empty.

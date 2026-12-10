@@ -325,7 +325,7 @@ impl Deck<'_> {
         let span = c1 - c0;
         c.save();
         c.translate(lift.dx * 0.9, lift.dy * 0.9);
-        clip_inverse(c, &self.pocket);
+        c.clip_out(&self.pocket);
         c.translate(-lift.dx * 0.9, -lift.dy * 0.9);
         let clear = clear_of(color);
         fill(
@@ -520,11 +520,11 @@ impl Deck<'_> {
             Part::Pocket => c.clip(&self.pocket, FillRule::NonZero),
             Part::Shelf => {
                 c.clip(&Path::rect(shelf_rect), FillRule::NonZero);
-                clip_inverse(c, &self.pocket);
+                c.clip_out(&self.pocket);
             }
             Part::Rail => {
-                clip_inverse(c, &Path::rect(Rect::new(c0, rail_front, c1 - c0, t::BODY_THICKNESS)));
-                clip_inverse(c, &self.pocket);
+                c.clip_out(&Path::rect(Rect::new(c0, rail_front, c1 - c0, t::BODY_THICKNESS)));
+                c.clip_out(&self.pocket);
             }
         }
 
@@ -752,7 +752,7 @@ impl Deck<'_> {
             t::BODY_THICKNESS + lift_v.dy.abs(),
         );
         c.save();
-        clip_inverse(c, &Path::rect(silhouette));
+        c.clip_out(&Path::rect(silhouette));
         let sh = line_outline(
             pt(s + t::ARM_LEAN - tl.dx * 9.0, -t::SLOT_OUT - tl.dy * 9.0),
             pt(s - tl.dx * reach, -tl.dy * reach),
