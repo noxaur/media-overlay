@@ -11,6 +11,7 @@ use std::ffi::{c_void, CString};
 use std::io::{BufRead, Write};
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -39,6 +40,7 @@ struct MediaRemote {
 
 static MR: OnceLock<MediaRemote> = OnceLock::new();
 /// Artwork is sent once per track: the key says which track the last one was for.
+static REFRESH_QUEUED: AtomicBool = AtomicBool::new(false);
 static LAST_ARTWORK_KEY: Mutex<Option<String>> = Mutex::new(None);
 
 fn emit(obj: &Value) {
@@ -137,7 +139,18 @@ unsafe fn snapshot(ptr: *const c_void) -> Snapshot {
     Snapshot { fields, artwork }
 }
 
+/// Asks for the Now Playing state. Notifications arrive in bursts (a track change says four things at once), so
+/// the asking waits for the turn of the main queue that is already queued to run and answers them all once.
 fn refresh() {
+    if !REFRESH_QUEUED.swap(true, Ordering::Relaxed) {
+        DispatchQueue::main().exec_async(|| {
+            REFRESH_QUEUED.store(false, Ordering::Relaxed);
+            fetch();
+        });
+    }
+}
+
+fn fetch() {
     let mr = *MR.get().expect("loaded");
     let q = main_queue();
     let info_block = RcBlock::new(move |dict: *const c_void| {

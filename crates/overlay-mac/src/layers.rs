@@ -28,7 +28,10 @@ struct Entry {
     content: Option<Rect>,
     /// How it was last placed.
     spec: LayerSpec,
+    /// What the native layer was last set to (its size, transform and opacity), so an unchanged one isn't set again.
+    placed: Option<(Rect, Transform3D, f64)>,
     seen: bool,
+    hidden: bool,
 }
 
 pub struct LayerCompositor {
@@ -63,10 +66,9 @@ impl LayerCompositor {
             entry.spec = spec;
             place(entry, root);
         }
-        for e in self.entries.values() {
-            if !e.seen {
-                e.holder.setHidden(true);
-            }
+        for e in self.entries.values_mut().filter(|e| !e.seen && !e.hidden) {
+            e.holder.setHidden(true);
+            e.hidden = true;
         }
         // Stack by draw order. zPosition would move layers in depth and change how the tilt projects.
         if self.stacked != self.order {
@@ -96,7 +98,7 @@ impl LayerCompositor {
             let (Some(entry), Some(img)) = (self.entries.get_mut(d.spec.id), d.image) else { continue };
             crate::draw::set_contents(&entry.layer, img, d.spec.bounds);
             entry.content = Some(d.spec.bounds);
-            if entry.seen || !entry.holder.isHidden() {
+            if entry.seen || !entry.hidden {
                 place(entry, root);
             }
         }
@@ -113,9 +115,11 @@ impl LayerCompositor {
             // Edges of a tilted layer are smoothed instead of crawling.
             layer.setEdgeAntialiasingMask(objc2_quartz_core::CAEdgeAntialiasingMask::all());
             let holder = CALayer::new();
+            // The holder covers the root exactly, so a layer is placed in it as it would be in the root.
+            holder.setFrame(self.root.bounds());
             holder.addSublayer(&layer);
             self.root.addSublayer(&holder);
-            Entry { holder, layer, content: None, spec: spec.clone(), seen: false }
+            Entry { holder, layer, content: None, spec: spec.clone(), placed: None, seen: false, hidden: false }
         });
         entry.seen = true;
         entry
@@ -134,6 +138,15 @@ fn drawn_box(b: Rect) -> Rect {
 fn place(entry: &mut Entry, root: CGRect) {
     let spec = &entry.spec;
     let b = drawn_box(entry.content.unwrap_or(spec.bounds));
+    if entry.hidden {
+        entry.holder.setHidden(false);
+        entry.hidden = false;
+    }
+    let now = (b, spec.transform, spec.opacity);
+    if entry.placed == Some(now) {
+        return;
+    }
+    entry.placed = Some(now);
     // The layer's own bounds are its size; it turns about its centre `c`, which sits at `c` in the scene.
     // M = translate(c) · T · translate(-c) makes position + M(d) land where T(c + d) does, exactly,
     // perspective included (CA adds the position after the divide).
@@ -148,9 +161,6 @@ fn place(entry: &mut Entry, root: CGRect) {
     let flip = Transform3D::scale(1.0, -1.0);
     let m = flip.then(&m).then(&flip);
     let height = root.size.height;
-    // The holder covers the root exactly, so the layer is placed in it as it was in the root.
-    entry.holder.setHidden(false);
-    entry.holder.setFrame(root);
     let l = &entry.layer;
     l.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(b.width, b.height)));
     l.setPosition(CGPoint::new(c.x, height - c.y));

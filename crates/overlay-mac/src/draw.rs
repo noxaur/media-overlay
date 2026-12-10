@@ -58,19 +58,11 @@ thread_local! {
 
 /// Starts the shared renderer, so a Mac without a usable GPU is told so before anything is shown.
 pub fn start() -> Result<String, String> {
-    GPU.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if matches!(*slot, Slot::Untried) {
-            *slot = match Renderer::new() {
-                Ok(r) => Slot::Ready(Box::new(r)),
-                Err(e) => Slot::Off(e),
-            };
-        }
-        match &*slot {
-            Slot::Ready(r) => Ok(r.device_name().to_string()),
-            Slot::Off(e) => Err(e.clone()),
-            Slot::Untried => unreachable!(),
-        }
+    with(|r| Ok(r.device_name().to_string())).ok_or_else(|| {
+        GPU.with(|slot| match &*slot.borrow() {
+            Slot::Off(e) => e.clone(),
+            _ => "the renderer could not start".to_string(),
+        })
     })
 }
 
