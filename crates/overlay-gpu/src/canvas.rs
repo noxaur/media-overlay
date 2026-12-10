@@ -17,6 +17,8 @@ use overlay_draw::{
     Affine, BlendMode, Canvas, Color, FillRule, Font, FontFamily, Image, Material, Paint, Path, PathEl, Shadow, Stop, StrokeStyle,
     TextMetrics,
 };
+use overlay_text::PlacedGlyph;
+
 use crate::flatten::{flatten, max_scale, Poly};
 use crate::irect::IRect;
 use crate::stroke::stroke;
@@ -27,28 +29,6 @@ use crate::device::SamplerKind;
 use crate::frame::{Cmd, DrawRec, Inst, PaintKind, Recording, Sampled, NONE};
 use crate::mem::Texture;
 use crate::pipes::FillBlend;
-
-/// Where recording time goes, with `MO_FRAME_STATS`: flattening and stroking, and cutting into cells.
-pub(crate) mod prof {
-    use std::cell::Cell;
-    thread_local! {
-        pub static ON: bool = std::env::var_os("MO_FRAME_STATS").is_some();
-        pub static FLATTEN: Cell<f64> = const { Cell::new(0.0) };
-        pub static BIN: Cell<f64> = const { Cell::new(0.0) };
-    }
-    pub fn time<R>(which: &'static std::thread::LocalKey<Cell<f64>>, f: impl FnOnce() -> R) -> R {
-        if !ON.with(|o| *o) {
-            return f();
-        }
-        let t = std::time::Instant::now();
-        let r = f();
-        which.with(|c| c.set(c.get() + t.elapsed().as_secs_f64() * 1000.0));
-        r
-    }
-    pub fn take() -> (f64, f64) {
-        (FLATTEN.with(|c| c.replace(0.0)), BIN.with(|c| c.replace(0.0)))
-    }
-}
 
 /// How far a flattened curve may stray from the true one, in device pixels.
 const TOLERANCE: f64 = 0.15;
@@ -133,16 +113,9 @@ impl Target {
     }
 }
 
-/// What a canvas needs to draw a snapshot in a submission of its own.
-pub(crate) struct Side<'a> {
-    pub pipes: &'a crate::pipes::Pipes,
-    pub enc: &'a mut Option<crate::frame::Encoder>,
-}
-
 pub struct GpuCanvas<'a> {
     rec: &'a mut Recording,
     res: &'a mut Resources,
-    side: Option<Side<'a>>,
     scale: f64,
     state: State,
     stack: Vec<State>,
@@ -180,7 +153,6 @@ impl<'a> GpuCanvas<'a> {
         GpuCanvas {
             rec,
             res,
-            side: None,
             scale,
             state: State { ctm, alpha: 1.0, blend: BlendMode::Normal, shadow: None, clip: Clip::new(rect) },
             stack: Vec::new(),
@@ -188,12 +160,6 @@ impl<'a> GpuCanvas<'a> {
             targets: vec![Target { tex: target, rect }],
             print: 0xCBF2_9CE4_8422_2325,
         }
-    }
-
-    /// Lets `snapshot` work: it draws in a submission of its own, run there and then.
-    pub(crate) fn with_side(mut self, side: Side<'a>) -> Self {
-        self.side = Some(side);
-        self
     }
 
     /// Narrows what may be drawn on (a layer's content area, inside its transparent border).
@@ -384,12 +350,8 @@ impl<'a> GpuCanvas<'a> {
             BlendMode::SourceAtop => FillBlend::SourceAtop,
             BlendMode::Multiply => FillBlend::Multiply,
             BlendMode::Copy => FillBlend::Copy,
-            other => {
-                self.res.warn_blend(&format!("{other:?}"));
-                FillBlend::Normal
-            }
         };
-        if matches!(b, FillBlend::Multiply | FillBlend::Copy) && !self.res.dual_source {
+        if matches!(b, FillBlend::Multiply | FillBlend::Copy) && !self.res.gpu.dual_source {
             self.res.warn_blend(&format!("{b:?} (no dual-source blending on this GPU)"));
             return FillBlend::Normal;
         }
@@ -468,7 +430,7 @@ impl<'a> GpuCanvas<'a> {
             return;
         }
         let all = blend == FillBlend::DestIn;
-        let Some(grid) = prof::time(&prof::BIN, || cells::bin(polys, region, all, &mut self.rec.data)) else {
+        let Some(grid) = cells::bin(polys, region, all, &mut self.rec.data) else {
             return;
         };
         self.emit(spec, blend, rule, Some(grid), None, grid.area);
@@ -697,10 +659,8 @@ fn device_rect(t: &Affine, r: Rect) -> IRect {
 /// The rectangle of whole pixels `polys` covers exactly, when they are one pixel-aligned rectangle.
 fn pixel_rect(polys: &[Poly]) -> Option<IRect> {
     let [p] = polys else { return None };
-    let mut pts: Vec<Point> = p.pts.clone();
-    if pts.len() == 5 && pts[0] == pts[4] {
-        pts.pop();
-    }
+    // Four corners, the first perhaps repeated at the end.
+    let pts = if p.pts.len() == 5 && p.pts[0] == p.pts[4] { &p.pts[..4] } else { &p.pts[..] };
     if pts.len() != 4 {
         return None;
     }
@@ -746,7 +706,7 @@ impl Canvas for GpuCanvas<'_> {
 
     fn clip(&mut self, path: &Path, rule: FillRule) {
         let old = self.state.clip.clone();
-        let polys = prof::time(&prof::FLATTEN, || flatten(path, &self.state.ctm, TOLERANCE));
+        let polys = flatten(path, &self.state.ctm, TOLERANCE);
         // Rectangles on whole pixels just shrink the clip rectangle.
         if path.els.len() <= 6 {
             if let Some(r) = pixel_rect(&polys) {
@@ -754,7 +714,7 @@ impl Canvas for GpuCanvas<'_> {
                 return;
             }
         }
-        match prof::time(&prof::BIN, || cells::bin(&polys, old.rect, false, &mut self.rec.data)) {
+        match cells::bin(&polys, old.rect, false, &mut self.rec.data) {
             Some(g) => {
                 let rect = g.area.intersect(&old.rect);
                 let entry = [g.x0 as u32, g.y0 as u32, g.area.width() as u32, g.area.height() as u32, g.first, (rule == FillRule::EvenOdd) as u32];
@@ -765,15 +725,15 @@ impl Canvas for GpuCanvas<'_> {
         }
     }
 
-    fn clip_out(&mut self, path: &Path, rule: FillRule) {
+    fn clip_out(&mut self, path: &Path) {
         let old = self.state.clip.clone();
         if old.rect.is_empty() {
             return;
         }
-        let polys = prof::time(&prof::FLATTEN, || flatten(path, &self.state.ctm, TOLERANCE));
-        if let Some(g) = prof::time(&prof::BIN, || cells::bin(&polys, old.rect, false, &mut self.rec.data)) {
-            let entry = [g.x0 as u32, g.y0 as u32, g.area.width() as u32, g.area.height() as u32, g.first, (rule == FillRule::EvenOdd) as u32 | 2];
-            let print = !path_print(path, &self.state.ctm, rule);
+        let polys = flatten(path, &self.state.ctm, TOLERANCE);
+        if let Some(g) = cells::bin(&polys, old.rect, false, &mut self.rec.data) {
+            let entry = [g.x0 as u32, g.y0 as u32, g.area.width() as u32, g.area.height() as u32, g.first, 3];
+            let print = !path_print(path, &self.state.ctm, FillRule::EvenOdd);
             self.state.clip = old.with(old.rect, entry, print);
         }
     }
@@ -783,7 +743,7 @@ impl Canvas for GpuCanvas<'_> {
         self.note_path(path);
         self.note(rule as u64);
         self.note_paint(paint);
-        let polys = prof::time(&prof::FLATTEN, || flatten(path, &self.state.ctm, TOLERANCE));
+        let polys = flatten(path, &self.state.ctm, TOLERANCE);
         self.paint_polys(&polys, rule, paint);
     }
 
@@ -792,15 +752,11 @@ impl Canvas for GpuCanvas<'_> {
         self.note_path(path);
         self.note_f(style.width);
         self.note(style.cap as u64 * 7 + style.join as u64);
-        if let Some((d, ph)) = &style.dash {
-            self.notes(d);
-            self.note_f(*ph);
-        }
         self.note_paint(paint);
         let ctm = self.state.ctm;
         let tol = TOLERANCE / max_scale(&ctm).max(1e-9);
-        let user = prof::time(&prof::FLATTEN, || flatten(path, &Affine::IDENTITY, tol));
-        let mut outline = prof::time(&prof::FLATTEN, || stroke(&user, style, tol));
+        let user = flatten(path, &Affine::IDENTITY, tol);
+        let mut outline = stroke(&user, style, tol);
         for p in &mut outline {
             for q in &mut p.pts {
                 *q = ctm.apply(*q);
@@ -915,7 +871,7 @@ impl Canvas for GpuCanvas<'_> {
             Some(p) => Some(p),
             None => {
                 let pad = (sigma * 3.0).ceil() as i32 + 1;
-                let polys = prof::time(&prof::FLATTEN, || flatten(path, &local, TOLERANCE));
+                let polys = flatten(path, &local, TOLERANCE);
                 let whole = cells::bounds(&polys).outset(pad);
                 // Too big to keep whole: only what can show is blurred, and not kept.
                 let keep = whole.width() <= 4096 && whole.height() <= 4096;
@@ -958,7 +914,7 @@ impl Canvas for GpuCanvas<'_> {
         let Some(inv) = ctm.invert() else { return };
         // Device pixels to the image's 0...1 square.
         let to_uv = inv.then(Affine::translate(-dst.x, -dst.y)).then(Affine::scale(1.0 / dst.width, 1.0 / dst.height));
-        let polys = prof::time(&prof::FLATTEN, || flatten(&Path::rect(dst), &ctm, TOLERANCE));
+        let polys = flatten(&Path::rect(dst), &ctm, TOLERANCE);
         let b = cells::bounds(&polys).intersect(&self.state.clip.rect);
         if b.is_empty() {
             return;
@@ -977,7 +933,7 @@ impl Canvas for GpuCanvas<'_> {
     }
 
     fn measure_text(&mut self, text: &str, font: &Font) -> TextMetrics {
-        crate::text::measure(text, font)
+        overlay_text::measure(text, font)
     }
 
     fn draw_text(&mut self, text: &str, font: &Font, origin: Point, color: Color) {
@@ -995,15 +951,20 @@ impl Canvas for GpuCanvas<'_> {
         };
         self.notes(&[font.size, origin.x, origin.y, color.r, color.g, color.b, color.a]);
         self.note(family * 1000 + font.weight as u64 * 2 + font.monospaced_digits as u64);
-        let run = crate::text::layout(text, font);
-        if run.outline.is_empty() && run.bitmaps.is_empty() {
-            return;
-        }
+        // Glyph outlines are filled like any other shape; colour glyphs (emoji) come as pictures.
         let at = Affine::translate(origin.x, origin.y).then(self.state.ctm);
-        let polys = prof::time(&prof::FLATTEN, || flatten(&run.outline, &at, TOLERANCE));
+        let (mut polys, mut bitmaps) = (Vec::new(), Vec::new());
+        for g in &overlay_text::shape(text, font).glyphs {
+            match g {
+                PlacedGlyph::Outline { path, pen, size } => {
+                    polys.extend(flatten(path, &Affine::scale(*size, *size).then(Affine::translate(pen.x, pen.y)).then(at), TOLERANCE));
+                }
+                PlacedGlyph::Bitmap { image, rect } => bitmaps.push((image.clone(), Rect::new(rect.x + origin.x, rect.y + origin.y, rect.width, rect.height))),
+            }
+        }
         let mut bounds = cells::bounds(&polys);
-        for (_, r) in &run.bitmaps {
-            bounds = bounds.union(&self.device_rect(Rect::new(r.x + origin.x, r.y + origin.y, r.width, r.height)));
+        for (_, r) in &bitmaps {
+            bounds = bounds.union(&self.device_rect(*r));
         }
         let bounds = bounds.intersect(&self.state.clip.rect);
         if bounds.is_empty() {
@@ -1012,8 +973,8 @@ impl Canvas for GpuCanvas<'_> {
         self.shadowed(bounds, |c| {
             let spec = PaintSpec { rec: DrawRec { color: premul(color, c.state.alpha), ..DrawRec::default() }, tex: None };
             c.fill_blended(&polys, FillRule::NonZero, spec);
-            for (img, r) in &run.bitmaps {
-                c.draw_image(img, Rect::new(r.x + origin.x, r.y + origin.y, r.width, r.height));
+            for (img, r) in &bitmaps {
+                c.draw_image(img, *r);
             }
         });
     }
@@ -1021,7 +982,6 @@ impl Canvas for GpuCanvas<'_> {
     /// Drawn on the GPU in a submission of its own and read back: the caller wants pixels it can keep.
     /// That waits for the GPU, so it's for pictures made once and kept (the label's print, per track).
     fn snapshot(&mut self, width: f64, height: f64, draw: &mut dyn FnMut(&mut dyn Canvas)) -> Option<Image> {
-        let side = self.side.as_mut()?;
         let (w, h) = ((width * self.scale).ceil().clamp(1.0, 4096.0) as u32, (height * self.scale).ceil().clamp(1.0, 4096.0) as u32);
         let mut rec = Recording::default();
         let target = Texture::new(&self.res.gpu, w, h, crate::mem::Kind::Target, false).ok()?;
@@ -1035,10 +995,7 @@ impl Canvas for GpuCanvas<'_> {
         self.res.nested = false;
         self.res.tables = tables;
         let buf = rec.read_back(&self.res.gpu, target).ok()?;
-        if side.enc.is_none() {
-            *side.enc = crate::frame::Encoder::new(&self.res.gpu).ok();
-        }
-        side.enc.as_mut()?.run(side.pipes, rec).ok()?;
+        self.res.side()?.run(rec).ok()?;
         Some(buf.image(w, h))
     }
 

@@ -56,10 +56,9 @@ impl Buffer {
 
     /// The first `w × h` RGBA pixels, as a picture.
     pub fn image(&self, w: u32, h: u32) -> Image {
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        assert!(px.len() as u64 <= self.size);
-        unsafe { std::ptr::copy_nonoverlapping(self.ptr, px.as_mut_ptr(), px.len()) }
-        Image::from_premultiplied(w, h, px)
+        let n = (w * h * 4) as usize;
+        assert!(n as u64 <= self.size);
+        Image::from_premultiplied(w, h, unsafe { std::slice::from_raw_parts(self.ptr, n) }.to_vec())
     }
 }
 
@@ -103,18 +102,12 @@ pub struct Texture {
     pub(crate) export: Option<crate::dmabuf::Export>,
 }
 
-thread_local! {
-    /// Images made, for the frame stats.
-    pub(crate) static CREATED: Cell<u32> = const { Cell::new(0) };
-}
-
 pub(crate) fn mip_levels(w: u32, h: u32) -> u32 {
     32 - w.max(h).max(1).leading_zeros()
 }
 
 impl Texture {
     pub fn new(gpu: &Rc<Gpu>, width: u32, height: u32, kind: Kind, mips: bool) -> Result<Rc<Texture>, String> {
-        CREATED.with(|c| c.set(c.get() + 1));
         let (width, height) = (width.clamp(1, 8192), height.clamp(1, 8192));
         let format = match kind {
             Kind::Target => vk::Format::R16G16B16A16_SFLOAT,

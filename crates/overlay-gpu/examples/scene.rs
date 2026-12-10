@@ -1,7 +1,6 @@
-//! The overlay drawn by the GPU renderer, and optionally set beside another picture of it.
-//!   cargo run --release -p overlay-gpu --example scene -- [out-prefix [other.png]]   writes <prefix>-gpu.png; given
-//!       another picture (tests/reference/scene-vinyl.png, another GPU's), also <prefix>-diff.png and -side.png
-//!   ... --example scene -- --bench                                                     times frames the way the app draws them
+//! The overlay drawn by the GPU renderer.
+//!   cargo run --release -p overlay-gpu --example scene -- [out-prefix]   writes <prefix>-gpu.png
+//!   ... --example scene -- --bench                                       times frames the way the app draws them
 //! Environment: MO_FLAG_vinyl=0 for the CD, MO_SCALE (default 2), MO_TILT="x,y" (degrees), MO_PICTURE=1.
 
 use std::rc::Rc;
@@ -57,34 +56,6 @@ fn main() {
     let gpu = gpu_frame(&mut r, &m, size, scale).expect("a first frame");
     gpu.write_png(std::path::Path::new(&format!("{prefix}-gpu.png"))).unwrap();
     println!("wrote {prefix}-gpu.png");
-    if let Some(path) = args.get(1) {
-        let other = load(path);
-        assert_eq!((other.width, other.height), (gpu.width, gpu.height), "{path} is a different size");
-        // The difference, amplified 4×, on black.
-        let deltas = || gpu.pixels.iter().zip(other.pixels.iter()).map(|(a, b)| a.abs_diff(*b));
-        let (sum, max) = (deltas().map(u64::from).sum::<u64>(), deltas().max().unwrap_or(0));
-        let diff = deltas().enumerate().map(|(i, d)| if i % 4 == 3 { 255 } else { d.saturating_mul(4) }).collect();
-        Image::from_premultiplied(gpu.width, gpu.height, diff).write_png(std::path::Path::new(&format!("{prefix}-diff.png"))).unwrap();
-        println!("mean |gpu - other| {:.3}/255, max {max}/255; wrote {prefix}-{{diff,side}}.png", sum as f64 / gpu.pixels.len() as f64);
-        // Side by side on grey (GPU left, the other right), cropped to MO_CROP="x,y,w,h" (pixels) when given.
-        let crop: Vec<u32> = std::env::var("MO_CROP").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
-        let (cx, cy, cw, ch) = if crop.len() == 4 { (crop[0], crop[1], crop[2], crop[3]) } else { (0, 0, gpu.width, gpu.height) };
-        let mut side = vec![0u8; (cw * 2 * ch * 4) as usize];
-        for (k, img) in [&gpu, &other].into_iter().enumerate() {
-            for y in 0..ch {
-                for x in 0..cw {
-                    let s = (((cy + y) * img.width + cx + x) * 4) as usize;
-                    let d = ((y * cw * 2 + x + k as u32 * cw) * 4) as usize;
-                    let a = img.pixels[s + 3] as u32;
-                    for c in 0..3 {
-                        side[d + c] = (img.pixels[s + c] as u32 + 128 * (255 - a) / 255).min(255) as u8;
-                    }
-                    side[d + 3] = 255;
-                }
-            }
-        }
-        Image::from_premultiplied(cw * 2, ch, side).write_png(std::path::Path::new(&format!("{prefix}-side.png"))).unwrap();
-    }
     // A second frame of the same model changes nothing, so nothing is drawn or shown.
     assert!(gpu_frame(&mut r, &m, size, scale).is_none(), "an unchanged frame should produce no picture");
 }
@@ -103,18 +74,4 @@ fn bench(r: &mut Renderer, size: Size, scale: f64) {
     }
     let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
     println!("{n} frames at {}×{} @{scale}x: {ms:.2} ms a frame (with read-back), {shown} shown", size.width, size.height);
-}
-
-/// A PNG as premultiplied pixels.
-fn load(path: &str) -> Image {
-    let png = image::open(path).unwrap_or_else(|e| panic!("{path}: {e}")).into_rgba8();
-    let (w, h) = png.dimensions();
-    let mut px = png.into_raw();
-    for p in px.as_chunks_mut::<4>().0 {
-        let a = p[3] as u32;
-        for c in &mut p[..3] {
-            *c = ((*c as u32 * a + 127) / 255) as u8;
-        }
-    }
-    Image::from_premultiplied(w, h, px)
 }

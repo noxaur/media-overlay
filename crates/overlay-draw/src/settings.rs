@@ -4,7 +4,7 @@
 //! toggle in, the knob rolling, the reset glyph popping in, button presses) live in the view and advance in
 //! `draw`. Redraw while `animating()`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
@@ -19,7 +19,7 @@ use crate::sketch::{self, lap, Palette, Presses, Spr, Tween};
 
 pub const WIDTH: f64 = 340.0;
 /// Space the window's title bar takes above the page (the traffic lights float over it).
-pub const TITLE_BAR: f64 = 28.0;
+const TITLE_BAR: f64 = 28.0;
 const PAD_X: f64 = 20.0;
 const PAD_TOP: f64 = 34.0;
 const PAD_BOTTOM: f64 = 16.0;
@@ -38,6 +38,7 @@ pub enum Hit {
     ResetAll,
 }
 
+#[derive(Clone)]
 struct RowLayout {
     flag: FeatureFlag,
     seed: u64,
@@ -87,6 +88,8 @@ pub struct SettingsView {
     last: Option<Instant>,
     /// Width of "Reset all" in the hand font, measured at the first draw (a guess until then).
     reset_text_w: Cell<f64>,
+    /// The layout for what the flags and `reset_text_w` were when it was made (see `flag_state`).
+    cached: RefCell<Option<(u64, Rc<Layout>)>>,
 }
 
 impl SettingsView {
@@ -98,6 +101,7 @@ impl SettingsView {
             down: None,
             last: None,
             reset_text_w: Cell::new(68.0),
+            cached: RefCell::new(None),
         };
         // Start at rest, showing the flags as they are.
         v.sync();
@@ -118,26 +122,6 @@ impl SettingsView {
             r.knob.step(dt);
         }
         self.press.step(dt);
-    }
-
-    /// The tooltip for what is under `p`, if any.
-    pub fn tooltip_at(&self, p: overlay_core::Point) -> Option<String> {
-        let lay = self.layout();
-        for r in &lay.rows {
-            if !r.rect.contains(p) {
-                continue;
-            }
-            if !r.enabled {
-                return Some(format!("Only on {}", r.flag.platform_label()));
-            }
-            if r.changed && r.reset.contains(p) {
-                return Some(format!("Back to {}", if r.flag.default_value { "on" } else { "off" }));
-            }
-            if r.locked && r.toggle.contains(p) {
-                return Some(format!("Set by MO_FLAG_{} for this run", r.flag.id));
-            }
-        }
-        None
     }
 
     /// What a press at `p` would land on.
@@ -162,7 +146,30 @@ impl SettingsView {
 
     // MARK: layout
 
-    fn layout(&self) -> Layout {
+    /// Everything the layout depends on, folded to a number: each flag's state and the width of "Reset all".
+    fn flag_state(&self) -> u64 {
+        let bits = FeatureFlag::ALL.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, f| {
+            let (on, changed, locked) = (self.flags.is_on(*f), self.flags.is_changed(*f), self.flags.is_locked(*f));
+            (h ^ ((on as u64) << 2 | (changed as u64) << 1 | locked as u64)).wrapping_mul(0x0100_0000_01B3)
+        });
+        bits ^ self.reset_text_w.get().to_bits().rotate_left(17)
+    }
+
+    /// The page's layout, kept until a flag or the text width changes (it is asked for several times a frame).
+    fn layout(&self) -> Rc<Layout> {
+        let state = self.flag_state();
+        let mut cached = self.cached.borrow_mut();
+        match &*cached {
+            Some((s, lay)) if *s == state => lay.clone(),
+            _ => {
+                let lay = Rc::new(self.build_layout());
+                *cached = Some((state, lay.clone()));
+                lay
+            }
+        }
+    }
+
+    fn build_layout(&self) -> Layout {
         let flags = &self.flags;
         let here = flags.available();
         let agnostic: Vec<FeatureFlag> = here.iter().copied().filter(|f| f.is_platform_agnostic()).collect();
@@ -449,7 +456,7 @@ mod tests {
     }
 
     fn row(v: &SettingsView, f: FeatureFlag) -> RowLayout {
-        v.layout().rows.into_iter().find(|r| r.flag == f).unwrap()
+        v.layout().rows.iter().find(|r| r.flag == f).unwrap().clone()
     }
 
     fn click(v: &mut SettingsView, p: overlay_core::Point) {
@@ -525,13 +532,11 @@ mod tests {
         let mut v = view(&[("MO_FLAG_scribble", "1")]);
         let r = row(&v, FeatureFlag::SCRIBBLE);
         assert_eq!(v.hit_test(r.toggle.center()), None);
-        assert_eq!(v.tooltip_at(r.toggle.center()).unwrap(), "Set by MO_FLAG_scribble for this run");
         let e = row(&v, FeatureFlag::HYPRLAND_RULES);
         assert!(!e.enabled);
         assert_eq!(v.hit_test(e.toggle.center()), None);
         click(&mut v, e.toggle.center());
         assert!(!v.flags.is_on(FeatureFlag::HYPRLAND_RULES));
-        assert_eq!(v.tooltip_at(e.rect.center()).unwrap(), "Only on Linux");
     }
 
     #[test]

@@ -366,12 +366,6 @@ impl MenubarPanel {
             ViewEvent::Hover(_) => Response::default(),
         }
     }
-
-    /// Where the "Open app" corner button is (its centre), for a tooltip. None when hidden.
-    pub fn app_button(&self, m: &Model) -> Option<Point> {
-        m.deck.media.app_name()?;
-        Some(geometry().open.center())
-    }
 }
 
 // MARK: SF Symbols, as paths
@@ -591,10 +585,7 @@ mod tests {
     fn open_button_needs_a_player() {
         let (m, _) = model("Song", None);
         let p = MenubarPanel::new();
-        assert_eq!(p.app_button(&m), None);
         assert_eq!(p.hit_test(geometry().open.center(), &m), None);
-        let (m, _) = model("Song", Some("Spotify"));
-        assert_eq!(p.app_button(&m), Some(geometry().open.center()));
     }
 
     #[test]

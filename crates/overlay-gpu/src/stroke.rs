@@ -21,14 +21,6 @@ pub fn stroke(polys: &[Poly], style: &StrokeStyle, tol: f64) -> Vec<Poly> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let dashed;
-    let polys = match &style.dash {
-        Some((lengths, phase)) if lengths.iter().any(|l| *l > 0.0) && lengths.iter().all(|l| *l >= 0.0) => {
-            dashed = dash(polys, lengths, *phase);
-            &dashed[..]
-        }
-        _ => polys,
-    };
     let s = Stroker { hw, cap: style.cap, join: style.join, tol: tol.max(1e-4) };
     for p in polys {
         s.poly(p, &mut out);
@@ -59,7 +51,7 @@ impl Stroker {
             }
         }
         if pts.len() < 2 {
-            // A dot: only round and square caps draw anything.
+            // A dot: only a round cap draws anything.
             if let Some(&c) = pts.first() {
                 self.dot(c, out);
             }
@@ -130,10 +122,6 @@ impl Stroker {
             return;
         }
         match self.join {
-            LineJoin::Bevel => {
-                out.push(a);
-                out.push(b);
-            }
             LineJoin::Miter => {
                 let (nx, ny) = ((-d0.1 - d1.1) / 2.0, (d0.0 + d1.0) / 2.0);
                 let len2 = nx * nx + ny * ny;
@@ -174,36 +162,19 @@ impl Stroker {
 
     /// The end of a line at `p`, travelling in direction `d`: from the left side round to the right.
     fn cap(&self, p: Point, d: (f64, f64), out: &mut Vec<Point>) {
-        let hw = self.hw;
-        let l = off(p, d, hw);
-        let r = pt(2.0 * p.x - l.x, 2.0 * p.y - l.y);
-        match self.cap {
-            LineCap::Butt => {}
-            LineCap::Square => {
-                out.push(pt(l.x + d.0 * hw, l.y + d.1 * hw));
-                out.push(pt(r.x + d.0 * hw, r.y + d.1 * hw));
-            }
-            LineCap::Round => {
-                let a0 = (l.y - p.y).atan2(l.x - p.x);
-                // The left side sits 90° counterclockwise of the direction of travel: turn back through it to the right.
-                self.arc(p, a0, a0 - std::f64::consts::PI, out);
-            }
+        if self.cap == LineCap::Round {
+            let l = off(p, d, self.hw);
+            let a0 = (l.y - p.y).atan2(l.x - p.x);
+            // The left side sits 90° counterclockwise of the direction of travel: turn back through it to the right.
+            self.arc(p, a0, a0 - std::f64::consts::PI, out);
         }
     }
 
     fn dot(&self, c: Point, out: &mut Vec<Poly>) {
-        let hw = self.hw;
-        match self.cap {
-            LineCap::Butt => {}
-            LineCap::Square => out.push(Poly {
-                pts: vec![pt(c.x - hw, c.y - hw), pt(c.x + hw, c.y - hw), pt(c.x + hw, c.y + hw), pt(c.x - hw, c.y + hw)],
-                closed: true,
-            }),
-            LineCap::Round => {
-                let mut pts = vec![pt(c.x + hw, c.y)];
-                self.arc(c, 0.0, std::f64::consts::TAU, &mut pts);
-                out.push(Poly { pts, closed: true });
-            }
+        if self.cap == LineCap::Round {
+            let mut pts = vec![pt(c.x + self.hw, c.y)];
+            self.arc(c, 0.0, std::f64::consts::TAU, &mut pts);
+            out.push(Poly { pts, closed: true });
         }
     }
 }
@@ -221,63 +192,6 @@ fn dir(a: Point, b: Point) -> (f64, f64) {
 /// `p` moved `hw` to the left of direction `d`.
 fn off(p: Point, d: (f64, f64), hw: f64) -> Point {
     pt(p.x - d.1 * hw, p.y + d.0 * hw)
-}
-
-/// Cuts polylines into dashes: `lengths` alternate on and off, starting `phase` into the pattern.
-pub fn dash(polys: &[Poly], lengths: &[f64], phase: f64) -> Vec<Poly> {
-    let total: f64 = lengths.iter().sum();
-    let mut out = Vec::new();
-    if total <= 0.0 {
-        return polys.to_vec();
-    }
-    for p in polys {
-        let mut pts = p.pts.clone();
-        if p.closed && !pts.is_empty() {
-            pts.push(pts[0]);
-        }
-        // Where in the pattern this subpath starts (every subpath starts at the phase, as in Core Graphics).
-        let mut idx = 0;
-        let mut left = lengths[0];
-        let mut skip = phase.rem_euclid(total);
-        while skip > 0.0 {
-            if skip >= left {
-                skip -= left;
-                idx = (idx + 1) % lengths.len();
-                left = lengths[idx];
-            } else {
-                left -= skip;
-                skip = 0.0;
-            }
-        }
-        let mut on = idx % 2 == 0;
-        let mut cur: Vec<Point> = if on { vec![pts[0]] } else { Vec::new() };
-        for w in pts.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let seg = a.distance(b);
-            let mut t = 0.0;
-            while seg - t > left {
-                t += left;
-                let q = pt(a.x + (b.x - a.x) * t / seg, a.y + (b.y - a.y) * t / seg);
-                if on {
-                    cur.push(q);
-                    out.push(Poly { pts: std::mem::take(&mut cur), closed: false });
-                } else {
-                    cur = vec![q];
-                }
-                on = !on;
-                idx = (idx + 1) % lengths.len();
-                left = lengths[idx];
-            }
-            left -= seg - t;
-            if on {
-                cur.push(b);
-            }
-        }
-        if on && !cur.is_empty() {
-            out.push(Poly { pts: cur, closed: false });
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -335,16 +249,5 @@ mod tests {
         let samples = (0..16 * 4).flat_map(|i| (0..16 * 4).map(move |j| ((i as f64 + 0.5) / n, (j as f64 + 0.5) / n)));
         let total = samples.filter(|&(x, y)| winding(x, y) != 0).count() as f64 / (n * n);
         assert_eq!(total, 80.0);
-    }
-
-    #[test]
-    fn dashes_split_a_line() {
-        let line = Poly { pts: vec![pt(0.0, 0.0), pt(10.0, 0.0)], closed: false };
-        let d = dash(&[line], &[2.0, 3.0], 0.0);
-        assert_eq!(d.len(), 2);
-        assert_eq!(d[0].pts, vec![pt(0.0, 0.0), pt(2.0, 0.0)]);
-        assert_eq!(d[1].pts, vec![pt(5.0, 0.0), pt(7.0, 0.0)]);
-        let d = dash(&[Poly { pts: vec![pt(0.0, 0.0), pt(10.0, 0.0)], closed: false }], &[2.0, 3.0], 1.0);
-        assert_eq!(d[0].pts, vec![pt(0.0, 0.0), pt(1.0, 0.0)]);
     }
 }

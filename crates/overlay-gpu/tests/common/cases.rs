@@ -73,7 +73,7 @@ pub fn cases() -> Vec<Case> {
     });
     add(&mut cases, "clip-out", 0.4, |c| {
         c.save();
-        c.clip_out(&Path::circle(pt(60.0, 45.0), 20.0), FillRule::EvenOdd);
+        c.clip_out(&Path::circle(pt(60.0, 45.0), 20.0));
         c.fill(&Path::circle(pt(60.0, 45.0), 40.0), FillRule::NonZero, &Paint::Solid(Color::BLACK));
         c.restore();
     });

@@ -1,7 +1,7 @@
 //! Media Overlay's GPU renderer: overlay-draw's `Canvas` and `Compositor` on Vulkan.
 //!
-//! - `flatten` and `stroke` turn curves and strokes into polygons, and `text` lays out a line (with
-//!   overlay-text) as glyph outlines to fill like any other shape: this part runs on the CPU.
+//! - `flatten` and `stroke` turn curves and strokes into polygons (and `canvas` sets a line of text, laid out
+//!   by overlay-text, as glyph outlines to fill like any other shape): this part runs on the CPU.
 //! - `cells` cuts paths into cells so the fill shader can work out exact area coverage per pixel, with no
 //!   stencil and no multisampling, in one pass per target.
 //! - `canvas` records a `Canvas`'s calls as draws: gradients, pictures and the record's vinyl (a
@@ -26,7 +26,6 @@ mod mem;
 mod pipes;
 mod renderer;
 mod stroke;
-mod text;
 
 #[cfg(target_os = "linux")]
 pub mod dmabuf;

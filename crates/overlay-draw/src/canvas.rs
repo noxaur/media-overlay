@@ -131,14 +131,8 @@ pub trait Canvas {
     fn concat(&mut self, t: Affine);
 
     fn clip(&mut self, path: &Path, rule: FillRule);
-    /// Clips to everything outside `path` (filled with `rule`).
-    fn clip_out(&mut self, path: &Path, rule: FillRule) {
-        let mut all = Path::rect(Rect::new(-1e5, -1e5, 2e5, 2e5));
-        // The big rectangle wound the other way round from any shape, so with even-odd the shape is a hole.
-        all.add_path(path);
-        let _ = rule;
-        self.clip(&all, FillRule::EvenOdd);
-    }
+    /// Clips to everything outside `path` (SwiftUI's `clip(to:, options: .inverse)`, filled even-odd).
+    fn clip_out(&mut self, path: &Path);
     fn fill(&mut self, path: &Path, rule: FillRule, paint: &Paint);
     fn stroke(&mut self, path: &Path, style: &StrokeStyle, paint: &Paint);
 
@@ -154,10 +148,7 @@ pub trait Canvas {
     fn end_layer(&mut self);
 
     /// `begin_layer`, for a group that only covers `bounds` (scene points): backends can allocate just that much.
-    fn begin_layer_in(&mut self, alpha: f64, blend: BlendMode, bounds: Rect) {
-        let _ = bounds;
-        self.begin_layer(alpha, blend)
-    }
+    fn begin_layer_in(&mut self, alpha: f64, blend: BlendMode, bounds: Rect);
 
     /// `path` filled with `color` and blurred by `radius` points (SwiftUI's `.blur(radius:)` on a shape).
     /// Draws what `draw` draws as one picture the canvas may keep and stamp again whenever the same `key`
@@ -177,15 +168,10 @@ pub trait Canvas {
 
     /// Draws `draw` offscreen into a transparent `width`×`height` point image at this canvas's pixel scale,
     /// so a costly drawing that rarely changes can be cached and stamped each frame. None when the backend can't.
-    fn snapshot(&mut self, width: f64, height: f64, draw: &mut dyn FnMut(&mut dyn Canvas)) -> Option<Image> {
-        let _ = (width, height, draw);
-        None
-    }
+    fn snapshot(&mut self, width: f64, height: f64, draw: &mut dyn FnMut(&mut dyn Canvas)) -> Option<Image>;
 
     /// Backing pixels per point (2 on Retina), for detail that should match the screen.
-    fn pixel_scale(&self) -> f64 {
-        1.0
-    }
+    fn pixel_scale(&self) -> f64;
 
     // Conveniences.
 
@@ -198,12 +184,6 @@ pub trait Canvas {
     /// Clockwise on screen.
     fn rotate(&mut self, angle: f64) {
         self.concat(Affine::rotate(angle))
-    }
-    fn fill_path(&mut self, path: &Path, paint: impl Into<Paint>)
-    where
-        Self: Sized,
-    {
-        self.fill(path, FillRule::NonZero, &paint.into())
     }
 }
 

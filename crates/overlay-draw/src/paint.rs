@@ -248,6 +248,43 @@ impl Paint {
     }
 }
 
+/// An opaque grey.
+pub fn gray(w: f64) -> Color {
+    Color::white(w, 1.0)
+}
+
+pub fn black(a: f64) -> Color {
+    Color::BLACK.opacity(a)
+}
+
+pub fn white(a: f64) -> Color {
+    Color::WHITE.opacity(a)
+}
+
+/// SwiftUI's `.clear` is transparent black, but the gradients here fade a colour out; fading to the same
+/// colour at zero alpha keeps the middle of the ramp from going grey.
+pub fn clear_of(c: Color) -> Color {
+    Color { a: 0.0, ..c }
+}
+
+/// A gradient of `colors` evenly spaced from `start` to `end`.
+pub fn lin(start: Point, end: Point, colors: &[Color]) -> Paint {
+    Paint::Linear { start, end, stops: even_stops(colors) }
+}
+
+/// Evenly spaced `colors` from the centre out to `end_radius`.
+pub fn radial(center: Point, end_radius: f64, colors: &[Color]) -> Paint {
+    Paint::Radial { center, start_radius: 0.0, end_radius, stops: even_stops(colors) }
+}
+
+pub fn conic(center: Point, angle: f64, colors: &[Color]) -> Paint {
+    Paint::Conic { center, angle, stops: even_stops(colors) }
+}
+
+pub fn circle(cx: f64, cy: f64, r: f64) -> Path {
+    Path::circle(pt(cx, cy), r)
+}
+
 // MARK: blending
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -255,12 +292,6 @@ pub enum BlendMode {
     Normal,
     Multiply,
     Screen,
-    Overlay,
-    Darken,
-    Lighten,
-    ColorDodge,
-    SoftLight,
-    HardLight,
     /// Adds the colours (SwiftUI's `.plusLighter`).
     PlusLighter,
     /// Keeps what's underneath only where the new drawing is (alpha masks).
@@ -283,14 +314,12 @@ pub enum FillRule {
 pub enum LineCap {
     Butt,
     Round,
-    Square,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineJoin {
     Miter,
     Round,
-    Bevel,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -298,16 +327,14 @@ pub struct StrokeStyle {
     pub width: f64,
     pub cap: LineCap,
     pub join: LineJoin,
-    /// Dash lengths and the phase to start at.
-    pub dash: Option<(Vec<f64>, f64)>,
 }
 
 impl StrokeStyle {
     pub fn new(width: f64) -> StrokeStyle {
-        StrokeStyle { width, cap: LineCap::Butt, join: LineJoin::Miter, dash: None }
+        StrokeStyle { width, cap: LineCap::Butt, join: LineJoin::Miter }
     }
     pub fn round(width: f64) -> StrokeStyle {
-        StrokeStyle { width, cap: LineCap::Round, join: LineJoin::Round, dash: None }
+        StrokeStyle { width, cap: LineCap::Round, join: LineJoin::Round }
     }
 }
 

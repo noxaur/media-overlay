@@ -27,7 +27,7 @@ use crate::canvas::{mix, GpuCanvas};
 use crate::device::Gpu;
 use crate::frame::{Cmd, Encoder, Recording, Step};
 use crate::mem::{Buffer, Kind, Texture};
-use crate::pipes::{FillBlend, Pipes};
+use crate::pipes::Pipes;
 
 /// Where finished frames go.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,7 +60,7 @@ struct Layer {
     seen: bool,
 }
 
-/// A layer's pixels as `Renderer::collect` (or `layers`) hands them back.
+/// A layer's pixels as `Renderer::collect` hands them back.
 pub struct DrawnLayer {
     /// The layer as it was when these pixels were drawn: its bounds are what they cover.
     pub spec: LayerSpec,
@@ -95,7 +95,8 @@ struct Slot {
     busy: Arc<AtomicBool>,
 }
 
-/// With `MO_FRAME_STATS` set: frames built and shown, layers drawn, and CPU time spent recording, every two seconds.
+/// With `MO_FRAME_STATS` set: frames built and shown, what each layer costs to draw, and the time spent
+/// recording and waiting for the GPU, every two seconds.
 #[derive(Default)]
 struct Stats {
     since: Option<std::time::Instant>,
@@ -124,10 +125,7 @@ fn pixels(width: f64, height: f64, scale: f64) -> (f64, u32, u32) {
 
 pub struct Renderer {
     pub(crate) gpu: Rc<Gpu>,
-    pipes: Pipes,
     enc: Encoder,
-    /// Runs snapshots (pictures a scene reads back) in submissions of their own.
-    side: Option<Encoder>,
     res: Resources,
     layers: HashMap<&'static str, Layer>,
     exported: HashMap<&'static str, Exported>,
@@ -165,14 +163,12 @@ const SUPERSAMPLE_LIMIT: f64 = 2048.0;
 impl Renderer {
     pub fn new() -> Result<Renderer, String> {
         let gpu = Rc::new(Gpu::new()?);
-        let pipes = Pipes::new(&gpu)?;
-        let enc = Encoder::new(&gpu)?;
-        let res = Resources::new(&gpu, pipes.has(FillBlend::Multiply));
+        let pipes = Rc::new(Pipes::new(&gpu)?);
+        let enc = Encoder::new(&gpu, &pipes)?;
+        let res = Resources::new(&gpu, &pipes);
         Ok(Renderer {
             gpu,
-            pipes,
             enc,
-            side: None,
             res,
             layers: HashMap::new(),
             exported: HashMap::new(),
@@ -265,7 +261,7 @@ impl Renderer {
         let GpuCompositor { quads, print, .. } = comp;
         self.layers.retain(|_, l| l.seen);
         let changed = print != self.last_print;
-        if !changed && rec.steps.len() == mark.steps() {
+        if !changed && rec.steps.len() == mark.steps {
             return Ok(None);
         }
         let accum = match &self.accum {
@@ -353,7 +349,7 @@ impl Renderer {
         let failed = self.complete(false).err();
         self.batches += 1;
         let busy = self.enc.in_flight();
-        Batch { r: self, rec: Recording::default(), scale: 1.0, visible: Vec::new(), reads: Vec::new(), scene: None, busy, failed, submitted: false }
+        Batch { rec: self.enc.recording(), r: self, scale: 1.0, visible: Vec::new(), reads: Vec::new(), scene: None, busy, failed, submitted: false }
     }
 
     /// Whether a batch is still on the GPU. While one is, a new batch draws nothing: its changed layers
@@ -401,64 +397,37 @@ impl Renderer {
         }
     }
 
-    /// Draws the contents of `scene`'s layers at `scale` pixels per point and waits for them: every visible
-    /// layer in order, with pixels for those that changed (see `Batch`, which doesn't wait).
-    pub fn layers(&mut self, scale: f64, scene: impl FnOnce(&mut dyn Compositor)) -> Result<Vec<DrawnLayer>, String> {
-        let mut done = self.collect(true)?;
-        let mut batch = self.batch();
-        batch.set_scale(scale);
-        scene(&mut batch);
-        let visible = batch.submit()?;
-        done.extend(self.collect(true)?);
-        let mut latest: HashMap<&'static str, Image> = HashMap::new();
-        for d in done {
-            if let Some(img) = d.image {
-                latest.insert(d.spec.id, img);
-            }
-        }
-        Ok(visible.into_iter().map(|spec| DrawnLayer { image: latest.remove(spec.id), spec }).collect())
-    }
-
     /// Draws `draw` on a transparent `width × height` point canvas at `scale` and returns the pixels
     /// (for PNGs, tests and tools).
     pub fn render_image(&mut self, width: f64, height: f64, scale: f64, draw: impl FnOnce(&mut dyn Canvas)) -> Result<Image, String> {
         self.complete(true)?;
         let (scale, w, h) = pixels(width, height, scale);
-        let mut rec = Recording::default();
+        let mut rec = self.enc.recording();
         let target = Texture::new(&self.gpu, w, h, Kind::Target, false)?;
         {
             let rect = IRect::new(0, 0, w as i32, h as i32);
-            let side = crate::canvas::Side { pipes: &self.pipes, enc: &mut self.side };
-            let mut c = GpuCanvas::new(&mut rec, &mut self.res, target.clone(), rect, scale, Affine::scale(scale, scale)).with_side(side);
-            draw(&mut c);
+            draw(&mut GpuCanvas::new(&mut rec, &mut self.res, target.clone(), rect, scale, Affine::scale(scale, scale)));
         }
         let buf = rec.read_back(&self.gpu, target)?;
-        self.enc.run(&self.pipes, rec)?;
+        self.enc.run(rec)?;
         self.res.end_frame();
         Ok(buf.image(w, h))
     }
 
-    fn tick_stats(&mut self, t0: std::time::Instant, shown: bool, gpu_ms: f64) {
+    fn tick_stats(&mut self, t0: std::time::Instant, shown: bool) {
         let Some(s) = self.stats.as_mut() else { return };
         let start = *s.since.get_or_insert(t0);
         s.frames += 1;
         s.shown += shown as u32;
-        s.gpu_ms += gpu_ms;
         let span = start.elapsed().as_secs_f64();
         if span >= 2.0 {
             let (frames, shown) = (s.frames.max(1) as f64, s.shown.max(1) as f64);
-            let (flatten, bin) = crate::canvas::prof::take();
-            let made = crate::mem::CREATED.with(|c| c.replace(0));
             let mut line = format!(
-                "gpu frames {:.0}/s, shown {:.0}/s, record {:.2} ms, submit+wait {:.2} ms \
-                 (flatten+stroke {:.2} ms, cells {:.2} ms, {:.1} images made)",
+                "gpu frames {:.0}/s, shown {:.0}/s, record {:.2} ms, submit+wait {:.2} ms",
                 s.frames as f64 / span,
                 s.shown as f64 / span,
                 s.record_ms / frames,
-                s.gpu_ms / shown,
-                flatten / frames,
-                bin / frames,
-                made as f64 / frames
+                s.gpu_ms / shown
             );
             let mut drawn: Vec<_> = s.drawn.iter().collect();
             drawn.sort_by_key(|(id, _)| **id);
@@ -538,8 +507,7 @@ impl Compositor for GpuCompositor<'_> {
             let ctm = Affine::translate(-b.x, -b.y).then(Affine::scale(s, s)).then(Affine::translate(1.0, 1.0));
             let print = {
                 let rect = IRect::new(0, 0, tw as i32, th as i32);
-                let side = crate::canvas::Side { pipes: &r.pipes, enc: &mut r.side };
-                let mut c = GpuCanvas::new(self.rec, &mut r.res, tex.clone(), rect, s, ctm).with_side(side);
+                let mut c = GpuCanvas::new(self.rec, &mut r.res, tex.clone(), rect, s, ctm);
                 c.limit(IRect::new(1, 1, tw as i32 - 1, th as i32 - 1));
                 draw(&mut c);
                 c.print()
@@ -644,9 +612,9 @@ impl Batch<'_> {
         r.exported.retain(|_, l| now - l.seen <= UNSEEN_BATCHES);
         let t0 = std::time::Instant::now();
         let shown = !self.reads.is_empty() || self.scene.is_some();
+        let rec = std::mem::take(&mut self.rec);
         if shown {
-            let rec = std::mem::take(&mut self.rec);
-            if let Err(e) = r.enc.submit(&r.pipes, rec) {
+            if let Err(e) = r.enc.submit(rec) {
                 r.exported.clear();
                 r.last_print = 0;
                 return Err(e);
@@ -654,11 +622,14 @@ impl Batch<'_> {
             r.pending = std::mem::take(&mut self.reads);
             r.pending_frame = self.scene.take();
             r.submitted_at = Some(std::time::Instant::now());
-        } else if !self.busy {
-            // Nothing to run (every recording was thrown away, or there was none): the caches move on.
-            r.res.end_frame();
+        } else {
+            r.enc.recycle(rec.data);
+            if !self.busy {
+                // Nothing to run (every recording was thrown away, or there was none): the caches move on.
+                r.res.end_frame();
+            }
         }
-        r.tick_stats(t0, shown, 0.0);
+        r.tick_stats(t0, shown);
         Ok(std::mem::take(&mut self.visible))
     }
 
@@ -695,8 +666,7 @@ impl Batch<'_> {
         let t0 = std::time::Instant::now();
         let ctm = Affine::translate(-b.x, -b.y).then(Affine::scale(s, s));
         let print = {
-            let side = crate::canvas::Side { pipes: &r.pipes, enc: &mut r.side };
-            let mut c = GpuCanvas::new(&mut self.rec, &mut r.res, target.clone(), IRect::new(0, 0, w as i32, h as i32), s, ctm).with_side(side);
+            let mut c = GpuCanvas::new(&mut self.rec, &mut r.res, target.clone(), IRect::new(0, 0, w as i32, h as i32), s, ctm);
             draw(&mut c);
             c.print()
         };
