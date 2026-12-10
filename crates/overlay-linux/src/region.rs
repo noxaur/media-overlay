@@ -15,12 +15,14 @@ pub struct Cell {
 /// cells it said yes to, merged into as few rectangles as it can: runs along a row, then equal runs stacked.
 pub fn sample(width: i32, height: i32, step: i32, hit: impl Fn(f64, f64) -> bool) -> Vec<Cell> {
     let step = step.max(1);
-    let mut rows: Vec<Vec<(i32, i32)>> = Vec::new(); // per row: (x, width) runs
-    let mut y = 0;
-    while y < height {
-        let h = step.min(height - y);
-        let cy = f64::from(y) + f64::from(h) / 2.0;
-        let mut runs: Vec<(i32, i32)> = Vec::new();
+    // `open`: rectangles that may still grow downwards; `runs` and `next` are one row's, reused row after row.
+    let (mut out, mut open, mut next): (Vec<Cell>, Vec<Cell>, Vec<Cell>) = Default::default();
+    let mut runs: Vec<(i32, i32)> = Vec::new(); // (x, width)
+    let mut top = 0;
+    while top < height {
+        let h = step.min(height - top);
+        let cy = f64::from(top) + f64::from(h) / 2.0;
+        runs.clear();
         let mut x = 0;
         while x < width {
             let w = step.min(width - x);
@@ -32,28 +34,19 @@ pub fn sample(width: i32, height: i32, step: i32, hit: impl Fn(f64, f64) -> bool
             }
             x += step;
         }
-        rows.push(runs);
-        y += step;
-    }
-
-    // Stack identical runs from consecutive rows into one rectangle.
-    let mut out: Vec<Cell> = Vec::new();
-    let mut open: Vec<Cell> = Vec::new();
-    for (i, runs) in rows.iter().enumerate() {
-        let top = i as i32 * step;
-        let h = step.min(height - top);
-        let mut next: Vec<Cell> = Vec::new();
-        for &(x, w) in runs {
-            if let Some(pos) = open.iter().position(|c| c.x == x && c.width == w) {
-                let mut c = open.swap_remove(pos);
-                c.height += h;
-                next.push(c);
-            } else {
-                next.push(Cell { x, y: top, width: w, height: h });
-            }
+        // Stack identical runs from consecutive rows into one rectangle.
+        next.clear();
+        for &(x, w) in &runs {
+            let mut cell = match open.iter().position(|c| c.x == x && c.width == w) {
+                Some(pos) => open.swap_remove(pos),
+                None => Cell { x, y: top, width: w, height: 0 },
+            };
+            cell.height += h;
+            next.push(cell);
         }
         out.append(&mut open);
-        open = next;
+        std::mem::swap(&mut open, &mut next);
+        top += step;
     }
     out.append(&mut open);
     out.sort_by_key(|c| (c.y, c.x));

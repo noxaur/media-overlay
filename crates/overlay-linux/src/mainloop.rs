@@ -68,18 +68,6 @@ pub fn after(delay: Duration, f: impl FnOnce() + 'static) {
     });
 }
 
-/// Runs `f` on the main loop every `period` while it returns true.
-pub fn every(period: Duration, mut f: impl FnMut() -> bool + 'static) {
-    spawn(async move {
-        loop {
-            glib::timeout_future(period).await;
-            if !f() {
-                break;
-            }
-        }
-    });
-}
-
 /// Runs the loop until `quit`.
 pub fn run() {
     init();
@@ -98,7 +86,8 @@ pub fn quit() {
     }
 }
 
-/// Spins the main loop for `d` (tests, and waiting for D-Bus replies in tools).
+/// Spins the main loop for `d`.
+#[cfg(test)]
 pub fn spin(d: Duration) {
     init();
     let ctx = glib::MainContext::ref_thread_default();
@@ -110,6 +99,7 @@ pub fn spin(d: Duration) {
 }
 
 /// Spins the loop until `done` is true or `timeout` passes. True if it got there.
+#[cfg(test)]
 pub fn spin_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     init();
     let ctx = glib::MainContext::ref_thread_default();
@@ -140,17 +130,10 @@ mod tests {
     #[test]
     fn timers_run_on_this_threads_context() {
         in_own_context(|| {
-            let (once, ticks) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+            let once = Rc::new(Cell::new(false));
             let o = once.clone();
             after(Duration::from_millis(5), move || o.set(true));
-            let t = ticks.clone();
-            every(Duration::from_millis(5), move || {
-                t.set(t.get() + 1);
-                t.get() < 3
-            });
-            assert!(spin_until(Duration::from_secs(2), || once.get() && ticks.get() == 3));
-            spin(Duration::from_millis(30));
-            assert_eq!(ticks.get(), 3, "every stops once it returns false");
+            assert!(spin_until(Duration::from_secs(2), || once.get()));
         })
     }
 }

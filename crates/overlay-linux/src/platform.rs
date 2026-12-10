@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gtk4::gdk;
@@ -338,7 +339,8 @@ impl LinuxPlatform {
 
     /// The most frames a second the overlay runs, whatever the display can do: `MO_MAX_FPS`, 120 by default.
     fn max_fps() -> f64 {
-        std::env::var("MO_MAX_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 10.0).unwrap_or(120.0)
+        static FPS: OnceLock<f64> = OnceLock::new();
+        *FPS.get_or_init(|| std::env::var("MO_MAX_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 10.0).unwrap_or(120.0))
     }
 
     /// One frame of the core and of everything drawn from it.
@@ -355,7 +357,8 @@ impl LinuxPlatform {
         }
         let t1 = Instant::now();
         self.after_frame(now);
-        if std::env::var_os("MO_FRAME_STATS").is_some() {
+        static STATS: OnceLock<bool> = OnceLock::new();
+        if *STATS.get_or_init(|| std::env::var_os("MO_FRAME_STATS").is_some()) {
             thread_local!(static ACC: Cell<(f64, f64, u32, Option<Instant>)> = const { Cell::new((0.0, 0.0, 0, None)) });
             ACC.with(|a| {
                 let (c, d, n, since) = a.get();
