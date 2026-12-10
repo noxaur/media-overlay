@@ -17,9 +17,9 @@ use harfrust::{Buffer, BufferFlags, Direction, Feature, ShapeOptions, ShaperFont
 use overlay_core::geom::{pt, Rect};
 use overlay_draw::{Font, FontFamily, Image, Path, TextMetrics};
 
-use crate::sfnt::Face;
+use crate::sfnt::{Face, Instance};
 use crate::unicode::{self, is_emoji_component, is_ignorable};
-use crate::{compose, fonts, instance, PlacedGlyph, ShapedText};
+use crate::{fonts, instance, PlacedGlyph, ShapedText};
 
 /// One character's chosen face and glyph.
 struct Slot {
@@ -118,18 +118,14 @@ struct LineMetrics<'a> {
 }
 
 impl LineMetrics<'_> {
-    fn grow(&mut self, face: &Face, coords: &[i16], at: f64) {
-        let (a, d, upem) = match borrows_system_metrics(face).then(fonts::system_face).flatten() {
-            Some(sf) => {
-                let (a, d) = sf.line_metrics(&instance(&sf, &Font { family: FontFamily::System, ..self.font.clone() }));
-                (a, d, sf.units_per_em)
-            }
-            None => {
-                let (a, d) = face.line_metrics(coords);
-                (a, d, face.units_per_em)
-            }
+    /// Takes in `face` at `inst`, set at `at` points.
+    fn grow(&mut self, face: &Face, inst: &Arc<Instance>, at: f64) {
+        let inst = match borrows_system_metrics(face).then(fonts::system_face).flatten() {
+            Some(sf) => instance(&sf, &Font { family: FontFamily::System, ..self.font.clone() }),
+            None => inst.clone(),
         };
-        let s = at / upem as f64;
+        let (a, d) = inst.line_metrics();
+        let s = at / inst.units_per_em as f64;
         self.ascent = self.ascent.max(a as f64 * s);
         self.descent = self.descent.max(d as f64 * s);
     }
@@ -139,7 +135,7 @@ pub(crate) fn shape_uncached(text: &str, font: &Font) -> ShapedText {
     let size = font.size.max(0.5);
     let Some(primary) = fonts::primary(font) else { return ShapedText::default() };
     let chars: Vec<char> = text.chars().collect();
-    let levels = unicode::bidi_levels(&chars);
+    let levels = unicode::bidi_levels(text);
 
     let mut slots: Vec<Slot> = Vec::with_capacity(chars.len());
     for (i, &c) in chars.iter().enumerate() {
@@ -155,17 +151,11 @@ pub(crate) fn shape_uncached(text: &str, font: &Font) -> ShapedText {
         if is_ignorable(c) {
             continue;
         }
-        // A combining mark belongs in its base's face, precomposed when that face has the
-        // composed letter; when the face lacks the mark, the pair moves to a face with both
-        // (as Core Text does), else to the precomposed letter wherever it is.
+        // A combining mark belongs in its base's face; when the face lacks the mark, the pair moves
+        // to a face with both (as Core Text does). HarfRust composes base and mark when the font
+        // has the precomposed letter.
         if unicode::is_combining(c) {
             if let Some(prev) = slots.last_mut() {
-                let composed = compose::compose(prev.c, c);
-                if let Some(gid) = composed.and_then(|k| prev.face.glyph_index(k).map(|g| (k, g))).filter(|_| prev.face.has_glyph(c)) {
-                    prev.c = gid.0;
-                    prev.gid = gid.1;
-                    continue;
-                }
                 if let Some(gid) = prev.face.glyph_index(c) {
                     let (face, metrics) = (prev.face.clone(), prev.metrics.clone());
                     slots.push(Slot { face, gid, c, metrics, level });
@@ -178,12 +168,6 @@ pub(crate) fn shape_uncached(text: &str, font: &Font) -> ShapedText {
                         prev.metrics = p.metrics.clone();
                         prev.gid = base_gid;
                         slots.push(Slot { face: p.face.clone(), gid, c, metrics: p.metrics.clone(), level });
-                        continue;
-                    }
-                }
-                if let Some(composed) = composed {
-                    if let Some(s) = pick_face(composed, chars.get(i + 1).copied(), font, &primary, level) {
-                        *prev = s;
                         continue;
                     }
                 }
@@ -248,15 +232,15 @@ fn shape_run(all: &[Slot], range: std::ops::Range<usize>, font: &Font, size: f64
     let face = slots[0].face.clone();
     let donor = slots[0].metrics.clone();
     let level = slots[0].level;
-    let coords = instance(&face, font);
+    let inst = instance(&face, font);
     let upem = face.units_per_em as f64;
     let color = face.has_bitmaps();
     let apple_emoji = is_apple_emoji(&face);
     let emoji_size = if apple_emoji { apple_emoji_size(size) } else { size };
     match &donor {
         Some(d) => metrics.grow(d, &instance(d, font), size),
-        None if apple_emoji && !face.postscript_name().is_some_and(|n| n.starts_with('.')) => metrics.grow(&face, &coords, emoji_size),
-        None => metrics.grow(&face, &coords, size),
+        None if apple_emoji && !face.postscript_name().is_some_and(|n| n.starts_with('.')) => metrics.grow(&face, &inst, emoji_size),
+        None => metrics.grow(&face, &inst, size),
     }
 
     let mut buf = Buffer::new();
@@ -277,19 +261,18 @@ fn shape_run(all: &[Slot], range: std::ops::Range<usize>, font: &Font, size: f64
     if color {
         features.push(Feature::new(Tag::new(b"kern"), 0, ..));
     }
-    let varied = face.at(&coords);
-    let plan = face.plan(&varied, &coords, buf.direction(), buf.script(), &features);
+    let plan = inst.plan(buf.direction(), buf.script(), &features);
     let options = ShapeOptions::new().plan(Some(&plan)).point_size(Some(size as f32));
-    if harfrust::shape(&ShaperFont::new(&varied), &mut buf, options).is_err() {
+    if harfrust::shape(&ShaperFont::new(inst.font()), &mut buf, options).is_err() {
         return Run { level, glyphs: Vec::new() };
     }
     // HarfRust applies `trak` to fonts with a STAT table; the others are tracked here.
     let tracking = if face.has_table(b"STAT") { 0.0 } else { face.tracking(size) as f64 };
     let donor = donor.map(|d| {
-        let dcoords = instance(&d, font);
+        let dinst = instance(&d, font);
         // Core Text tracks PingFang's UI cuts (names starting with '.') but not plain PingFang.
         let dtrack = if d.postscript_name().is_some_and(|n| n.starts_with('.')) { d.tracking(size) as f64 } else { 0.0 };
-        (d, dcoords, dtrack)
+        (d, dinst, dtrack)
     });
 
     let mut glyphs = Vec::with_capacity(buf.len());
@@ -308,9 +291,9 @@ fn shape_run(all: &[Slot], range: std::ops::Range<usize>, font: &Font, size: f64
             dy: -(pos.y_offset as f64) * size / upem,
         };
         // Lay out with the metrics face's advances; centre our outline in each.
-        if let Some((d, dcoords, dtrack)) = donor.as_ref().filter(|_| !mark) {
+        if let Some((d, dinst, dtrack)) = donor.as_ref().filter(|_| !mark) {
             if let Some(dg) = slots.get(info.cluster as usize).and_then(|s| d.glyph_index(s.c)) {
-                let adv = (d.varied_advance(dg, dcoords) as f64 + dtrack) * size / d.units_per_em as f64;
+                let adv = (dinst.advance(dg) as f64 + dtrack) * size / d.units_per_em as f64;
                 g.dx += (adv - g.advance) / 2.0;
                 g.advance = adv;
             }
@@ -324,7 +307,7 @@ fn shape_run(all: &[Slot], range: std::ops::Range<usize>, font: &Font, size: f64
         }
         g.kind = match color.then(|| bitmap_glyph(&face, gid, g.advance, size, apple_emoji)).flatten() {
             Some((image, rect)) => Kind::Bitmap(image, rect),
-            None => crate::glyph_path(&face, gid, &coords).map_or(Kind::None, Kind::Outline),
+            None => crate::glyph_path(&inst, gid).map_or(Kind::None, Kind::Outline),
         };
         glyphs.push(g);
     }
@@ -336,18 +319,7 @@ fn bitmap_glyph(face: &Face, gid: u16, advance: f64, size: f64, apple_emoji: boo
     let draw_size = if apple_emoji { apple_emoji_size(size) } else { size };
     // Strikes are chosen for a 2× backing scale.
     let raw = face.bitmap(gid, draw_size * 2.0)?;
-    let key = (face.id, gid, raw.ppem);
-    let image = {
-        let mut cache = crate::BITMAPS.lock();
-        match cache.get(&key) {
-            Some(img) => img,
-            None => {
-                let img = Image::decode(raw.data);
-                cache.insert(key, img.clone());
-                img
-            }
-        }
-    }?;
+    let image = crate::BITMAPS.get_or_insert_with((face.id, gid, raw.ppem), || Image::decode(raw.data))?;
     let rect = if apple_emoji {
         // Square, centred in the advance, dropping below the baseline as Core Text draws it.
         let w = draw_size * image.width as f64 / image.height.max(1) as f64;

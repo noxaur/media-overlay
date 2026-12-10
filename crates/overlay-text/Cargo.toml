@@ -9,13 +9,12 @@ license.workspace = true
 [dependencies]
 overlay-core.workspace = true
 overlay-draw.workspace = true
-libc.workspace = true
+memmap2 = "0.9"
 # fontations: reads fonts (outlines, variations, metrics, names, bitmaps); HarfRust shapes with it.
 read-fonts = "0.47"
 harfrust = "0.16"
-
-[dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+unicode-bidi = "0.3.18"
+unicode-properties = "0.1.5"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6"

@@ -1,13 +1,9 @@
 //! Compares `overlay_text::measure` with Core Text's `CTLine` typographic bounds, the way
 //! `overlay-cg` builds its fonts (NSFont system fonts and the registered Excalifont).
 //!
-//! `cargo run -p overlay-text --example parity` (macOS only). Pass `-v` to print every row and the
-//! variation Core Text picked for each San Francisco font, and `--extended` for more scripts
-//! (Cyrillic, Greek, Hangul, kana, Arabic, Hebrew, Thai, Devanagari, emoji sequences) at all
-//! nine weights.
-//!
-//! `cargo run -p overlay-text --example parity -- glyphs "0:00 / 3:45" system 13 700 [mono] [bounds]` prints
-//! Core Text's glyphs and advances for one string next to ours, to chase parity gaps.
+//! `cargo run -p overlay-text --example parity` (macOS only). Pass `-v` to print every row, and
+//! `--extended` for more scripts (Cyrillic, Greek, Hangul, kana, Arabic, Hebrew, Thai, Devanagari,
+//! emoji sequences) at all nine weights.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -16,11 +12,7 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.split_first() {
-        Some((cmd, rest)) if cmd == "glyphs" => mac::glyphs(rest),
-        _ => mac::run(),
-    }
+    mac::run();
 }
 
 #[cfg(target_os = "macos")]
@@ -121,18 +113,6 @@ pub mod mac {
         CtResult { width, ascent: a, descent: d, runs: names }
     }
 
-    /// Core Text's variation for the font, e.g. `{2003265652 = 510; 1869640570 = 13}`.
-    pub fn ct_variation(font: &Font) -> String {
-        let ns = ns_font(font);
-        match unsafe { ct_font(&ns).variation() } {
-            Some(v) => {
-                let t: &CFType = v.as_ref();
-                format!("{t:?}").replace('\n', " ")
-            }
-            None => "-".into(),
-        }
-    }
-
     pub fn run() {
         register_hand();
         let verbose = std::env::args().any(|a| a == "-v");
@@ -141,24 +121,12 @@ pub mod mac {
         if extended {
             strings.extend([
                 "AV WA To. Ty", "office ffi fl", "Привет, мир", "Ελληνικά", "안녕하세요", "ひらがな カタカナ", "مرحبا بالعالم",
-                "שלום", "สวัสดี", "नमस्ते", "e\u{301}te\u{301}", "👨\u{200D}👩\u{200D}👧", "🇳🇴 Norge", "©\u{FE0F} ™ ★ ♫", "Beyoncé — Halo (Remix)",
+                "שלום", "สวัสดี", "नमस्ते", "e\u{301}te\u{301}", "Vie\u{323}\u{302}t Nam", "и\u{306} Е\u{308} A\u{30A}o\u{308}n\u{303}", "👨\u{200D}👩\u{200D}👧", "🇳🇴 Norge", "©\u{FE0F} ™ ★ ♫", "Beyoncé — Halo (Remix)",
                 "1:23:45 – 12%", "東京事変 - 群青日和",
             ]);
         }
         let sizes = [9.0, 11.0, 13.0, 15.0, 17.0, 20.0, 24.0, 28.0];
         let families = [FontFamily::System, FontFamily::Rounded, FontFamily::Hand];
-
-        if verbose {
-            for fam in [FontFamily::System, FontFamily::Rounded] {
-                for w in [100u16, 200, 300, 400, 500, 600, 700, 800, 900] {
-                    for s in [13.0] {
-                        let f = Font { family: fam.clone(), size: s, weight: w, monospaced_digits: false };
-                        let ours = overlay_text::inspect::primary_face(&f).map(|face| overlay_text::inspect::instance(&face, &f));
-                        println!("{fam:?} w{w} {s}pt  CT {}  ours {:?}", ct_variation(&f), ours);
-                    }
-                }
-            }
-        }
 
         let mut worst = 0.0f64;
         let mut worst_row = String::new();
@@ -222,97 +190,4 @@ pub mod mac {
         println!("max  |ascent error| {:.2}%  max |descent error| {:.2}%", worst_a * 100.0, worst_d * 100.0);
     }
 
-
-    /// `args`: the text, then the family (`system`, `rounded`, `hand`), size, weight, and `mono` / `bounds` flags.
-    pub fn glyphs(args: &[String]) {
-        use objc2_core_foundation::{CGRect, CGSize, CFRange};
-        use objc2_core_text::CTFontOrientation;
-        use std::ptr::NonNull;
-
-        let text = args.first().cloned().unwrap_or_else(|| "0:00 / 3:45".into());
-        let family = match args.get(1).map(|s| s.as_str()) {
-            Some("rounded") => FontFamily::Rounded,
-            Some("hand") => FontFamily::Hand,
-            _ => FontFamily::System,
-        };
-        let size: f64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(13.0);
-        let weight: u16 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(400);
-        let verbose_bounds = args.iter().any(|a| a == "bounds");
-        let font = Font { family, size, weight, monospaced_digits: args.iter().any(|a| a == "mono") };
-        register_hand();
-
-        let key: &CFString = unsafe { kCTFontAttributeName };
-        let line = ct_line(&text, &font);
-        let runs = unsafe { line.glyph_runs() };
-        println!("Core Text:");
-        for i in 0..runs.count() {
-            let run = unsafe { &*(runs.value_at_index(i) as *const CTRun) };
-            let n = unsafe { run.glyph_count() };
-            let mut glyphs = vec![0u16; n as usize];
-            let mut adv = vec![CGSize { width: 0.0, height: 0.0 }; n as usize];
-            let all = CFRange { location: 0, length: n };
-            unsafe {
-                run.glyphs(all, NonNull::new(glyphs.as_mut_ptr()).unwrap());
-                run.advances(all, NonNull::new(adv.as_mut_ptr()).unwrap());
-            }
-            let attrs = unsafe { run.attributes() };
-            let f = unsafe { attrs.value(key as *const CFString as *const std::ffi::c_void) } as *const CTFont;
-            let name = unsafe { (*f).post_script_name() }.to_string();
-            let (mut a, mut d, mut l) = (0.0, 0.0, 0.0);
-            let w = unsafe { run.typographic_bounds(CFRange { location: 0, length: 0 }, &mut a, &mut d, &mut l) };
-            println!("  run {name}: width {w:.3} ascent {a:.3} descent {d:.3} size {:.3}", unsafe { (*f).size() });
-            for (g, a) in glyphs.iter().zip(&adv) {
-                print!(" {g}:{:.3}", a.width);
-            }
-            println!();
-            if verbose_bounds {
-                let mut rects = vec![CGRect::default(); n as usize];
-                unsafe {
-                    (*f).bounding_rects_for_glyphs(
-                        CTFontOrientation::Horizontal,
-                        NonNull::new(glyphs.as_mut_ptr()).unwrap(),
-                        rects.as_mut_ptr(),
-                        n,
-                    )
-                };
-                for r in &rects {
-                    print!(" bounds x {:.3} y(up) {:.3} w {:.3} h {:.3};", r.origin.x, r.origin.y, r.size.width, r.size.height);
-                }
-                println!();
-            }
-        }
-        let (mut a, mut d, mut l) = (0.0, 0.0, 0.0);
-        let w = unsafe { line.typographic_bounds(&mut a, &mut d, &mut l) };
-        println!("  line: width {w:.3} ascent {a:.3} descent {d:.3}");
-
-        println!("ours:");
-        let shaped = overlay_text::shape(&text, &font);
-        let mut last = None;
-        for g in &shaped.glyphs {
-            match g {
-                overlay_text::PlacedGlyph::Outline { pen, .. } => {
-                    if let Some(l) = last {
-                        print!(" {:.3}", pen.x - l);
-                    }
-                    last = Some(pen.x);
-                }
-                overlay_text::PlacedGlyph::Bitmap { rect, .. } => {
-                    print!(" [bitmap {:.3},{:.3} {:.3}x{:.3}]", rect.x, rect.y, rect.width, rect.height);
-                    last = Some(rect.x);
-                }
-            }
-        }
-        println!();
-        println!("  line: {:?}", shaped.metrics);
-        if let Some(face) = overlay_text::inspect::primary_face(&font) {
-            let coords = overlay_text::inspect::instance(&face, &font);
-            print!("  primary gids:");
-            for c in text.chars() {
-                if let Some(g) = face.glyph_index(c) {
-                    print!(" {g}:{:.3}", overlay_text::inspect::advance(&face, g, &coords) as f64 * size / face.units_per_em as f64);
-                }
-            }
-            println!("  tracking {:.3} units", overlay_text::inspect::tracking(&face, size));
-        }
-    }
 }

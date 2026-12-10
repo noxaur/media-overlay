@@ -1,6 +1,8 @@
-//! The Unicode properties choosing faces and ordering runs needs, kept small: ignorable, emoji and
-//! combining characters, and a simplified bidirectional algorithm. (HarfRust does scripts, mirroring
-//! and joining within a run.)
+//! The Unicode properties choosing faces and ordering runs needs: ignorable, emoji and combining
+//! characters, and bidirectional levels. (HarfRust does scripts, mirroring and joining within a run.)
+
+use unicode_bidi::{bidi_class, BidiClass, BidiInfo};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 /// Characters that never draw on their own: variation selectors, joiners, bidi controls, tags.
 pub fn is_ignorable(c: char) -> bool {
@@ -38,115 +40,21 @@ pub fn is_emoji_presentation(c: char) -> bool {
         | 0x1F947..=0x1F9FF | 0x1FA70..=0x1FAFF)
 }
 
-/// Combining marks (the common blocks), which attach to the character before them.
+/// Combining marks (general category M), which attach to the character before them.
 pub fn is_combining(c: char) -> bool {
-    matches!(c as u32,
-        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5
-        | 0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4
-        | 0x06E7..=0x06E8 | 0x06EA..=0x06ED | 0x0711 | 0x0730..=0x074A | 0x08D3..=0x08E1 | 0x08E3..=0x08FF
-        | 0x0900..=0x0903 | 0x093A..=0x093C | 0x093E..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963
-        | 0x0981..=0x0983 | 0x09BC | 0x09BE..=0x09CD | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E
-        | 0x0EB1 | 0x0EB4..=0x0EBC | 0x0EC8..=0x0ECD | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF
-        | 0x20D0..=0x20FF | 0x302A..=0x302F | 0x3099..=0x309A | 0xFE20..=0xFE2F)
+    c.general_category_group() == GeneralCategoryGroup::Mark
 }
 
-// MARK: bidi
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Bidi {
-    L,
-    R,
-    /// Digits.
-    En,
-    /// Combining marks: take the class before them.
-    Nsm,
-    /// Spaces, punctuation and symbols.
-    N,
-}
-
-fn is_rtl(u: u32) -> bool {
-    matches!(u, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
-}
-
-fn bidi_class(c: char) -> Bidi {
-    let u = c as u32;
-    if c.is_ascii_digit() || matches!(u, 0x0660..=0x0669 | 0x06F0..=0x06F9 | 0xFF10..=0xFF19) {
-        Bidi::En
-    } else if is_combining(c) {
-        Bidi::Nsm
-    } else if is_rtl(u) {
-        if c.is_alphabetic() {
-            Bidi::R
-        } else {
-            Bidi::N
-        }
-    } else if c.is_alphabetic() {
-        Bidi::L
-    } else {
-        Bidi::N
+/// Embedding levels per character for one line (even: left to right, odd: right to left), by
+/// UAX #9 with the paragraph direction taken from the first strong character. Text with nothing
+/// right to left skips the algorithm.
+pub fn bidi_levels(text: &str) -> Vec<u8> {
+    let needs_bidi = |c: char| matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI);
+    if !text.chars().any(needs_bidi) {
+        return vec![0; text.chars().count()];
     }
-}
-
-/// Embedding levels for one line (even: left to right, odd: right to left), following the
-/// paragraph direction of the first strong character. A simplification of UAX #9 without
-/// explicit embeddings: digits after right-to-left text stay left to right, neutrals take the
-/// direction around them, and combining marks follow their base.
-pub fn bidi_levels(chars: &[char]) -> Vec<u8> {
-    let classes: Vec<Bidi> = chars.iter().map(|&c| bidi_class(c)).collect();
-    let base_rtl = classes.iter().find(|c| matches!(c, Bidi::L | Bidi::R)) == Some(&Bidi::R);
-    if !base_rtl && !classes.contains(&Bidi::R) {
-        return vec![0; chars.len()];
-    }
-    // Resolve marks and digits to strong-like directions: Some(true) = right to left.
-    let mut dir: Vec<Option<bool>> = Vec::with_capacity(chars.len());
-    let mut digit_after_rtl: Vec<bool> = vec![false; chars.len()];
-    let mut last_strong_rtl = base_rtl;
-    for (i, &c) in classes.iter().enumerate() {
-        let d = match c {
-            Bidi::L => {
-                last_strong_rtl = false;
-                Some(false)
-            }
-            Bidi::R => {
-                last_strong_rtl = true;
-                Some(true)
-            }
-            // Digits read left to right but count as right-to-left context after RTL letters.
-            Bidi::En => {
-                digit_after_rtl[i] = last_strong_rtl;
-                Some(last_strong_rtl)
-            }
-            Bidi::Nsm => dir.last().copied().flatten(),
-            Bidi::N => None,
-        };
-        dir.push(d);
-    }
-    // Neutrals: the surrounding direction when both sides agree, else the paragraph's.
-    let n = chars.len();
-    let strong_so_far = |d: &Option<bool>, last: &mut bool| {
-        let before = *last;
-        *last = d.unwrap_or(before);
-        before
-    };
-    let mut last = base_rtl;
-    let before: Vec<bool> = dir.iter().map(|d| strong_so_far(d, &mut last)).collect();
-    let mut last = base_rtl;
-    let mut after: Vec<bool> = dir.iter().rev().map(|d| strong_so_far(d, &mut last)).collect();
-    after.reverse();
-    (0..n)
-        .map(|i| {
-            let rtl = dir[i].unwrap_or(if before[i] == after[i] { before[i] } else { base_rtl });
-            if classes[i] == Bidi::En && digit_after_rtl[i] {
-                2
-            } else if rtl {
-                1
-            } else if base_rtl {
-                2
-            } else {
-                0
-            }
-        })
-        .collect()
+    let info = BidiInfo::new(text, None);
+    text.char_indices().map(|(i, _)| info.levels[i].number()).collect()
 }
 
 /// Visual order of items with embedding `levels`: from the highest level down to the lowest odd
@@ -178,26 +86,24 @@ pub fn visual_order(levels: &[u8]) -> Vec<usize> {
 mod tests {
     use super::*;
 
+    /// Characters of `text` in visual order.
+    fn visual(text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        visual_order(&bidi_levels(text)).iter().map(|&i| chars[i]).collect()
+    }
+
     #[test]
     fn latin_is_all_left_to_right() {
-        let s: Vec<char> = "Hello (world) 42".chars().collect();
-        assert!(bidi_levels(&s).iter().all(|&l| l == 0));
+        assert!(bidi_levels("Hello (world) 42").iter().all(|&l| l == 0));
     }
 
     #[test]
     fn hebrew_in_latin_reverses_only_the_hebrew() {
-        let s: Vec<char> = "ab שלום cd".chars().collect();
-        let levels = bidi_levels(&s);
-        let order = visual_order(&levels);
-        let visual: String = order.iter().map(|&i| s[i]).collect();
-        assert_eq!(visual, "ab םולש cd");
+        assert_eq!(visual("ab שלום cd"), "ab םולש cd");
     }
 
     #[test]
     fn digits_stay_left_to_right_in_arabic() {
-        let s: Vec<char> = "عام 2024".chars().collect();
-        let levels = bidi_levels(&s);
-        let visual: String = visual_order(&levels).iter().map(|&i| s[i]).collect();
-        assert_eq!(visual, "2024 ماع");
+        assert_eq!(visual("عام 2024"), "2024 ماع");
     }
 }

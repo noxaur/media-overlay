@@ -3,42 +3,25 @@
 //! `MVAR`), metrics, names and colour bitmaps (`sbix`, `CBDT`). The bytes stay in the (usually
 //! memory-mapped) blob; a malformed font fails quietly instead of panicking.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use harfrust::{Direction, Feature, Script, ShapePlan};
 use overlay_core::geom::pt;
 use overlay_draw::Path;
 use read_fonts::model::glyph::bitmap::{Origin, Pixels};
 use read_fonts::model::glyph::outline::{DrawMemory, DrawOptions, PathSink};
-use read_fonts::model::{self, NormalizedCoord, Variation};
+use read_fonts::model::{self, Variation};
 use read_fonts::types::{GlyphId, NameId};
 use read_fonts::{FileRef, FontRef, TableProvider};
 
 use crate::blob::Blob;
+use crate::cache::Lru;
 
 pub type Tag = [u8; 4];
 
-/// How the face stores its outlines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outlines {
-    Glyf,
-    Cff,
-    Cff2,
-    None,
-}
-
-/// A variation axis, in user-space values.
-#[derive(Clone, Copy, Debug)]
-pub struct Axis {
-    pub tag: Tag,
-    pub min: f32,
-    pub default: f32,
-    pub max: f32,
-}
-
-static NEXT_FACE_ID: AtomicU32 = AtomicU32::new(1);
+/// Hands out the ids of faces and of their variation instances, for cache keys.
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 /// A parsed font face. Cheap to share: the bytes stay in the blob.
 pub struct Face {
@@ -51,18 +34,24 @@ pub struct Face {
     tables: Vec<Tag>,
     pub units_per_em: u16,
     pub num_glyphs: u16,
-    pub outlines: Outlines,
-    pub axes: Vec<Axis>,
     weight: u16,
     italic: bool,
     ps_name: OnceLock<Option<String>>,
-    /// Varied instances by normalized coordinates, kept for the caches each one builds.
-    instances: Mutex<HashMap<Vec<i16>, model::Font>>,
-    /// HarfRust's shape plans, which are costly to make, by everything they depend on.
-    plans: Mutex<HashMap<PlanKey, Arc<ShapePlan>>>,
+    /// Variation instances by their user-space axis values.
+    instances: Lru<Vec<(Tag, u32)>, Arc<Instance>>,
 }
 
-type PlanKey = (Vec<i16>, Direction, Option<Script>, Vec<(u32, u32)>);
+/// A face at one variation location. Interned by [`Face::instance`], so the caches keyed by its
+/// `id` (outlines, shape plans) never hash the coordinates themselves.
+pub struct Instance {
+    pub id: u32,
+    pub units_per_em: u16,
+    font: model::Font,
+    /// HarfRust's shape plans, which are costly to make, by everything they depend on.
+    plans: Lru<PlanKey, Arc<ShapePlan>>,
+}
+
+type PlanKey = (Direction, Option<Script>, Vec<(u32, u32)>);
 
 impl std::fmt::Debug for Face {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -96,39 +85,18 @@ impl Face {
             || mac_style & 2 != 0
             || raw.post().is_ok_and(|p| p.italic_angle().to_f32() != 0.0);
         let num_glyphs = raw.maxp().map(|m| m.num_glyphs()).unwrap_or(0);
-        let has = |t: &Tag| tables.contains(t);
-        let outlines = if has(b"glyf") && has(b"loca") {
-            Outlines::Glyf
-        } else if has(b"CFF ") {
-            Outlines::Cff
-        } else if has(b"CFF2") {
-            Outlines::Cff2
-        } else {
-            Outlines::None
-        };
-        let fvar_axes = raw.fvar().ok().and_then(|f| f.axes().ok());
-        let axis = |a: &read_fonts::tables::fvar::VariationAxisRecord| Axis {
-            tag: a.axis_tag().into_bytes(),
-            min: a.min_value().to_f32(),
-            default: a.default_value().to_f32(),
-            max: a.max_value().to_f32(),
-        };
-        let axes = fvar_axes.map(|a| a.iter().map(axis).collect()).unwrap_or_default();
         Some(Face {
-            id: NEXT_FACE_ID.fetch_add(1, Ordering::Relaxed),
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             model: OnceLock::new(),
             blob,
             index,
             tables,
             units_per_em,
             num_glyphs,
-            outlines,
-            axes,
             weight,
             italic,
             ps_name: OnceLock::new(),
-            instances: Mutex::default(),
-            plans: Mutex::default(),
+            instances: Lru::new(64),
         })
     }
 
@@ -164,48 +132,29 @@ impl Face {
         self.glyph_index(c).is_some()
     }
 
-    /// The face at a variation instance (normalized 2.14 coordinates; empty or all zero is the default).
-    pub(crate) fn at(&self, coords: &[i16]) -> model::Font {
-        if coords.iter().all(|&c| c == 0) {
-            return self.font().clone();
-        }
-        let mut map = self.instances.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= 64 {
-            map.clear();
-        }
-        let build = || self.font().instance_builder().normalized_coords(coords.iter().map(|&c| NormalizedCoord::from_bits(c))).build();
-        map.entry(coords.to_vec()).or_insert_with(build).clone()
+    /// The face at the given user-space axis values, e.g. `[(*b"wght", 700.0)]`; axes not listed
+    /// stay at their default.
+    pub fn instance(&self, values: &[(Tag, f32)]) -> Arc<Instance> {
+        let key = values.iter().map(|&(t, v)| (t, v.to_bits())).collect();
+        self.instances.get_or_insert_with(key, || {
+            let vars = values.iter().map(|&(t, v)| Variation::new(read_fonts::types::Tag::new(&t), v));
+            Arc::new(Instance {
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                units_per_em: self.units_per_em,
+                font: self.font().instance_builder().variations(vars).build(),
+                plans: Lru::new(16),
+            })
+        })
     }
 
-    /// The shape plan for text in `direction` and `script` with `features`, on `font` (this face at `coords`).
-    pub(crate) fn plan(&self, font: &model::Font, coords: &[i16], direction: Direction, script: Option<Script>, features: &[Feature]) -> Arc<ShapePlan> {
-        let key: PlanKey = (coords.to_vec(), direction, script, features.iter().map(|f| (u32::from_be_bytes(f.tag.to_be_bytes()), f.value)).collect());
-        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
-        if plans.len() >= 64 {
-            plans.clear();
-        }
-        plans.entry(key).or_insert_with(|| Arc::new(ShapePlan::new(font, direction, script, None, features))).clone()
+    /// Whether the face has any variation axes.
+    pub fn is_variable(&self) -> bool {
+        !self.font().axes().is_empty()
     }
 
-    /// Advance at a variation instance, in font units (`HVAR`, else `gvar`'s phantom points).
-    pub fn varied_advance(&self, gid: u16, coords: &[i16]) -> f32 {
-        self.at(coords).glyph_metrics().h_advance(GlyphId::new(gid as u32))
-    }
-
-    /// Normalized coordinates for user-space axis values (axes not listed stay at their default).
-    pub fn coords_for(&self, values: &[(Tag, f32)]) -> Vec<i16> {
-        let vars = values.iter().map(|&(t, v)| Variation::new(read_fonts::types::Tag::new(&t), v));
-        self.font().instance_builder().variations(vars).build().normalized_coords().iter().map(|c| c.to_bits()).collect()
-    }
-
-    pub fn axis(&self, tag: &Tag) -> Option<&Axis> {
-        self.axes.iter().find(|a| &a.tag == tag)
-    }
-
-    /// (ascent, descent) in font units, both positive: `hhea`, or the typo metrics when
-    /// `USE_TYPO_METRICS` is set, adjusted by `MVAR` at `coords`.
-    pub fn line_metrics(&self, coords: &[i16]) -> (f32, f32) {
-        self.at(coords).metrics().h_line().map(|l| (l.ascender.to_f32(), -l.descender.to_f32())).unwrap_or_default()
+    /// Whether the face varies along `tag`.
+    pub fn has_axis(&self, tag: &Tag) -> bool {
+        self.font().axes().get_by_tag(read_fonts::types::Tag::new(tag)).is_some()
     }
 
     pub fn weight_class(&self) -> u16 {
@@ -240,25 +189,6 @@ impl Face {
             }
         }
         out
-    }
-
-    /// The glyph outline at 1 unit = 1 em, y down.
-    pub(crate) fn outline(&self, gid: u16, coords: &[i16]) -> Option<Path> {
-        let font = self.at(coords);
-        let glyph = font.outline_glyphs().get(GlyphId::new(gid as u32))?;
-        let mut sink = Sink { path: Path::new(), scale: 1.0 / self.units_per_em as f64 };
-        glyph.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink).ok()?;
-        Some(sink.path)
-    }
-
-    /// Whether `gid` is a TrueType composite glyph.
-    pub fn is_composite(&self, gid: u16) -> bool {
-        (|| {
-            let raw = self.raw()?;
-            let glyph = raw.loca(None).ok()?.get_glyf(GlyphId::new(gid as u32), &raw.glyf().ok()?).ok()??;
-            Some(matches!(glyph, read_fonts::tables::glyf::Glyph::Composite(_)))
-        })()
-        .unwrap_or(false)
     }
 
     /// Whether the face has colour bitmap glyphs (sbix or CBDT).
@@ -331,6 +261,38 @@ impl Face {
             Some(if s1 <= s0 { v0 } else { v0 + (v1 - v0) * (size - s0) / (s1 - s0) } as f32)
         })()
         .unwrap_or(0.0)
+    }
+}
+
+impl Instance {
+    /// The face's model at this location; HarfRust shapes with it.
+    pub(crate) fn font(&self) -> &model::Font {
+        &self.font
+    }
+
+    /// The shape plan for text in `direction` and `script` with `features`.
+    pub(crate) fn plan(&self, direction: Direction, script: Option<Script>, features: &[Feature]) -> Arc<ShapePlan> {
+        let key = (direction, script, features.iter().map(|f| (u32::from_be_bytes(f.tag.to_be_bytes()), f.value)).collect());
+        self.plans.get_or_insert_with(key, || Arc::new(ShapePlan::new(&self.font, direction, script, None, features)))
+    }
+
+    /// Advance in font units (`HVAR`, else `gvar`'s phantom points).
+    pub fn advance(&self, gid: u16) -> f32 {
+        self.font.glyph_metrics().h_advance(GlyphId::new(gid as u32))
+    }
+
+    /// (ascent, descent) in font units, both positive: `hhea`, or the typo metrics when
+    /// `USE_TYPO_METRICS` is set, adjusted by `MVAR`.
+    pub fn line_metrics(&self) -> (f32, f32) {
+        self.font.metrics().h_line().map(|l| (l.ascender.to_f32(), -l.descender.to_f32())).unwrap_or_default()
+    }
+
+    /// The glyph outline at 1 unit = 1 em, y down.
+    pub(crate) fn outline(&self, gid: u16) -> Option<Path> {
+        let glyph = self.font.outline_glyphs().get(GlyphId::new(gid as u32))?;
+        let mut sink = Sink { path: Path::new(), scale: 1.0 / self.units_per_em as f64 };
+        glyph.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink).ok()?;
+        Some(sink.path)
     }
 }
 
