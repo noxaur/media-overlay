@@ -8,11 +8,10 @@ use std::time::{Duration, Instant};
 
 use gtk4::gdk;
 use gtk4::prelude::*;
-use overlay_core::geom::{pt, Point, Size};
+use overlay_core::geom::{pt, Point};
 use overlay_core::platform::{Display, PlatformCapabilities, PreferenceStore, StatusAreaItem, StatusPanel, Token};
 use overlay_core::OutputVolume;
 use overlay_core::{AudioSource, MediaController, Platform};
-use overlay_draw::Canvas;
 
 use crate::desktop::LinuxDesktop;
 use crate::hyprland::{HyprMonitor, HyprlandIpc, ScreenSpace};

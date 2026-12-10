@@ -14,7 +14,7 @@ use std::rc::Rc;
 use overlay_core::geom::{Size, Vector};
 use overlay_core::metrics::DISC_RADIUS;
 use overlay_core::platform::window_size;
-use overlay_core::{ControllerRef, Dock, DockingPolicy, FeatureFlag, FeatureFlags, Model, OverlayController, Platform, Point};
+use overlay_core::{Dock, DockingPolicy, FeatureFlag, FeatureFlags, Model, Platform, Point};
 use overlay_draw::menubar::{draw_icon, MenubarPanel, ICON_SIZE};
 use overlay_draw::settings::SettingsView;
 use overlay_draw::scene::draw_overlay;

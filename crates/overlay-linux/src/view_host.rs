@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use gtk4::prelude::*;
 use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{with_input, InputRef};
-use overlay_draw::ViewEvent;
+use overlay_draw::{Canvas, ViewEvent};
 
 use crate::menu;
 use crate::scene::SceneWidget;
