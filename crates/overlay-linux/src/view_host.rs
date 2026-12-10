@@ -8,47 +8,13 @@ use std::rc::{Rc, Weak};
 use gtk4::prelude::*;
 use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{with_input, InputRef};
-use overlay_draw::{Canvas, Response, View, ViewEvent};
+use overlay_draw::ViewEvent;
 
 use crate::menu;
 use crate::scene::SceneWidget;
 use crate::platform::LinuxPlatform;
 
-/// What a hosted view draws and how it reacts. Takes `&self`: implementors keep their state in cells,
-/// because a redraw can arrive while an event is being handled.
-pub trait ViewContent {
-    fn size(&self) -> Size;
-    fn draw(&self, canvas: &mut dyn Canvas, dark: bool);
-    fn event(&self, _e: ViewEvent) -> Response {
-        Response::default()
-    }
-}
-
-pub type ContentRef = Rc<dyn ViewContent>;
-
-/// Hosts any `overlay_draw::View` as content.
-pub struct ViewOf<V: View>(pub RefCell<V>);
-
-impl<V: View> ViewOf<V> {
-    pub fn new(v: V) -> Rc<ViewOf<V>> {
-        Rc::new(ViewOf(RefCell::new(v)))
-    }
-}
-
-impl<V: View> ViewContent for ViewOf<V> {
-    fn size(&self) -> Size {
-        self.0.borrow().size()
-    }
-    fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        // Skipped (not panicked) when a draw arrives from inside an event.
-        if let Ok(mut v) = self.0.try_borrow_mut() {
-            v.draw(canvas, dark)
-        }
-    }
-    fn event(&self, e: ViewEvent) -> Response {
-        self.0.try_borrow_mut().map(|mut v| v.event(e)).unwrap_or_default()
-    }
-}
+pub use overlay_draw::compose::{ContentRef, ViewContent, ViewOf};
 
 /// A widget showing `content`, with pointer input wired to it.
 pub struct ViewArea {

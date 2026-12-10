@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use overlay_core::geom::{Size, Vector};
-use overlay_core::metrics::DISC_DIAMETER;
+use overlay_core::metrics::DISC_RADIUS;
 use overlay_core::platform::window_size;
 use overlay_core::{ControllerRef, Dock, DockingPolicy, FeatureFlag, FeatureFlags, Model, OverlayController, Platform, Point};
 use overlay_draw::menubar::{draw_icon, MenubarPanel, ICON_SIZE};
@@ -22,7 +22,9 @@ use overlay_draw::{Canvas, Response, ViewEvent};
 use overlay_linux::surface::SceneFn;
 use overlay_linux::{mainloop, render, runtime, terminal, LayerSurface, LinuxPlatform, TrayContent, ViewContent, ViewOf};
 
-use crate::common::{after, flag, fresh_model, new_slot, read, Card, Icon};
+use crate::common::{
+    after, flag, fresh_model, new_model, new_slot, read, redraw_settings_on_change, start_controller, Card, Icon,
+};
 
 pub fn main() {
     if let Some(path) = after("--render-scene") {
@@ -112,14 +114,6 @@ fn render_card(path: &str) {
 // MARK: overlay
 
 impl TrayContent for Icon {
-    fn size(&self) -> Size {
-        self.size()
-    }
-
-    fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        self.draw(canvas, dark);
-    }
-
     fn tooltip(&self) -> (String, String) {
         read(&self.0, |c| {
             let info = &c.model.info;
@@ -158,7 +152,7 @@ impl ViewContent for PanelContent {
     }
 
     fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        self.card.draw(canvas, dark, |c, size| draw_card_backdrop(c, size, dark, (self.frosted)()));
+        self.card.draw_over(canvas, dark, |c, size| draw_card_backdrop(c, size, dark, (self.frosted)()));
     }
 
     fn event(&self, e: ViewEvent) -> Response {
@@ -167,9 +161,7 @@ impl ViewContent for PanelContent {
 }
 
 fn run_overlay(platform: Rc<LinuxPlatform>) {
-    let mut model = Model::new(platform.make_media(), platform.make_audio());
-    model.flags = Rc::new(FeatureFlags::new(platform.preferences()));
-    let flags = model.flags.clone();
+    let (model, flags) = new_model(&*platform);
     let slot = new_slot();
 
     // Everything is drawn on the GPU: without one, the record plays in the terminal.
@@ -195,7 +187,7 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
         let slot = slot.clone();
         surface.set_hit_test(Rc::new(move |p: Point| read(&slot, |c| c.hit(p)).unwrap_or(false)));
     }
-    platform.set_disc_hit_radius(DISC_DIAMETER / 2.0 * 1.18);
+    platform.set_disc_hit_radius(DISC_RADIUS * 1.18);
     platform.set_tray_content(Rc::new(Icon(slot.clone())));
     let frosted: Box<dyn Fn() -> bool> = {
         let (p, f) = (platform.clone(), flags.clone());
@@ -203,15 +195,7 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
     };
     platform.set_status_panel(Rc::new(PanelContent { card: Card::new(slot.clone()), frosted }));
     platform.set_settings(ViewOf::new(SettingsView::new(flags.clone())));
-    // The settings page redraws when a flag changes, wherever it changed.
-    let _settings_watch = {
-        let weak = Rc::downgrade(&platform);
-        flags.observe(move || {
-            if let Some(p) = weak.upgrade() {
-                p.redraw_settings();
-            }
-        })
-    };
+    let _settings_watch = redraw_settings_on_change(&flags, &platform, LinuxPlatform::redraw_settings);
     // After every controller frame: ask for a new picture of the scene.
     {
         let surface = Rc::downgrade(&surface);
@@ -241,8 +225,7 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
     apply_rules();
     let _watch = flags.observe(apply_rules);
 
-    let controller: ControllerRef = OverlayController::new(model, platform.clone(), surface.clone());
-    *slot.borrow_mut() = Rc::downgrade(&controller);
+    let controller = start_controller(model, &platform, &surface, &slot);
 
     // For screenshots: MO_OPEN_SETTINGS=1.
     if std::env::var_os("MO_OPEN_SETTINGS").is_some() {

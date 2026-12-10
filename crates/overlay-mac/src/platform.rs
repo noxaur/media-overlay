@@ -7,9 +7,9 @@ use std::rc::Rc;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
+use objc2::sel;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSScreen, NSStatusBar};
-use objc2_foundation::{NSNumber, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSUserDefaults};
+use objc2_foundation::{NSNumber, NSRunLoop, NSRunLoopCommonModes, NSString, NSUserDefaults};
 use objc2_quartz_core::CADisplayLink;
 use overlay_core::audio::{AudioSource, OutputVolume};
 use overlay_core::geom::Point;
@@ -23,7 +23,7 @@ use crate::media::MediaRemoteMedia;
 use crate::settings::MacSettingsWindow;
 use crate::status_item::MacStatusItem;
 use crate::status_panel::{MacStatusPanel, SharedPanel};
-use crate::util::{mtm, on_main_after, point, rect};
+use crate::util::{mtm, on_main_after, point, rect, Target};
 use crate::volume::SystemVolume;
 
 /// Runs right after each controller frame; the app draws the scene, the icon and the card there.
@@ -103,12 +103,6 @@ fn redraw(handle: &RefCell<Option<RedrawHandle>>) {
     let alive = handle.borrow().as_ref().map(|h| h());
     if alive == Some(false) {
         *handle.borrow_mut() = None;
-    }
-}
-
-impl Default for MacPlatform {
-    fn default() -> Self {
-        MacPlatform::new()
     }
 }
 
@@ -245,51 +239,30 @@ impl Drop for ClickMonitor {
 
 // MARK: frame clock
 
-pub struct ClockIvars {
-    tick: RefCell<Box<dyn FnMut(f64)>>,
-    after: Rc<RefCell<Option<AfterFrame>>>,
-}
-
-define_class!(
-    // The display link's target.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "MOFrameClock"]
-    #[ivars = ClockIvars]
-    struct ClockTarget;
-
-    unsafe impl NSObjectProtocol for ClockTarget {}
-
-    impl ClockTarget {
-        #[unsafe(method(frame:))]
-        fn frame(&self, link: &CADisplayLink) {
-            // A frame can fire inside a nested run loop (menu tracking) while another is mid-way; skip that one.
-            if let Ok(mut tick) = self.ivars().tick.try_borrow_mut() {
-                tick(link.timestamp());
-            }
-            if let Ok(after) = self.ivars().after.try_borrow() {
-                if let Some(f) = after.as_ref() {
-                    f();
-                }
-            }
-        }
-    }
-);
-
 /// A display link tied to the screen rather than a window, so it keeps running while the panel is hidden,
 /// and added in common modes so it keeps running while a menu is open.
 struct FrameClock {
     link: Retained<CADisplayLink>,
-    _target: Retained<ClockTarget>,
+    _target: Retained<Target>,
 }
 
 impl FrameClock {
     fn new(tick: Box<dyn FnMut(f64)>, after: Rc<RefCell<Option<AfterFrame>>>) -> FrameClock {
         let mtm = mtm();
-        let target = mtm.alloc::<ClockTarget>().set_ivars(ClockIvars { tick: RefCell::new(tick), after });
-        let target: Retained<ClockTarget> = unsafe { msg_send![super(target), init] };
+        let tick = RefCell::new(tick);
+        let target = Target::new(mtm, move |link| {
+            // A frame can fire inside a nested run loop (menu tracking) while another is mid-way; skip that one.
+            if let (Ok(mut tick), Some(link)) = (tick.try_borrow_mut(), link.and_then(|l| l.downcast_ref::<CADisplayLink>())) {
+                tick(link.timestamp());
+            }
+            if let Ok(after) = after.try_borrow() {
+                if let Some(f) = after.as_ref() {
+                    f();
+                }
+            }
+        });
         let screen = NSScreen::mainScreen(mtm).or_else(|| NSScreen::screens(mtm).iter().next()).expect("no screen");
-        let link = unsafe { screen.displayLinkWithTarget_selector(&target, sel!(frame:)) };
+        let link = unsafe { screen.displayLinkWithTarget_selector(&target, sel!(fire:)) };
         unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
         FrameClock { link, _target: target }
     }

@@ -20,15 +20,13 @@ use crate::mainloop;
 use crate::audio::MonitorAudio;
 use crate::mpris::MprisMedia;
 use crate::panels::{CardPanel, ClickAwayToken, SettingsWindow, SharedCard};
-use crate::view_host::ContentRef;
+use crate::view_host::{ContentRef, ViewContent};
 use crate::preferences::FilePreferences;
 use crate::tray::{TrayHandle, TrayItem};
 
 /// What the tray icon shows: the record, drawn by the app from its model.
-pub trait TrayContent {
-    /// The icon's own size in points; it is scaled to fit the tray's pixmap.
-    fn size(&self) -> Size;
-    fn draw(&self, canvas: &mut dyn Canvas, dark: bool);
+/// Its size is the icon's own, in points; it is scaled to fit the tray's pixmap.
+pub trait TrayContent: ViewContent {
     /// Tooltip title and body.
     fn tooltip(&self) -> (String, String);
 }

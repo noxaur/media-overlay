@@ -1,19 +1,24 @@
 //! Small conversions and helpers shared by the adapters.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use dispatch2::{DispatchQueue, DispatchTime};
-use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSEvent, NSPanel, NSWindowCollectionBehavior, NSWindowLevel,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackingStoreType, NSColor, NSEvent, NSPanel, NSScreen,
+    NSWindowCollectionBehavior, NSWindowLevel, NSWindowStyleMask,
 };
 use objc2_core_audio::{
     kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, AudioObjectGetPropertyData, AudioObjectID,
     AudioObjectPropertyAddress,
 };
-use objc2_foundation::{NSArray, NSPoint, NSRect};
+use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use overlay_core::geom::{pt, Point, Rect};
+use overlay_core::platform::{with_input, InputRef};
 use overlay_core::KeyPress;
 
 /// The adapters only run on the main thread; the core never calls them from anywhere else.
@@ -50,50 +55,125 @@ pub fn is_dark(appearance: &NSAppearance) -> bool {
     appearance.bestMatchFromAppearancesWithNames(&names).is_some_and(|n| &*n == unsafe { NSAppearanceNameDarkAqua })
 }
 
-/// Initialises a freshly allocated NSPanel subclass, borderless and non-activating, `size` big.
-macro_rules! new_panel {
-    ($this:expr, $size:expr) => {
-        unsafe {
-            objc2::msg_send![
-                super($this),
-                initWithContentRect: objc2_foundation::NSRect::new(objc2_foundation::NSPoint::ZERO, $size),
-                styleMask: objc2_app_kit::NSWindowStyleMask::Borderless | objc2_app_kit::NSWindowStyleMask::NonactivatingPanel,
-                backing: objc2_app_kit::NSBackingStoreType::Buffered,
+pub struct PanelIvars {
+    /// Gets the keys typed while the panel is key (the dropdown; the overlay's view takes its own).
+    pub input: RefCell<Option<InputRef>>,
+}
+
+define_class!(
+    /// A borderless, transparent, non-activating panel that may sit partly off screen: the record's window and the dropdown.
+    #[unsafe(super(NSPanel))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MOPanel"]
+    #[ivars = PanelIvars]
+    pub struct Panel;
+
+    unsafe impl NSObjectProtocol for Panel {}
+
+    impl Panel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main(&self) -> bool {
+            false
+        }
+
+        // Lets the disc slide past the screen edge when stashed.
+        #[unsafe(method(constrainFrameRect:toScreen:))]
+        fn constrain_frame_rect(&self, rect: NSRect, _screen: Option<&NSScreen>) -> NSRect {
+            rect
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            if self.send_key(key_press(e)) != Some(true) {
+                let _: () = unsafe { msg_send![super(self), keyDown: e] };
+            }
+        }
+
+        #[unsafe(method(cancelOperation:))]
+        fn cancel_operation(&self, _sender: Option<&AnyObject>) {
+            self.send_key(KeyPress::Escape);
+        }
+    }
+);
+
+impl Panel {
+    /// A panel `size` big, floating at `level` and on every space; `extra` is what else its collection behaviour has.
+    pub fn new(mtm: MainThreadMarker, size: NSSize, shadow: bool, level: NSWindowLevel, extra: NSWindowCollectionBehavior) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(PanelIvars { input: RefCell::new(None) });
+        let panel: Retained<Self> = unsafe {
+            msg_send![
+                super(this),
+                initWithContentRect: NSRect::new(NSPoint::ZERO, size),
+                styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                backing: NSBackingStoreType::Buffered,
                 defer: false
             ]
-        }
-    };
-}
-pub(crate) use new_panel;
+        };
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(shadow);
+        panel.setLevel(level);
+        panel.setFloatingPanel(true);
+        panel.setHidesOnDeactivate(false);
+        panel.setMovable(false);
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | extra,
+        );
+        // The window object outlives hide/show; AppKit must not free it on close.
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel
+    }
 
-/// Makes `panel` transparent and non-activating, floating at `level` and on every space; `extra` is what else its
-/// collection behaviour has.
-pub fn style_panel(panel: &NSPanel, shadow: bool, level: NSWindowLevel, extra: NSWindowCollectionBehavior) {
-    panel.setOpaque(false);
-    panel.setBackgroundColor(Some(&NSColor::clearColor()));
-    panel.setHasShadow(shadow);
-    panel.setLevel(level);
-    panel.setFloatingPanel(true);
-    panel.setHidesOnDeactivate(false);
-    panel.setMovable(false);
-    panel.setCollectionBehavior(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::IgnoresCycle
-            | extra,
-    );
-    // The window object outlives hide/show; AppKit must not free it on close.
-    unsafe { panel.setReleasedWhenClosed(false) };
+    pub fn send_key(&self, k: KeyPress) -> Option<bool> {
+        let input = self.ivars().input.borrow().clone();
+        with_input(&input, |h| h.key(k))
+    }
+}
+
+define_class!(
+    /// One closure as an Objective-C target: AppKit and Core Animation call `fire:` on it (a menu row, the status
+    /// button, the display link) and it runs the closure with the sender. Controls hold their target weakly,
+    /// so whoever sets one keeps it alive.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MOTarget"]
+    #[ivars = Box<dyn Fn(Option<&AnyObject>)>]
+    pub struct Target;
+
+    unsafe impl NSObjectProtocol for Target {}
+
+    impl Target {
+        #[unsafe(method(fire:))]
+        fn fire(&self, sender: Option<&AnyObject>) {
+            (self.ivars())(sender);
+        }
+    }
+);
+
+impl Target {
+    pub fn new(mtm: MainThreadMarker, f: impl Fn(Option<&AnyObject>) + 'static) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(Box::new(f));
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The address of a property of an audio object in `scope`, main element.
+pub fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress { mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain }
 }
 
 /// The address of a property of an audio object in the global scope, main element.
 pub fn global_address(selector: u32) -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress {
-        mSelector: selector,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
-    }
+    address(selector, kAudioObjectPropertyScopeGlobal)
 }
 
 /// Reads the property at `addr` of `object` into `out`, which must be the type the property holds.

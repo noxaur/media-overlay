@@ -1,7 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::rc::{Rc, Weak};
-use std::time::Instant;
 
 use crate::audio::OutputVolume;
 use crate::docking::{DockingPolicy, Landing};
@@ -39,7 +38,6 @@ pub struct OverlayController {
     pub surface: Rc<dyn OverlaySurface>,
     pub policy: DockingPolicy,
     me: Weak<RefCell<OverlayController>>,
-    started: Instant,
 
     last_time: f64,
     now: f64,
@@ -100,7 +98,6 @@ impl OverlayController {
                 surface: surface.clone(),
                 policy,
                 me: me.clone(),
-                started: Instant::now(),
                 last_time: 0.0,
                 now: 0.0,
                 cx: Spring::new(0.0),
@@ -170,11 +167,7 @@ impl OverlayController {
     }
 
     fn r(&self) -> f64 {
-        metrics::DISC_DIAMETER / 2.0
-    }
-
-    fn uptime(&self) -> f64 {
-        self.started.elapsed().as_secs_f64()
+        metrics::DISC_RADIUS
     }
 
     /// Centre of the window (and the record) in screen coordinates.
@@ -235,7 +228,7 @@ impl OverlayController {
                 && !self.dragging
                 && self.model.menubar.x > 0.985
                 && self.surface.is_visible()
-                && (self.cx.x - self.target.x).hypot(self.cy.x - self.target.y) < 2.0
+                && pt(self.cx.x, self.cy.x).distance(self.target) < 2.0
             {
                 self.surface.hide();
             }
@@ -321,10 +314,7 @@ impl OverlayController {
         let Some(vf) = self.platform.display_at(c).map(|d| d.visible_frame) else { return Vector::ZERO };
         let nx = (c.x - vf.mid_x()) / (vf.width / 2.0);
         let ny = (c.y - vf.mid_y()) / (vf.height / 2.0);
-        fn shape(v: f64) -> f64 {
-            let a = v.abs().min(1.0);
-            (if v < 0.0 { -1.0 } else { 1.0 }) * a * a * (3.0 - 2.0 * a)
-        }
+        let shape = |v: f64| smoothstep(0.0, 1.0, v.abs()).copysign(v);
         vec2(shape(nx), shape(ny))
     }
 
@@ -376,7 +366,7 @@ impl OverlayController {
         }
         if self.model.dock == Dock::Menubar {
             // A small nudge leaves it hanging under the menu bar; a real pull takes it out.
-            if self.menubar_open && (c.x - self.target.x).hypot(c.y - self.target.y) < 90.0 && v.length() < 600.0 {
+            if self.menubar_open && c.distance(self.target) < 90.0 && v.length() < 600.0 {
                 self.open_from_menubar(); // back into its dropdown, which comes back if it had folded away
                 return;
             }
@@ -391,7 +381,6 @@ impl OverlayController {
                 self.model.dock = Dock::Free;
                 self.target = if self.model.vinyl { self.mount_on_wall(projected, p, vf) } else { p };
             }
-            Landing::Menubar => self.enter_menubar(true),
         }
     }
 
@@ -518,7 +507,7 @@ impl OverlayController {
     fn menubar_clicked(&mut self) {
         if self.menubar_open {
             self.close_to_menubar();
-        } else if self.uptime() - self.closed_by_click_away_at > 0.35 {
+        } else if self.now - self.closed_by_click_away_at > 0.35 {
             self.open_from_menubar();
         }
     }
@@ -563,7 +552,7 @@ impl OverlayController {
                 if c.over_status_icon(c.platform.mouse_location()) {
                     return; // the icon toggles itself
                 }
-                c.closed_by_click_away_at = c.uptime();
+                c.closed_by_click_away_at = c.now;
                 c.close_to_menubar();
             })
         }));
@@ -751,7 +740,7 @@ impl OverlayInputHandler for OverlayController {
 
     fn pointer_dragged(&mut self, e: PointerEvent) {
         let p = e.location;
-        if (p.x - self.mouse_down_at.x).hypot(p.y - self.mouse_down_at.y) > 3.0 {
+        if p.distance(self.mouse_down_at) > 3.0 {
             self.moved = true;
         }
         let dt_e = (e.timestamp - self.last_drag_time).max(1.0 / 240.0);
@@ -766,7 +755,7 @@ impl OverlayInputHandler for OverlayController {
                 self.cx.x = p.x + offset.dx;
                 self.cy.x = p.y + offset.dy;
                 // Pulled clear of its dropdown: the card folds away and the record is yours to place.
-                if self.menubar_open && (self.cx.x - self.target.x).hypot(self.cy.x - self.target.y) > 90.0 {
+                if self.menubar_open && pt(self.cx.x, self.cy.x).distance(self.target) > 90.0 {
                     if let Some(panel) = &self.status_panel {
                         if panel.is_visible() {
                             panel.hide();

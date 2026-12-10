@@ -38,7 +38,6 @@ struct State {
     monitor: RefCell<Option<String>>,
     visible: Cell<bool>,
     passes: Cell<bool>,
-    level: Cell<SurfaceLevel>,
     /// While a context menu is open the window catches clicks everywhere, so the menu's anchor stays live.
     menu_open: Cell<bool>,
     popover: RefCell<Option<gtk4::Popover>>,
@@ -105,7 +104,6 @@ impl LayerSurface {
             monitor: RefCell::new(None),
             visible: Cell::new(false),
             passes: Cell::new(false),
-            level: Cell::new(SurfaceLevel::Floating),
             menu_open: Cell::new(false),
             popover: RefCell::new(None),
             applied: RefCell::new(None),
@@ -180,12 +178,7 @@ impl OverlaySurface for LayerSurface {
         }
     }
 
-    fn level(&self) -> SurfaceLevel {
-        self.st.level.get()
-    }
-
     fn set_level(&self, level: SurfaceLevel) {
-        self.st.level.set(level);
         self.st.window.set_layer(if level == SurfaceLevel::AboveMenus { Layer::Overlay } else { Layer::Top });
     }
 

@@ -34,6 +34,7 @@ pub mod metrics {
     pub const WINDOW_WIDTH: f64 = 660.0;
     pub const WINDOW_HEIGHT: f64 = 360.0;
     pub const DISC_DIAMETER: f64 = 168.0;
+    pub const DISC_RADIUS: f64 = DISC_DIAMETER / 2.0;
     /// Diameter of the record when it lives in the menu bar.
     pub const MENUBAR_DISC: f64 = 16.0;
     pub const MENUBAR_ITEM_WIDTH: f64 = 28.0;
@@ -139,6 +140,12 @@ pub struct Model {
     /// 1 while the scribble halo flag is on; eases so switching it fades the halo instead of popping it.
     pub scribble: Spring,
     pub dark: bool,
+    /// Whether the player has a track, read once per frame.
+    has_track: bool,
+    /// Flags the frame reads, cached by `apply_style_flags` so a frame never goes to the preference store.
+    scribble_on: bool,
+    builtin_art: bool,
+    error_records: bool,
 
     /// Stash tab control being held (`tab_layout::Item` raw values).
     pub pressed_button: Option<i32>,
@@ -222,6 +229,10 @@ impl Model {
             menubar_icon_opacity: 0.0,
             scribble: Spring::new(1.0),
             dark: false,
+            has_track: false,
+            scribble_on: true,
+            builtin_art: false,
+            error_records: true,
             pressed_button: None,
             vinyl: true,
             picture_disc: false,
@@ -257,8 +268,9 @@ impl Model {
 
         // The track, as the player last reported it. With built-in art only, its cover is never drawn
         // anywhere (record, picture disc, menu bar, tab): they all fall back to our default cover.
+        self.has_track = self.deck.media.has_track();
         let mut latest = self.deck.media.info();
-        if self.flags.is_on(FeatureFlag::BUILTIN_TEXTURES) {
+        if self.builtin_art {
             latest.artwork = None;
         }
         if !latest.same_as(&self.info) {
@@ -298,9 +310,9 @@ impl Model {
         let mut target_x = 5.0 * edge_lean.dy + drift_x;
 
         // Mouse tilt: the side under the cursor sinks, fading out away from the disc.
-        let r = metrics::DISC_DIAMETER / 2.0;
+        let r = metrics::DISC_RADIUS;
         if let Some(c) = cursor {
-            let dist = c.dx.hypot(c.dy);
+            let dist = c.length();
             let near = (-(dist - r).max(0.0) / (r * 0.9)).exp();
             let far = 0.25;
             let k = near.max(far * (1.0 - near));
@@ -332,7 +344,7 @@ impl Model {
         self.stash.step1(if self.dock.is_tucked() { 1.0 } else { 0.0 }, dt, 11.0);
         self.step_deck(dt);
         self.menubar.step(self.menubar_goal, dt, 10.0, 0.8);
-        self.scribble.step1(f64::from(self.flags.is_on(FeatureFlag::SCRIBBLE)), dt, 9.0);
+        self.scribble.step1(f64::from(self.scribble_on), dt, 9.0);
         self.step_record(dt);
     }
 
@@ -340,14 +352,10 @@ impl Model {
     /// only matters while something plays; then "nothing playing".
     fn wanted_record(&mut self, dt: f64) -> Option<&'static str> {
         let playing = self.deck.is_playing();
-        let has_track = self.deck.media.has_track();
-        // Exact silence: denied audio is all zeros, while even a quiet track never is.
-        let mut probe = [0f32; 256];
-        self.audio.latest_samples(&mut probe);
-        let silent = probe.iter().all(|s| *s == 0.0);
-        self.silent_for = if playing && silent { self.silent_for + dt } else { 0.0 };
+        let has_track = self.has_track;
+        self.silent_for = if playing && self.analyzer.silent { self.silent_for + dt } else { 0.0 };
         // Gone means the player itself went away; one that's still there and cleared its track is just quiet.
-        let player = self.deck.media.app_name().is_some();
+        let player = self.deck.media.has_player();
         if self.had_track && !has_track && !(self.had_player && player) {
             self.lost_track_at = self.t;
         }
@@ -362,8 +370,8 @@ impl Model {
             return None;
         }
         // With built-in art only, the music plays on our own record rather than the track's cover.
-        let music = if has_track && self.flags.is_on(FeatureFlag::BUILTIN_TEXTURES) { Some("playing") } else { None };
-        if !self.flags.is_on(FeatureFlag::ERROR_RECORDS) {
+        let music = if has_track && self.builtin_art { Some("playing") } else { None };
+        if !self.error_records {
             return music;
         }
         if let Some(state) = trouble::forced() {
@@ -429,7 +437,7 @@ impl Model {
         // Where the arm is headed, and how high it sits once it's there.
         let (travel, settled) = if let Some(held) = self.arm_held {
             (held, 0.55)
-        } else if !self.deck.media.has_track() || (self.arm_parked && !playing) {
+        } else if !self.has_track || (self.arm_parked && !playing) {
             (turntable::REST, 0.3) // parked on its rest
         } else {
             (groove, if playing { 0.0 } else { 1.0 }) // cued up while paused
@@ -451,8 +459,11 @@ impl Model {
         self.arm_lift.step1(lift, dt, omega);
     }
 
-    /// The record's look comes from flags: vinyl on its turntable, and the picture disc.
+    /// Reads the flags the frame depends on. Call after any change to `flags`.
     pub fn apply_style_flags(&mut self) {
+        self.scribble_on = self.flags.is_on(FeatureFlag::SCRIBBLE);
+        self.builtin_art = self.flags.is_on(FeatureFlag::BUILTIN_TEXTURES);
+        self.error_records = self.flags.is_on(FeatureFlag::ERROR_RECORDS);
         self.vinyl = self.flags.is_on(FeatureFlag::VINYL);
         self.picture_disc = self.vinyl && self.flags.is_on(FeatureFlag::PICTURE_DISC);
         if !self.vinyl {
