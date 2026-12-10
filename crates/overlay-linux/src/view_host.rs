@@ -126,11 +126,7 @@ impl ViewArea {
         if entries.is_empty() {
             return;
         }
-        if let Some(old) = self.popover.borrow_mut().take() {
-            old.unparent();
-        }
-        let pop = menu::popup(&self.widget, &entries, at, || {});
-        *self.popover.borrow_mut() = Some(pop);
+        menu::replace(&self.popover, &self.widget, &entries, at, || {});
     }
 }
 

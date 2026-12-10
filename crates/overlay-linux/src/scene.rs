@@ -53,11 +53,6 @@ impl SceneWidget {
         w
     }
 
-    pub fn show_node(&self, node: gsk::RenderNode) {
-        *self.imp().node.borrow_mut() = Some(node);
-        self.queue_draw();
-    }
-
     /// Lets go of the picture, so nothing old is shown when the widget is shown again.
     pub fn clear(&self) {
         if self.imp().node.borrow_mut().take().is_some() {
@@ -71,7 +66,8 @@ impl SceneWidget {
         let (w, h) = (texture.width() as f64 / scale, texture.height() as f64 / scale);
         snap.append_texture(texture, &graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
         if let Some(node) = snap.to_node() {
-            self.show_node(node);
+            *self.imp().node.borrow_mut() = Some(node);
+            self.queue_draw();
         }
     }
 }

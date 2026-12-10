@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use overlay_core::PreferenceStore;
 
@@ -32,10 +32,6 @@ impl FilePreferences {
         FilePreferences { path, values: RefCell::new(values) }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     fn save(&self) {
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -46,12 +42,6 @@ impl FilePreferences {
         if std::fs::write(&tmp, json).is_ok() {
             let _ = std::fs::rename(&tmp, &self.path);
         }
-    }
-}
-
-impl Default for FilePreferences {
-    fn default() -> Self {
-        FilePreferences::new()
     }
 }
 

@@ -189,11 +189,6 @@ impl Gpu {
         out
     }
 
-    /// Whether a frame is still on the GPU.
-    pub fn busy(&self) -> bool {
-        self.renderer.busy()
-    }
-
     /// The picture of the frame on the GPU, if it has finished, with its pixels per point.
     pub fn finished(&mut self) -> Option<(gdk::Texture, f64)> {
         self.take(self.sent)

@@ -161,11 +161,8 @@ impl ScreenSpace {
         ScreenSpace { bottom: if bottom.is_finite() { bottom } else { 0.0 }, monitors }
     }
 
+    /// Flips a point between the y-down layout and core coordinates (y up); the flip is its own inverse.
     pub fn to_core(&self, p: Point) -> Point {
-        pt(p.x, self.bottom - p.y)
-    }
-
-    pub fn from_core(&self, p: Point) -> Point {
         pt(p.x, self.bottom - p.y)
     }
 
@@ -263,7 +260,7 @@ mod tests {
         // The lowest monitor bottom (HDMI-A-1, 80 + 1200) becomes y = 0.
         assert_eq!(s.bottom, 1280.0);
         assert_eq!(s.to_core(pt(10.0, 0.0)), pt(10.0, 1280.0));
-        assert_eq!(s.from_core(s.to_core(pt(5.0, 7.0))), pt(5.0, 7.0));
+        assert_eq!(s.to_core(s.to_core(pt(5.0, 7.0))), pt(5.0, 7.0));
     }
 
     #[test]

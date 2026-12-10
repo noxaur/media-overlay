@@ -8,11 +8,15 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, Once};
+use std::thread::Thread;
 use std::time::Duration;
 
 use overlay_core::{AudioSource, SampleRing, Trouble};
 
 pub const SAMPLE_RATE: f64 = 48_000.0;
+
+/// How long after a recorder quits the next one starts.
+const RESTART_AFTER: Duration = Duration::from_secs(2);
 
 type Recorder = (&'static str, &'static [&'static str]);
 
@@ -41,6 +45,8 @@ struct Status {
 pub struct MonitorAudio {
     ring: Arc<SampleRing>,
     status: Arc<Status>,
+    /// The recorder thread, woken from its wait between recorders when this goes.
+    thread: Thread,
 }
 
 impl MonitorAudio {
@@ -51,10 +57,10 @@ impl MonitorAudio {
 
     /// Listens with the first of `recorders` that starts and is heard.
     pub fn with(recorders: &'static [Recorder]) -> Rc<MonitorAudio> {
-        let audio = MonitorAudio { ring: Arc::new(SampleRing::new()), status: Arc::default() };
-        let (ring, status) = (audio.ring.clone(), audio.status.clone());
-        std::thread::spawn(move || listen(recorders, &ring, &status));
-        Rc::new(audio)
+        let (ring, status) = (Arc::new(SampleRing::new()), Arc::<Status>::default());
+        let (r, s) = (ring.clone(), status.clone());
+        let thread = std::thread::spawn(move || listen(recorders, &r, &s)).thread().clone();
+        Rc::new(MonitorAudio { ring, status, thread })
     }
 }
 
@@ -108,12 +114,8 @@ fn listen(recorders: &[Recorder], ring: &SampleRing, status: &Status) {
             }
             status.failed.store(true, Relaxed);
         }
-        for _ in 0..20 {
-            if status.stop.load(Relaxed) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        // Woken early only by `Drop`, which has set `stop`.
+        std::thread::park_timeout(RESTART_AFTER);
     }
 }
 
@@ -141,6 +143,7 @@ fn pump(mut from: impl Read, ring: &SampleRing, heard: impl Fn()) -> bool {
 impl Drop for MonitorAudio {
     fn drop(&mut self) {
         self.status.stop.store(true, Relaxed);
+        self.thread.unpark();
         let pid = self.status.pid.load(Relaxed);
         if pid > 0 {
             kill_group(pid);
