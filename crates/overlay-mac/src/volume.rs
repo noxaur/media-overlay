@@ -5,18 +5,16 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use objc2_core_audio::{
-    kAudioDevicePropertyScopeOutput, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyElementMain,
-    kAudioObjectSystemObject, AudioObjectHasProperty, AudioObjectID, AudioObjectIsPropertySettable, AudioObjectPropertyAddress,
+    kAudioDevicePropertyScopeOutput, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectSystemObject, AudioObjectID, AudioObjectIsPropertySettable, AudioObjectPropertyAddress,
     AudioObjectSetPropertyData,
 };
 use overlay_core::OutputVolume;
 
-use crate::util::{get_property, global_address};
+use crate::util::{address, get_property, global_address};
 
 /// 'vmvc', kAudioHardwareServiceDeviceProperty_VirtualMainVolume: the volume the keyboard keys move.
 const VIRTUAL_MAIN_VOLUME: u32 = 0x766d_7663;
 
-#[derive(Default)]
 pub struct SystemVolume;
 
 impl SystemVolume {
@@ -25,12 +23,8 @@ impl SystemVolume {
     }
 }
 
-fn address() -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress {
-        mSelector: VIRTUAL_MAIN_VOLUME,
-        mScope: kAudioDevicePropertyScopeOutput,
-        mElement: kAudioObjectPropertyElementMain,
-    }
+fn volume_address() -> AudioObjectPropertyAddress {
+    address(VIRTUAL_MAIN_VOLUME, kAudioDevicePropertyScopeOutput)
 }
 
 fn device() -> Option<AudioObjectID> {
@@ -42,24 +36,16 @@ fn device() -> Option<AudioObjectID> {
 impl OutputVolume for SystemVolume {
     fn level(&self) -> Option<f64> {
         let id = device()?;
-        let mut addr = address();
-        // SAFETY: a live address.
-        if !unsafe { AudioObjectHasProperty(id, NonNull::from(&mut addr)) } {
-            return None;
-        }
-        // `v` is the 4-byte float this property holds.
+        // `v` is the 4-byte float this property holds; reading fails when the output has no volume.
         let mut v = 0f32;
-        get_property(id, addr, &mut v).then_some(v as f64)
+        get_property(id, volume_address(), &mut v).then_some(v as f64)
     }
 
     fn set(&self, level: f64) {
         let Some(id) = device() else { return };
-        let mut addr = address();
-        // SAFETY: as above.
+        let mut addr = volume_address();
+        // SAFETY: a live address, and sizes Core Audio is told.
         unsafe {
-            if !AudioObjectHasProperty(id, NonNull::from(&mut addr)) {
-                return;
-            }
             let mut settable = 0u8;
             if AudioObjectIsPropertySettable(id, NonNull::from(&mut addr), NonNull::from(&mut settable)) != 0 || settable == 0 {
                 return;

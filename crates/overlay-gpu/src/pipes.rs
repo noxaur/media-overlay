@@ -91,11 +91,13 @@ impl FillBlend {
 
 pub struct Pipes {
     gpu: Rc<Gpu>,
-    fills: Vec<(FillBlend, vk::Pipeline)>,
+    /// By `FillBlend`; null for the dual-source blends on a GPU without dual-source blending (the canvas
+    /// never asks for those, see `canvas::fill_blend`).
+    fills: [vk::Pipeline; FillBlend::ALL.len()],
     pub blur: vk::Pipeline,
     pub composite: vk::Pipeline,
     pub resolve: vk::Pipeline,
-    modules: Vec<vk::ShaderModule>,
+    /// The vertex shader every dream pressing shares.
     full_v: vk::ShaderModule,
     /// Made the first time each is drawn: most frames show none, and none shows more than a couple.
     dreams: RefCell<Vec<Option<vk::Pipeline>>>,
@@ -105,42 +107,48 @@ impl Pipes {
     pub fn new(gpu: &Rc<Gpu>) -> Result<Pipes, String> {
         let mut p = Pipes {
             gpu: gpu.clone(),
-            fills: Vec::new(),
+            fills: [vk::Pipeline::null(); FillBlend::ALL.len()],
             blur: vk::Pipeline::null(),
             composite: vk::Pipeline::null(),
             resolve: vk::Pipeline::null(),
-            modules: Vec::new(),
             full_v: vk::ShaderModule::null(),
             dreams: RefCell::new(vec![None; DREAMS.len()]),
         };
-        let fill_v = p.module(spv!("fill.vert.spv"))?;
-        let fill_f = p.module(spv!("fill.frag.spv"))?;
-        let fill_dual = if gpu.dual_source { Some(p.module(spv!("fill_dual.frag.spv"))?) } else { None };
-        let full_v = p.module(spv!("full.vert.spv"))?;
-        let blur_f = p.module(spv!("blur.frag.spv"))?;
-        let comp_v = p.module(spv!("composite.vert.spv"))?;
-        let comp_f = p.module(spv!("composite.frag.spv"))?;
-        let resolve_f = p.module(spv!("resolve.frag.spv"))?;
+        // The modules only matter while the pipelines are made (a failure drops `p`, which cleans up what exists).
+        let mut temp = Vec::new();
+        let built = p.build(&mut temp);
+        for m in temp.into_iter().filter(|m| *m != p.full_v) {
+            unsafe { gpu.device.destroy_shader_module(m, None) };
+        }
+        built.map(|_| p)
+    }
+
+    fn build(&mut self, temp: &mut Vec<vk::ShaderModule>) -> Result<(), String> {
+        let mut module = |p: &Pipes, bytes: &[u8]| -> Result<vk::ShaderModule, String> {
+            let m = p.create_module(bytes)?;
+            temp.push(m);
+            Ok(m)
+        };
+        let fill_v = module(self, spv!("fill.vert.spv"))?;
+        let fill_f = module(self, spv!("fill.frag.spv"))?;
+        let fill_dual = if self.gpu.dual_source { Some(module(self, spv!("fill_dual.frag.spv"))?) } else { None };
+        let full_v = module(self, spv!("full.vert.spv"))?;
+        // Kept: the dream pipelines are made later and need it then.
+        self.full_v = full_v;
+        let blur_f = module(self, spv!("blur.frag.spv"))?;
+        let comp_v = module(self, spv!("composite.vert.spv"))?;
+        let comp_f = module(self, spv!("composite.frag.spv"))?;
+        let resolve_f = module(self, spv!("resolve.frag.spv"))?;
         let target = vk::Format::R16G16B16A16_SFLOAT;
         for b in FillBlend::ALL {
-            let frag = if b.dual() {
-                match fill_dual {
-                    Some(f) => f,
-                    // Without dual-source blending these two fall back to source over (see `canvas::fill_blend`).
-                    None => continue,
-                }
-            } else {
-                fill_f
-            };
-            let pipe = p.pipeline(fill_v, frag, target, Some(b.state()))?;
-            p.fills.push((b, pipe));
+            if let Some(frag) = if b.dual() { fill_dual } else { Some(fill_f) } {
+                self.fills[b as usize] = self.pipeline(fill_v, frag, target, Some(b.state()))?;
+            }
         }
-        let over = FillBlend::Normal.state();
-        p.blur = p.pipeline(full_v, blur_f, target, None)?;
-        p.composite = p.pipeline(comp_v, comp_f, target, Some(over))?;
-        p.resolve = p.pipeline(full_v, resolve_f, vk::Format::R8G8B8A8_UNORM, None)?;
-        p.full_v = full_v;
-        Ok(p)
+        self.blur = self.pipeline(full_v, blur_f, target, None)?;
+        self.composite = self.pipeline(comp_v, comp_f, target, Some(FillBlend::Normal.state()))?;
+        self.resolve = self.pipeline(full_v, resolve_f, vk::Format::R8G8B8A8_UNORM, None)?;
+        Ok(())
     }
 
     /// The pipeline for dream pressing `style` (overlay-draw's `scene::dream::STYLES` index), made on first
@@ -158,24 +166,13 @@ impl Pipes {
     }
 
     pub fn fill(&self, b: FillBlend) -> vk::Pipeline {
-        self.fills.iter().find(|(k, _)| *k == b).or_else(|| self.fills.first()).map(|(_, p)| *p).unwrap()
-    }
-
-    pub fn has(&self, b: FillBlend) -> bool {
-        self.fills.iter().any(|(k, _)| *k == b)
+        self.fills[b as usize]
     }
 
     fn create_module(&self, bytes: &[u8]) -> Result<vk::ShaderModule, String> {
         let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
         unsafe { self.gpu.device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }
             .map_err(|e| format!("shader module: {e}"))
-    }
-
-    /// A module kept until the pipelines are dropped.
-    fn module(&mut self, bytes: &[u8]) -> Result<vk::ShaderModule, String> {
-        let m = self.create_module(bytes)?;
-        self.modules.push(m);
-        Ok(m)
     }
 
     fn pipeline(
@@ -232,18 +229,10 @@ impl Drop for Pipes {
         unsafe {
             let d = &self.gpu.device;
             let _ = d.device_wait_idle();
-            for (_, p) in &self.fills {
-                d.destroy_pipeline(*p, None);
-            }
-            for p in [self.blur, self.composite, self.resolve] {
+            for p in self.fills.into_iter().chain([self.blur, self.composite, self.resolve]).chain(self.dreams.borrow().iter().flatten().copied()) {
                 d.destroy_pipeline(p, None);
             }
-            for p in self.dreams.borrow().iter().flatten() {
-                d.destroy_pipeline(*p, None);
-            }
-            for m in &self.modules {
-                d.destroy_shader_module(*m, None);
-            }
+            d.destroy_shader_module(self.full_v, None);
         }
     }
 }

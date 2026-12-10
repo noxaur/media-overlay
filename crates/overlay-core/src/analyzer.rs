@@ -9,19 +9,18 @@ pub struct Analyzer {
     windowed: Vec<f32>,
     mags: Vec<f32>,
     previous: Vec<f32>,
+    /// The FFT bin range of each band, for the sample rate in `edges_rate`.
+    edges: [(usize, usize); Analyzer::BAND_COUNT],
+    edges_rate: f64,
 
+    /// Exact silence in the last frame's samples (denied audio is all zeros, a quiet track never is).
+    pub silent: bool,
     pub bands: [f32; Analyzer::BAND_COUNT],
     pub wave: [f32; Analyzer::WAVE_COUNT],
     pub level: f32,
     pub bass: f32,
     /// Spectral flux, spikes on transients. Decays quickly.
     pub onset: f32,
-}
-
-impl Default for Analyzer {
-    fn default() -> Self {
-        Analyzer::new()
-    }
 }
 
 impl Analyzer {
@@ -40,6 +39,9 @@ impl Analyzer {
             windowed: vec![0.0; n],
             mags: vec![0.0; n / 2],
             previous: vec![0.0; Self::BAND_COUNT],
+            edges: [(1, 2); Self::BAND_COUNT],
+            edges_rate: 0.0,
+            silent: true,
             bands: [0.0; Self::BAND_COUNT],
             wave: [0.0; Self::WAVE_COUNT],
             level: 0.0,
@@ -62,30 +64,46 @@ impl Analyzer {
             self.wave[i] += (v - self.wave[i]) * 0.6;
         }
 
-        let mut sq: f32 = 0.0;
-        for i in 0..n {
-            sq += self.samples[i] * self.samples[i];
-            self.windowed[i] = self.samples[i] * self.window[i];
-        }
-        let rms = (sq / n as f32).sqrt();
-        self.fft.magnitudes(&self.windowed, &mut self.mags);
+        self.silent = self.samples.iter().all(|&s| s == 0.0);
+        let rms = if self.silent {
+            0.0
+        } else {
+            let mut sq: f32 = 0.0;
+            for i in 0..n {
+                sq += self.samples[i] * self.samples[i];
+                self.windowed[i] = self.samples[i] * self.window[i];
+            }
+            self.fft.magnitudes(&self.windowed, &mut self.mags);
+            (sq / n as f32).sqrt()
+        };
 
-        let bin_hz = source.sample_rate() as f32 / n as f32;
-        let (lo, hi): (f32, f32) = (35.0, 14_000.0);
+        let rate = source.sample_rate();
+        if rate != self.edges_rate {
+            self.edges_rate = rate;
+            let bin_hz = rate as f32 / n as f32;
+            let (lo, hi): (f32, f32) = (35.0, 14_000.0);
+            let bc = Self::BAND_COUNT as f32;
+            let bin = |b: usize| lo * (hi / lo).powf(b as f32 / bc) / bin_hz;
+            for (b, e) in self.edges.iter_mut().enumerate() {
+                let i0 = (bin(b) as usize).max(1);
+                *e = (i0, (i0 + 1).max((n / 2).min(bin(b + 1) as usize)));
+            }
+        }
         let frame_scale = (dt * 60.0) as f32;
         let mut flux: f32 = 0.0;
         let bc = Self::BAND_COUNT as f32;
         for b in 0..Self::BAND_COUNT {
-            let f0 = lo * (hi / lo).powf(b as f32 / bc);
-            let f1 = lo * (hi / lo).powf((b + 1) as f32 / bc);
-            let i0 = ((f0 / bin_hz) as usize).max(1);
-            let i1 = (i0 + 1).max((n / 2).min((f1 / bin_hz) as usize));
-            let peak = self.mags[i0..i1].iter().fold(0f32, |m, &v| m.max(v));
-            // Rough normalisation: a full-scale sine peaks at ≈ n/2 (FFT ×n/2, Hann ×0.5, then ×2 below).
-            let db = 20.0 * (peak / (n / 2) as f32 + 1e-7).log10();
-            // Tilt so highs count about as much as lows.
-            let tilt = b as f32 / bc * 14.0;
-            let v = ((db + tilt + 62.0) / 54.0).clamp(0.0, 1.0);
+            let v = if self.silent {
+                0.0 // what the formula below gives for no signal, without the FFT
+            } else {
+                let (i0, i1) = self.edges[b];
+                let peak = self.mags[i0..i1].iter().fold(0f32, |m, &v| m.max(v));
+                // Rough normalisation: a full-scale sine peaks at ≈ n/2 (FFT ×n/2, Hann ×0.5, then ×2 below).
+                let db = 20.0 * (peak / (n / 2) as f32 + 1e-7).log10();
+                // Tilt so highs count about as much as lows.
+                let tilt = b as f32 / bc * 14.0;
+                ((db + tilt + 62.0) / 54.0).clamp(0.0, 1.0)
+            };
             let k: f32 = if v > self.bands[b] { 0.55 } else { 0.10 };
             self.bands[b] += (v - self.bands[b]) * (k * frame_scale).min(1.0);
             flux += (v - self.previous[b]).max(0.0);

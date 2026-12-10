@@ -6,6 +6,9 @@
 //! approximating each transform with the affine map that matches it at the layer's centre (for the app
 //! icon, which is one picture).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::platform::MenuEntry;
 
@@ -284,6 +287,42 @@ pub trait View {
     fn size(&self) -> Size;
     fn draw(&mut self, canvas: &mut dyn Canvas, dark: bool);
     fn event(&mut self, e: ViewEvent) -> Response;
+}
+
+/// What a native host (an NSView, a GTK widget, a tray icon) draws and how it reacts. Takes `&self`:
+/// implementors keep their state in cells, because a redraw can arrive while an event is being handled.
+pub trait ViewContent {
+    fn size(&self) -> Size;
+    fn draw(&self, canvas: &mut dyn Canvas, dark: bool);
+    fn event(&self, _e: ViewEvent) -> Response {
+        Response::default()
+    }
+}
+
+pub type ContentRef = Rc<dyn ViewContent>;
+
+/// Hosts any `View` as content.
+pub struct ViewOf<V: View>(pub RefCell<V>);
+
+impl<V: View> ViewOf<V> {
+    pub fn new(v: V) -> Rc<ViewOf<V>> {
+        Rc::new(ViewOf(RefCell::new(v)))
+    }
+}
+
+impl<V: View> ViewContent for ViewOf<V> {
+    fn size(&self) -> Size {
+        self.0.borrow().size()
+    }
+    fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
+        // Skipped (not panicked) when a draw arrives from inside an event.
+        if let Ok(mut v) = self.0.try_borrow_mut() {
+            v.draw(canvas, dark)
+        }
+    }
+    fn event(&self, e: ViewEvent) -> Response {
+        self.0.try_borrow_mut().map(|mut v| v.event(e)).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

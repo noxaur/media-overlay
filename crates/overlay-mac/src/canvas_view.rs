@@ -6,57 +6,22 @@
 //! never waits for the GPU.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSEvent, NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy};
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect};
-use overlay_core::geom::{pt, Point, Rect, Size};
+use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::platform::{with_input, InputRef};
-use overlay_draw::{Canvas, Image, Response, View, ViewEvent};
+pub use overlay_draw::compose::ContentRef;
+use overlay_draw::{Image, ViewEvent};
 
+use crate::menu::{show_menu, MenuAt};
 use crate::util::mtm;
-
-/// What a hosted view draws and how it reacts. Takes `&self`: implementors keep their state in cells,
-/// because a redraw can arrive while an event is being handled.
-pub trait CanvasContent {
-    fn size(&self) -> Size;
-    fn draw(&self, canvas: &mut dyn Canvas, dark: bool);
-    fn event(&self, _e: ViewEvent) -> Response {
-        Response::default()
-    }
-}
-
-pub type ContentRef = Rc<dyn CanvasContent>;
 
 /// Redraws a view the platform doesn't own (the status icon, the card); false once its owner is gone.
 pub type RedrawHandle = Box<dyn Fn() -> bool>;
-
-/// Hosts any `overlay_draw::View` as content.
-pub struct ViewContent<V: View>(pub RefCell<V>);
-
-impl<V: View> ViewContent<V> {
-    pub fn new(v: V) -> Rc<ViewContent<V>> {
-        Rc::new(ViewContent(RefCell::new(v)))
-    }
-}
-
-impl<V: View> CanvasContent for ViewContent<V> {
-    fn size(&self) -> Size {
-        self.0.borrow().size()
-    }
-    fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        // Skipped (not panicked) when a draw arrives from inside an event.
-        if let Ok(mut v) = self.0.try_borrow_mut() {
-            v.draw(canvas, dark)
-        }
-    }
-    fn event(&self, e: ViewEvent) -> Response {
-        self.0.try_borrow_mut().map(|mut v| v.event(e)).unwrap_or_default()
-    }
-}
 
 pub struct CanvasIvars {
     content: ContentRef,
@@ -241,12 +206,12 @@ impl CanvasView {
         let mtm = mtm();
         let h = self.bounds().size.height;
         if let Some((entries, at)) = r.menu {
-            crate::menu::show_menu_at(mtm, &entries, self, NSPoint::new(at.x, h - at.y));
+            show_menu(mtm, &entries, self, MenuAt::Point(NSPoint::new(at.x, h - at.y)));
         }
         if let Some(at) = r.context_menu_at {
             let input = self.ivars().input.borrow().clone();
             if let Some(entries) = with_input(&input, |h| h.context_menu()) {
-                crate::menu::show_menu_at(mtm, &entries, self, NSPoint::new(at.x, h - at.y));
+                show_menu(mtm, &entries, self, MenuAt::Point(NSPoint::new(at.x, h - at.y)));
             }
         }
     }

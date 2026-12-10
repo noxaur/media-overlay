@@ -1,83 +1,27 @@
 //! The dropdown under the menu bar icon: a borderless panel with a glass or frosted background and a drawn card on it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool};
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyClass, Bool};
+use objc2::DefinedClass;
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSColor, NSEvent, NSImage, NSImageResizingMode, NSPanel,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSColor, NSImage, NSImageResizingMode,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior,
     NSWindowAnimationBehavior, NSPopUpMenuWindowLevel,
 };
-use objc2_foundation::{NSEdgeInsets, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize};
 use overlay_core::geom::{Point, Size};
-use overlay_core::platform::{with_input, InputRef, StatusPanel};
-use overlay_core::KeyPress;
+use overlay_core::platform::{InputRef, StatusPanel};
 use objc2_quartz_core::CAMediaTimingFunction;
 
 use crate::canvas_view::{CanvasView, ContentRef, RedrawHandle};
-use crate::util::{key_press, mtm, new_panel, style_panel};
-
-pub struct PanelIvars {
-    input: RefCell<Option<InputRef>>,
-}
-
-define_class!(
-    /// A borderless popover-style panel that hangs under the menu bar, with a real window shadow.
-    #[unsafe(super(NSPanel))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "MODropdownPanel"]
-    #[ivars = PanelIvars]
-    struct DropdownPanel;
-
-    unsafe impl NSObjectProtocol for DropdownPanel {}
-
-    impl DropdownPanel {
-        #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(canBecomeMainWindow))]
-        fn can_become_main(&self) -> bool {
-            false
-        }
-
-        #[unsafe(method(keyDown:))]
-        fn key_down(&self, e: &NSEvent) {
-            if self.send_key(key_press(e)) != Some(true) {
-                let _: () = unsafe { msg_send![super(self), keyDown: e] };
-            }
-        }
-
-        #[unsafe(method(cancelOperation:))]
-        fn cancel_operation(&self, _sender: Option<&AnyObject>) {
-            self.send_key(KeyPress::Escape);
-        }
-    }
-);
-
-impl DropdownPanel {
-    fn new(mtm: MainThreadMarker, size: NSSize) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(PanelIvars { input: RefCell::new(None) });
-        // Just under the record's window (pop-up menu level), so the record drops in on top of the card.
-        let panel: Retained<Self> = new_panel!(this, size);
-        style_panel(&panel, true, NSPopUpMenuWindowLevel - 1, NSWindowCollectionBehavior::Transient);
-        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
-        panel
-    }
-
-    fn send_key(&self, k: KeyPress) -> Option<bool> {
-        let input = self.ivars().input.borrow().clone();
-        with_input(&input, |h| h.key(k))
-    }
-}
+use crate::util::{mtm, Panel};
 
 pub struct MacStatusPanel {
-    panel: Retained<DropdownPanel>,
+    panel: Retained<Panel>,
     view: Retained<CanvasView>,
     size: Size,
     hiding: Rc<Cell<bool>>,
@@ -88,7 +32,9 @@ impl MacStatusPanel {
         let mtm = mtm();
         let size = content.size();
         let ns = NSSize::new(size.width, size.height);
-        let panel = DropdownPanel::new(mtm, ns);
+        // Just under the record's window (pop-up menu level), so the record drops in on top of the card.
+        let panel = Panel::new(mtm, ns, true, NSPopUpMenuWindowLevel - 1, NSWindowCollectionBehavior::Transient);
+        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         let frame = NSRect::new(NSPoint::ZERO, ns);
         let view = CanvasView::new(mtm, content, true);
         view.setFrame(frame);
@@ -143,6 +89,24 @@ impl Drop for MacStatusPanel {
     }
 }
 
+/// Animates the panel's opacity to `alpha`, easing out or in, then runs `done`.
+fn fade(panel: &Retained<Panel>, alpha: f64, seconds: f64, ease_out: bool, done: Option<&RcBlock<dyn Fn()>>) {
+    let panel = panel.clone();
+    let anim = RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
+        let ctx = unsafe { ctx.as_ref() };
+        ctx.setDuration(seconds);
+        let name = unsafe {
+            if ease_out { objc2_quartz_core::kCAMediaTimingFunctionEaseOut } else { objc2_quartz_core::kCAMediaTimingFunctionEaseIn }
+        };
+        ctx.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(name)));
+        panel.animator().setAlphaValue(alpha);
+    });
+    match done {
+        Some(done) => NSAnimationContext::runAnimationGroup_completionHandler(&anim, Some(done)),
+        None => NSAnimationContext::runAnimationGroup(&anim),
+    }
+}
+
 /// The controller owns the panel as a `Box<dyn StatusPanel>`; the platform keeps a handle to the same panel.
 pub struct SharedPanel(pub Rc<MacStatusPanel>);
 
@@ -175,16 +139,7 @@ impl StatusPanel for SharedPanel {
         self.0.panel.orderFrontRegardless();
         self.0.panel.makeKeyWindow();
         self.0.view.redraw();
-        let panel = self.0.panel.clone();
-        let anim = RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
-            let ctx = unsafe { ctx.as_ref() };
-            ctx.setDuration(0.16);
-            ctx.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(unsafe {
-                objc2_quartz_core::kCAMediaTimingFunctionEaseOut
-            })));
-            panel.animator().setAlphaValue(1.0);
-        });
-        NSAnimationContext::runAnimationGroup(&anim);
+        fade(&self.0.panel, 1.0, 0.16, true, None);
     }
 
     fn hide(&self) {
@@ -192,15 +147,6 @@ impl StatusPanel for SharedPanel {
             return;
         }
         self.0.hiding.set(true);
-        let panel = self.0.panel.clone();
-        let anim = RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
-            let ctx = unsafe { ctx.as_ref() };
-            ctx.setDuration(0.14);
-            ctx.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(unsafe {
-                objc2_quartz_core::kCAMediaTimingFunctionEaseIn
-            })));
-            panel.animator().setAlphaValue(0.0);
-        });
         let (panel, hiding) = (self.0.panel.clone(), self.0.hiding.clone());
         let done = RcBlock::new(move || {
             if hiding.get() {
@@ -208,6 +154,6 @@ impl StatusPanel for SharedPanel {
                 hiding.set(false);
             }
         });
-        NSAnimationContext::runAnimationGroup_completionHandler(&anim, Some(&done));
+        fade(&self.0.panel, 0.0, 0.14, false, Some(&done));
     }
 }

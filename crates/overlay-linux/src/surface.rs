@@ -10,9 +10,8 @@ use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{with_input, InputRef, PointerCursor, PointerEvent, ScrollEvent, SurfaceLevel};
 use overlay_core::{KeyPress, OverlaySurface};
 
-use crate::layer_shell::{self, Edge, KeyboardMode, Layer, LayerShell};
+use crate::layer_shell::{self, layer_window, place, Edge, Layer, LayerShell, OwnedWindow};
 use crate::menu;
-use crate::panels::{place, OwnedWindow};
 use crate::platform::LinuxPlatform;
 use crate::region::{self, Cell as Rect};
 use crate::scene::SceneWidget;
@@ -38,7 +37,6 @@ struct State {
     monitor: RefCell<Option<String>>,
     visible: Cell<bool>,
     passes: Cell<bool>,
-    level: Cell<SurfaceLevel>,
     /// While a context menu is open the window catches clicks everywhere, so the menu's anchor stays live.
     menu_open: Cell<bool>,
     popover: RefCell<Option<gtk4::Popover>>,
@@ -70,19 +68,11 @@ impl LayerSurface {
         if !crate::runtime::started() || !layer_shell::is_supported() {
             return None;
         }
-        let window = OwnedWindow::new();
+        let window = layer_window(LinuxPlatform::LAYER_NAMESPACE, Layer::Top);
         let area = SceneWidget::new(size.width as i32, size.height as i32);
-        window.init_layer_shell();
-        window.set_namespace(Some(LinuxPlatform::LAYER_NAMESPACE));
-        window.set_layer(Layer::Top);
         window.set_anchor(Edge::Top, true);
         window.set_anchor(Edge::Left, true);
-        // -1: ignore other layers' exclusive zones, so margins count from the monitor's own corner.
-        window.set_exclusive_zone(-1);
-        window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_default_size(size.width as i32, size.height as i32);
-        window.set_title(Some("Media Overlay"));
-        window.add_css_class("media-overlay");
 
         window.set_child(Some(&area));
         // The display's own pace: a frame per refresh (or every n-th, see `LinuxPlatform::vsync_tick`).
@@ -105,7 +95,6 @@ impl LayerSurface {
             monitor: RefCell::new(None),
             visible: Cell::new(false),
             passes: Cell::new(false),
-            level: Cell::new(SurfaceLevel::Floating),
             menu_open: Cell::new(false),
             popover: RefCell::new(None),
             applied: RefCell::new(None),
@@ -151,11 +140,6 @@ impl LayerSurface {
             self.st.apply_region(false);
         }
     }
-
-    /// The Cairo-drawn window, for tests and tools.
-    pub fn window(&self) -> &gtk4::Window {
-        &self.st.window
-    }
 }
 
 // MARK: OverlaySurface
@@ -180,12 +164,7 @@ impl OverlaySurface for LayerSurface {
         }
     }
 
-    fn level(&self) -> SurfaceLevel {
-        self.st.level.get()
-    }
-
     fn set_level(&self, level: SurfaceLevel) {
-        self.st.level.set(level);
         self.st.window.set_layer(if level == SurfaceLevel::AboveMenus { Layer::Overlay } else { Layer::Top });
     }
 
@@ -214,10 +193,7 @@ impl OverlaySurface for LayerSurface {
     fn hide(&self) {
         let st = &self.st;
         st.visible.set(false);
-        if let Some(pop) = st.popover.borrow_mut().take() {
-            pop.popdown();
-            pop.unparent();
-        }
+        menu::close(&st.popover);
         st.menu_open.set(false);
         st.area.clear();
         crate::gpu::forget_overlay();
@@ -253,7 +229,7 @@ impl State {
     fn place(&self) {
         let Some(platform) = self.platform.upgrade() else { return };
         // Top-left corner in the y-down layout.
-        let top_left = platform.screen_space().from_core(self.top_left_core());
+        let top_left = platform.screen_space().to_core(self.top_left_core());
         place(&platform, &self.window, &self.monitor, top_left, self.size, MONITOR_MARGIN);
     }
 
@@ -467,18 +443,14 @@ pub fn key(keyval: gdk::Key) -> Option<KeyPress> {
 fn show_menu(st: &Rc<State>, x: f64, y: f64) {
     // Asked with no borrow of ours held; the entries run later.
     let Some(entries) = with_input(&st.input(), |h| h.context_menu()).filter(|e| !e.is_empty()) else { return };
-    if let Some(old) = st.popover.borrow_mut().take() {
-        old.unparent();
-    }
     // The input region must cover the menu's anchor while it is open.
     st.menu_open.set(true);
     st.apply_region(false);
     let w = Rc::downgrade(st);
-    let pop = menu::popup(&st.area, &entries, pt(x, y), move || {
+    menu::replace(&st.popover, &st.area, &entries, pt(x, y), move || {
         if let Some(st) = w.upgrade() {
             st.menu_open.set(false);
             st.apply_region(false);
         }
     });
-    *st.popover.borrow_mut() = Some(pop);
 }

@@ -1,3 +1,5 @@
+// The 6.28s in the grooves' layout are the Swift seeds and coefficients, kept exact so the drawing matches.
+#![allow(clippy::approx_constant)]
 //! The record's surface, worked out per pixel: black (or clear) vinyl cut with grooves, lit by the sky.
 //!
 //! A record is the same all the way round, so everything about its surface is a function of the radius:
@@ -21,7 +23,6 @@ use overlay_core::geom::Point;
 use overlay_core::turntable as t;
 use overlay_core::{SplitMix, Vec3};
 
-use super::grooves::bands;
 use crate::scene::{mix, snap};
 use crate::paint::{Material, SpanShader, VinylMaterial, VINYL_CHANNELS as CH};
 
@@ -228,4 +229,36 @@ impl SpanShader for Vinyl {
     fn shade(&self, _start: Point, _step: (f64, f64), out: &mut [[f32; 4]]) {
         out.fill([0.0; 4]);
     }
+}
+
+// MARK: the grooves' layout
+
+// Concentric grooves, laid out like a real side: a handful of songs, each its own width and loudness
+// (loud passages are cut wider and catch more light), with smooth gaps between them. The layout comes
+// from the album, so every record looks a little different.
+
+/// One song's stretch of grooves, as fractions of the radius.
+struct Band {
+    start: f64,
+    end: f64,
+    loud: f64,
+    swell: f64,
+}
+
+/// Songs from the outer edge inward, as fractions of the radius.
+fn bands(seed: u64) -> Vec<Band> {
+    let mut rng = SplitMix::new(seed.wrapping_mul(2654435761).wrapping_add(17));
+    let inner = t::RUN_OUT / t::R + 0.01;
+    let outer = 0.972;
+    let count = 4 + (rng.next() * 3.0) as usize;
+    let weights: Vec<f64> = (0..count).map(|_| 0.6 + rng.next()).collect();
+    let total: f64 = weights.iter().sum();
+    let mut out = Vec::new();
+    let mut edge = outer;
+    for w in weights {
+        let width = (outer - inner) * w / total;
+        out.push(Band { start: edge - width + 0.008, end: edge, loud: 0.55 + 0.6 * rng.next(), swell: rng.next() * 6.28 });
+        edge -= width;
+    }
+    out
 }

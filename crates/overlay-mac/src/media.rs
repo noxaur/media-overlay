@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use base64::Engine;
 use dispatch2::DispatchQueue;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+use overlay_core::media::NOTHING_PLAYING;
 use overlay_core::{MediaController, PlaybackClock, TrackInfo, Trouble};
 use serde_json::Value;
 
@@ -73,12 +74,6 @@ impl MediaRemoteMedia {
         LIVE.with(|l| l.borrow_mut().insert(id, Rc::downgrade(&inner)));
         inner.launch();
         MediaRemoteMedia { inner }
-    }
-}
-
-impl Default for MediaRemoteMedia {
-    fn default() -> Self {
-        MediaRemoteMedia::new()
     }
 }
 
@@ -238,6 +233,14 @@ impl MediaController for MediaRemoteMedia {
 
     fn app_name(&self) -> Option<String> {
         self.inner.app_name.borrow().clone()
+    }
+
+    fn has_player(&self) -> bool {
+        self.inner.app_name.borrow().is_some()
+    }
+
+    fn has_track(&self) -> bool {
+        self.inner.info.borrow().title != NOTHING_PLAYING
     }
 
     fn is_playing(&self) -> bool {

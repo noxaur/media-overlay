@@ -1,66 +1,74 @@
-//! A small least-recently-used map for the global caches.
+//! A small thread-safe least-recently-used map, behind every cache in the engine.
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::{Mutex, MutexGuard, OnceLock};
-
-/// A process-wide [`Lru`] for a `static`, locked with poisoning ignored (a panicked holder
-/// can't leave a cache entry half-written).
-pub struct Shared<K, V> {
-    cache: OnceLock<Mutex<Lru<K, V>>>,
-    cap: usize,
-}
-
-impl<K: Hash + Eq + Clone, V: Clone> Shared<K, V> {
-    pub const fn new(cap: usize) -> Self {
-        Shared { cache: OnceLock::new(), cap }
-    }
-
-    pub fn lock(&self) -> MutexGuard<'_, Lru<K, V>> {
-        self.cache.get_or_init(|| Mutex::new(Lru::new(self.cap))).lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
+use std::sync::Mutex;
 
 pub struct Lru<K, V> {
+    inner: Mutex<Inner<K, V>>,
+}
+
+struct Inner<K, V> {
     map: HashMap<K, (V, u64)>,
     tick: u64,
     cap: usize,
 }
 
-impl<K: Hash + Eq + Clone, V: Clone> Lru<K, V> {
+impl<K: Hash + Eq, V: Clone> Lru<K, V> {
     pub fn new(cap: usize) -> Self {
-        Lru { map: HashMap::new(), tick: 0, cap: cap.max(1) }
+        Lru { inner: Mutex::new(Inner { map: HashMap::new(), tick: 0, cap: cap.max(1) }) }
     }
 
-    pub fn get(&mut self, k: &K) -> Option<V> {
-        self.tick += 1;
-        let tick = self.tick;
-        self.map.get_mut(k).map(|e| {
+    /// Locks with poisoning ignored: a panicked holder can't leave an entry half-written.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner<K, V>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn get(&self, k: &K) -> Option<V> {
+        let mut c = self.lock();
+        c.tick += 1;
+        let tick = c.tick;
+        c.map.get_mut(k).map(|e| {
             e.1 = tick;
             e.0.clone()
         })
     }
 
-    pub fn insert(&mut self, k: K, v: V) {
-        self.tick += 1;
-        if self.map.len() >= self.cap && !self.map.contains_key(&k) {
+    pub fn insert(&self, k: K, v: V) {
+        let mut c = self.lock();
+        c.tick += 1;
+        if c.map.len() >= c.cap && !c.map.contains_key(&k) {
             // Evict the oldest eighth at once, so a full cache doesn't scan on every insert.
-            let mut ticks: Vec<u64> = self.map.values().map(|e| e.1).collect();
-            let n = (self.cap / 8).max(1).min(ticks.len());
+            let mut ticks: Vec<u64> = c.map.values().map(|e| e.1).collect();
+            let n = (c.cap / 8).max(1).min(ticks.len());
             let (_, cut, _) = ticks.select_nth_unstable(n - 1);
             let cut = *cut;
-            self.map.retain(|_, e| e.1 > cut);
+            c.map.retain(|_, e| e.1 > cut);
         }
-        self.map.insert(k, (v, self.tick));
+        let tick = c.tick;
+        c.map.insert(k, (v, tick));
     }
 
-    pub fn clear(&mut self) {
-        self.map.clear();
+    /// The cached value for `k`, made by `make` (outside the lock) and kept when missing.
+    pub fn get_or_insert_with(&self, k: K, make: impl FnOnce() -> V) -> V
+    where
+        K: Clone,
+    {
+        if let Some(hit) = self.get(&k) {
+            return hit;
+        }
+        let v = make();
+        self.insert(k, v.clone());
+        v
+    }
+
+    pub fn clear(&self) {
+        self.lock().map.clear();
     }
 
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.lock().map.len()
     }
 }
 
@@ -70,7 +78,7 @@ mod tests {
 
     #[test]
     fn evicts_least_recent() {
-        let mut c = Lru::new(8);
+        let c = Lru::new(8);
         for i in 0..8 {
             c.insert(i, i);
         }

@@ -1,40 +1,12 @@
 //! The core's `MenuEntry` rows as a native NSMenu.
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::{NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSView};
-use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSString};
-use overlay_core::platform::{Action, MenuEntry, MenuKind};
+use objc2_foundation::{NSPoint, NSString};
+use overlay_core::platform::{MenuEntry, MenuKind};
 
-pub struct ActionIvars {
-    run: Action,
-}
-
-define_class!(
-    // The target of one menu row. NSMenuItem holds its target weakly, so the item keeps it as its represented object.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "MOMenuAction"]
-    #[ivars = ActionIvars]
-    struct MenuAction;
-
-    unsafe impl NSObjectProtocol for MenuAction {}
-
-    impl MenuAction {
-        #[unsafe(method(fire:))]
-        fn fire(&self, _sender: Option<&AnyObject>) {
-            (self.ivars().run)();
-        }
-    }
-);
-
-impl MenuAction {
-    fn new(mtm: MainThreadMarker, run: Action) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(ActionIvars { run });
-        unsafe { msg_send![super(this), init] }
-    }
-}
+use crate::util::Target;
 
 pub fn make_menu(mtm: MainThreadMarker, entries: &[MenuEntry]) -> Retained<NSMenu> {
     let menu = NSMenu::new(mtm);
@@ -54,7 +26,8 @@ pub fn make_menu(mtm: MainThreadMarker, entries: &[MenuEntry]) -> Retained<NSMen
                 if e.shortcut.as_deref() == Some(" ") {
                     item.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
                 }
-                let target = MenuAction::new(mtm, run.clone());
+                let run = run.clone();
+                let target = Target::new(mtm, move |_| run());
                 unsafe { item.setTarget(Some(&target)) };
                 // SAFETY: the represented object is only retained by the item.
                 unsafe { item.setRepresentedObject(Some(&target)) };
@@ -74,15 +47,21 @@ fn new_item(mtm: MainThreadMarker, title: &str, action: Option<objc2::runtime::S
     }
 }
 
-/// Pops the menu at the pointer for a right click in `view`. Spins the run loop until it closes, so callers
-/// must not hold a controller borrow.
-pub fn pop_up_context_menu(mtm: MainThreadMarker, entries: &[MenuEntry], event: &NSEvent, view: &NSView) {
-    let menu = make_menu(mtm, entries);
-    NSMenu::popUpContextMenu_withEvent_forView(&menu, event, view);
+/// Where a popped-up menu goes.
+pub enum MenuAt<'a> {
+    /// At the pointer, for a right click.
+    Click(&'a NSEvent),
+    /// With its top left here, in the view's own (unflipped) coordinates.
+    Point(NSPoint),
 }
 
-/// Pops the menu with its top left at `at`, given in `view`'s own (unflipped) coordinates.
-pub fn show_menu_at(mtm: MainThreadMarker, entries: &[MenuEntry], view: &NSView, at: NSPoint) {
+/// Pops the menu up in `view`. Spins the run loop until it closes, so callers must not hold a controller borrow.
+pub fn show_menu(mtm: MainThreadMarker, entries: &[MenuEntry], view: &NSView, at: MenuAt) {
     let menu = make_menu(mtm, entries);
-    menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(view));
+    match at {
+        MenuAt::Click(event) => NSMenu::popUpContextMenu_withEvent_forView(&menu, event, view),
+        MenuAt::Point(p) => {
+            menu.popUpMenuPositioningItem_atLocation_inView(None, p, Some(view));
+        }
+    }
 }

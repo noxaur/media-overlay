@@ -20,10 +20,11 @@ mod util;
 mod volume;
 
 pub use audio::ProcessTapAudio;
-pub use canvas_view::{CanvasContent, ContentRef, ViewContent};
 pub use draw::start as start_renderer;
+pub use canvas_view::ContentRef;
 pub use media::MediaRemoteMedia;
 pub use platform::{AfterFrame, MacPlatform};
 pub use surface::MacSurface;
 pub use util::alert;
+pub use overlay_draw::compose::{ViewContent, ViewOf};
 pub use volume::SystemVolume;

@@ -4,15 +4,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gtk4::gdk;
 use gtk4::prelude::*;
-use overlay_core::geom::{pt, Point, Size};
+use overlay_core::geom::{pt, Point};
 use overlay_core::platform::{Display, PlatformCapabilities, PreferenceStore, StatusAreaItem, StatusPanel, Token};
 use overlay_core::OutputVolume;
 use overlay_core::{AudioSource, MediaController, Platform};
-use overlay_draw::Canvas;
 
 use crate::desktop::LinuxDesktop;
 use crate::hyprland::{HyprMonitor, HyprlandIpc, ScreenSpace};
@@ -20,15 +20,13 @@ use crate::mainloop;
 use crate::audio::MonitorAudio;
 use crate::mpris::MprisMedia;
 use crate::panels::{CardPanel, ClickAwayToken, SettingsWindow, SharedCard};
-use crate::view_host::ContentRef;
+use crate::view_host::{ContentRef, ViewContent};
 use crate::preferences::FilePreferences;
 use crate::tray::{TrayHandle, TrayItem};
 
 /// What the tray icon shows: the record, drawn by the app from its model.
-pub trait TrayContent {
-    /// The icon's own size in points; it is scaled to fit the tray's pixmap.
-    fn size(&self) -> Size;
-    fn draw(&self, canvas: &mut dyn Canvas, dark: bool);
+/// Its size is the icon's own, in points; it is scaled to fit the tray's pixmap.
+pub trait TrayContent: ViewContent {
     /// Tooltip title and body.
     fn tooltip(&self) -> (String, String);
 }
@@ -341,7 +339,8 @@ impl LinuxPlatform {
 
     /// The most frames a second the overlay runs, whatever the display can do: `MO_MAX_FPS`, 120 by default.
     fn max_fps() -> f64 {
-        std::env::var("MO_MAX_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 10.0).unwrap_or(120.0)
+        static FPS: OnceLock<f64> = OnceLock::new();
+        *FPS.get_or_init(|| std::env::var("MO_MAX_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 10.0).unwrap_or(120.0))
     }
 
     /// One frame of the core and of everything drawn from it.
@@ -358,7 +357,8 @@ impl LinuxPlatform {
         }
         let t1 = Instant::now();
         self.after_frame(now);
-        if std::env::var_os("MO_FRAME_STATS").is_some() {
+        static STATS: OnceLock<bool> = OnceLock::new();
+        if *STATS.get_or_init(|| std::env::var_os("MO_FRAME_STATS").is_some()) {
             thread_local!(static ACC: Cell<(f64, f64, u32, Option<Instant>)> = const { Cell::new((0.0, 0.0, 0, None)) });
             ACC.with(|a| {
                 let (c, d, n, since) = a.get();

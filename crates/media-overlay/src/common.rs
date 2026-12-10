@@ -5,7 +5,10 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use overlay_core::geom::{Size, Vector};
-use overlay_core::{Model, NullMedia, OverlayController, SilentAudio};
+use overlay_core::{
+    ControllerRef, FeatureFlags, FlagWatch, Model, NullMedia, OverlayController, OverlaySurface, Platform, SilentAudio,
+};
+use overlay_draw::compose::ViewContent;
 use overlay_draw::menubar::{draw_icon, MenubarPanel, ICON_SIZE};
 use overlay_draw::{Canvas, Response, ViewEvent};
 
@@ -31,6 +34,36 @@ pub fn fresh_model() -> Model {
     model
 }
 
+/// A model on the platform's player and audio, with the flags kept in its preferences.
+pub fn new_model(platform: &dyn Platform) -> (Model, Rc<FeatureFlags>) {
+    let mut model = Model::new(platform.make_media(), platform.make_audio());
+    model.flags = Rc::new(FeatureFlags::new(platform.preferences()));
+    let flags = model.flags.clone();
+    (model, flags)
+}
+
+/// Redraws the settings page when a flag changes, wherever it changed, for as long as the watch lives.
+pub fn redraw_settings_on_change<P: 'static>(flags: &FeatureFlags, platform: &Rc<P>, redraw: fn(&P)) -> FlagWatch {
+    let weak = Rc::downgrade(platform);
+    flags.observe(move || {
+        if let Some(p) = weak.upgrade() {
+            redraw(&p);
+        }
+    })
+}
+
+/// Starts the controller and points the views that read it at it.
+pub fn start_controller<P: Platform + 'static, S: OverlaySurface + 'static>(
+    model: Model,
+    platform: &Rc<P>,
+    surface: &Rc<S>,
+    slot: &Slot,
+) -> ControllerRef {
+    let controller = OverlayController::new(model, platform.clone(), surface.clone());
+    *slot.borrow_mut() = Rc::downgrade(&controller);
+    controller
+}
+
 /// The controller isn't built yet when the views that read it are, so they reach it through this.
 pub type Slot = Rc<RefCell<Weak<RefCell<OverlayController>>>>;
 
@@ -54,12 +87,12 @@ fn write<R>(slot: &Slot, f: impl FnOnce(&mut OverlayController) -> R) -> Option<
 /// The menu bar (or tray) icon: the record, drawn from the model.
 pub struct Icon(pub Slot);
 
-impl Icon {
-    pub fn size(&self) -> Size {
+impl ViewContent for Icon {
+    fn size(&self) -> Size {
         ICON_SIZE
     }
 
-    pub fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
+    fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
         read(&self.0, |c| draw_icon(canvas, &c.model, ICON_SIZE, dark));
     }
 }
@@ -75,12 +108,8 @@ impl Card {
         Card { ctl, card: RefCell::new(MenubarPanel::new()) }
     }
 
-    pub fn size(&self) -> Size {
-        self.card.borrow().size()
-    }
-
     /// Draws the card, after `backdrop` has drawn what it sits on.
-    pub fn draw(&self, canvas: &mut dyn Canvas, dark: bool, backdrop: impl FnOnce(&mut dyn Canvas, Size)) {
+    pub fn draw_over(&self, canvas: &mut dyn Canvas, dark: bool, backdrop: impl FnOnce(&mut dyn Canvas, Size)) {
         read(&self.ctl, |c| {
             if let Ok(mut card) = self.card.try_borrow_mut() {
                 backdrop(canvas, card.size());
@@ -89,7 +118,18 @@ impl Card {
         });
     }
 
-    pub fn event(&self, e: ViewEvent) -> Response {
+}
+
+impl ViewContent for Card {
+    fn size(&self) -> Size {
+        self.card.borrow().size()
+    }
+
+    fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
+        self.draw_over(canvas, dark, |_, _| {});
+    }
+
+    fn event(&self, e: ViewEvent) -> Response {
         write(&self.ctl, |c| match self.card.try_borrow_mut() {
             Ok(mut card) => card.event(e, &mut c.model),
             Err(_) => Response::default(),

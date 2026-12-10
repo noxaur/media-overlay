@@ -3,14 +3,15 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use overlay_core::geom::{pt, Rect};
+use overlay_core::geom::{pt, Rect, Size};
 use overlay_core::platform::window_size;
 use overlay_core::{Lighting, Model, NullMedia, Place, SilentAudio, Vector};
 use overlay_draw::scene::draw_overlay;
 use overlay_draw::{Color, Compositor, FillRule, Image, LayerSpec, Paint, Path};
-use overlay_gpu::{Output, Presented, Renderer};
+use overlay_gpu::{DrawnLayer, Output, Presented, Renderer};
 
 fn model(vinyl: bool) -> Model {
     let mut m = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
@@ -56,6 +57,20 @@ fn the_overlay_matches_the_reference_and_idles() {
     }
 }
 
+/// Draws the overlay's layers in one batch at 2x and waits: every visible layer in order, with pixels for
+/// those that changed.
+fn layers(r: &mut Renderer, m: &Model, size: Size) -> Vec<DrawnLayer> {
+    let mut batch = r.batch();
+    batch.set_scale(2.0);
+    draw_overlay(m, &mut batch, size);
+    let visible = batch.submit().expect("batch");
+    let mut latest: HashMap<&'static str, Image> = HashMap::new();
+    for d in r.collect(true).expect("collect") {
+        latest.extend(d.image.map(|img| (d.spec.id, img)));
+    }
+    visible.into_iter().map(|spec| DrawnLayer { image: latest.remove(spec.id), spec }).collect()
+}
+
 /// For a system that composites the layers itself: each layer's pixels, drawn in one batch, are what
 /// `render_image` draws for it on its own, and a frame that changes nothing hands back no pixels at all.
 #[test]
@@ -63,7 +78,7 @@ fn layers_are_handed_over_once_and_match() {
     let mut r = common::renderer();
     let m = model(true);
     let size = window_size();
-    let first = r.layers(2.0, |c| draw_overlay(&m, c, size)).expect("layers");
+    let first = layers(&mut r, &m, size);
     assert!(first.len() > 3, "only {} layers", first.len());
     let mut alone = common::renderer();
     for l in &first {
@@ -76,7 +91,7 @@ fn layers_are_handed_over_once_and_match() {
         let (mean, max, _) = common::compare(img, &want, 24);
         assert!(mean < 0.5 && max <= 2, "{}: mean difference {mean:.3}, max {max}", l.spec.id);
     }
-    let again = r.layers(2.0, |c| draw_overlay(&m, c, size)).expect("layers");
+    let again = layers(&mut r, &m, size);
     assert_eq!(again.len(), first.len());
     for l in &again {
         assert!(l.image.is_none(), "{}: unchanged, but drawn again", l.spec.id);

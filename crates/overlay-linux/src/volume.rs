@@ -6,12 +6,21 @@
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-
-/// The level shown, and how many times the knob has set it (a read started before a turn mustn't undo it).
-type Level = Arc<Mutex<(Option<f64>, u64)>>;
-use std::time::Duration;
+use std::thread::Thread;
+use std::time::{Duration, Instant};
 
 use overlay_core::OutputVolume;
+
+/// How often the level is read while someone is looking at it, and how long after the last look that stops.
+const POLL: Duration = Duration::from_millis(400);
+const IDLE_AFTER: Duration = Duration::from_secs(2);
+
+/// What the knob shows: the level, how many times the knob has set it (a read started before a turn mustn't
+/// undo it), and when it was last asked for (a hidden knob costs no processes).
+struct Shared {
+    level: Mutex<(Option<f64>, u64)>,
+    asked: Mutex<Instant>,
+}
 
 /// "Volume: 0.45" or "Volume: 0.45 [MUTED]" → 0.45.
 pub fn parse_wpctl(out: &str) -> Option<f64> {
@@ -42,25 +51,29 @@ fn write(wpctl: bool, level: f64) {
 }
 
 pub struct SystemVolume {
-    level: Level,
-    writer: Option<Sender<f64>>,
+    shared: Arc<Shared>,
+    /// The writer and the reader's thread; none without a tool to ask.
+    tools: Option<(Sender<f64>, Thread)>,
 }
 
 impl SystemVolume {
     /// Without a tool to ask, the knob is drawn without a level.
     pub fn new() -> SystemVolume {
         let first = [true, false].into_iter().find_map(|wpctl| read(wpctl).map(|v| (wpctl, v)));
-        let level: Level = Arc::new(Mutex::new((first.map(|f| f.1), 0)));
-        let Some((wpctl, _)) = first else { return SystemVolume { level, writer: None } };
+        let shared = Arc::new(Shared { level: Mutex::new((first.map(|f| f.1), 0)), asked: Mutex::new(Instant::now()) });
+        let Some((wpctl, _)) = first else { return SystemVolume { shared, tools: None } };
         // Follows the volume as the keyboard keys and other apps move it, on a thread of its own so a slow read never
-        // holds up a turn of the knob.
-        let shared = Arc::downgrade(&level);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(400));
-            let Some(level) = shared.upgrade() else { return };
-            let turns = level.lock().unwrap().1;
+        // holds up a turn of the knob. Reads only while the level is being asked for.
+        let weak = Arc::downgrade(&shared);
+        let poller = std::thread::spawn(move || loop {
+            std::thread::park_timeout(POLL);
+            let Some(shared) = weak.upgrade() else { return };
+            if shared.asked.lock().unwrap().elapsed() > IDLE_AFTER {
+                continue;
+            }
+            let turns = shared.level.lock().unwrap().1;
             let v = read(wpctl);
-            let mut l = level.lock().unwrap();
+            let mut l = shared.level.lock().unwrap();
             if v.is_some() && l.1 == turns {
                 l.0 = v;
             }
@@ -76,27 +89,26 @@ impl SystemVolume {
                 std::thread::sleep(Duration::from_millis(25));
             }
         });
-        SystemVolume { level, writer: Some(tx) }
-    }
-}
-
-impl Default for SystemVolume {
-    fn default() -> Self {
-        SystemVolume::new()
+        SystemVolume { shared, tools: Some((tx, poller.thread().clone())) }
     }
 }
 
 impl OutputVolume for SystemVolume {
     fn level(&self) -> Option<f64> {
-        self.level.lock().unwrap().0
+        let was_idle = std::mem::replace(&mut *self.shared.asked.lock().unwrap(), Instant::now()).elapsed() > IDLE_AFTER;
+        if let Some((_, poller)) = self.tools.as_ref().filter(|_| was_idle) {
+            // Read afresh now, not at the next tick.
+            poller.unpark();
+        }
+        self.shared.level.lock().unwrap().0
     }
 
     fn set(&self, level: f64) {
         let level = level.clamp(0.0, 1.0);
-        let mut l = self.level.lock().unwrap();
+        let mut l = self.shared.level.lock().unwrap();
         *l = (Some(level), l.1 + 1);
         drop(l);
-        if let Some(w) = &self.writer {
+        if let Some((w, _)) = &self.tools {
             let _ = w.send(level);
         }
     }

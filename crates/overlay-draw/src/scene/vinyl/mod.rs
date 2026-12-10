@@ -2,7 +2,6 @@
 //! Geometry lives in `overlay_core::turntable` so hit testing matches the drawing.
 
 mod deck;
-mod grooves;
 mod label;
 mod record;
 mod surface;

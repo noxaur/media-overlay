@@ -95,7 +95,7 @@ impl Registry {
     fn face_named(&mut self, path: &Path, prefix: &str, weight: u16) -> Option<Arc<Face>> {
         self.best_face(path, |f| {
             let named = f.postscript_name().is_some_and(|p| p.starts_with(prefix));
-            named.then(|| weight_distance(if f.axis(b"wght").is_some() { weight } else { f.weight_class() }, weight))
+            named.then(|| weight_distance(if f.has_axis(b"wght") { weight } else { f.weight_class() }, weight))
         })
     }
 
@@ -177,15 +177,10 @@ fn index_file(path: &Path, out: &mut Vec<Entry>) {
             families: f.family_names(),
             weight: f.weight_class(),
             italic: f.is_italic(),
-            variable_weight: f.axis(b"wght").is_some(),
+            variable_weight: f.has_axis(b"wght"),
             color: f.has_bitmaps(),
         });
     }
-}
-
-/// All indexed faces (built on first use).
-pub fn index() -> Arc<Vec<Entry>> {
-    lock().index()
 }
 
 pub fn family_key(f: &FontFamily) -> u8 {

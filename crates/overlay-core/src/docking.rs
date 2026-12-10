@@ -13,14 +13,13 @@ pub struct DockingPolicy {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Landing {
-    Menubar,
     Edge(Dock, f64),
     Free(Point),
 }
 
 impl DockingPolicy {
     pub fn new(capabilities: PlatformCapabilities) -> DockingPolicy {
-        DockingPolicy { capabilities, r: metrics::DISC_DIAMETER / 2.0 }
+        DockingPolicy { capabilities, r: metrics::DISC_RADIUS }
     }
 
     /// Edge tucking slides the window past the screen edge, so it needs both kinds of placement.

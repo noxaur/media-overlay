@@ -332,6 +332,13 @@ impl MediaController for MprisMedia {
         let mut name = s.current.as_ref().and_then(|c| s.players.get(c))?.name.chars();
         name.next().map(|f| f.to_uppercase().chain(name).collect())
     }
+    fn has_player(&self) -> bool {
+        let s = self.state.borrow();
+        s.current.as_ref().and_then(|c| s.players.get(c)).is_some_and(|p| !p.name.is_empty())
+    }
+    fn has_track(&self) -> bool {
+        self.state.borrow().track().is_some()
+    }
     fn is_playing(&self) -> bool {
         self.state.borrow().clock.playing
     }

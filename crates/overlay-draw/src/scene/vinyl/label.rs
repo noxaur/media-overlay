@@ -15,14 +15,10 @@ use crate::paint::{BlendMode, Color, FillRule, Path};
 use crate::scene::Lru;
 use crate::scene::cover::{adjusted, cover_image, default_cover, draw_image_fill};
 
-/// The cover with `.saturation(s)` applied, scaled to fill `rect` (the caller clips it).
-/// The adjusted pixels are kept per source image, so a frame doesn't redo them.
-pub fn draw_cover_saturated(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, saturation: f64) {
-    draw_cover_tinted(c, info, rect, saturation, Color::WHITE);
-}
-
-/// `draw_cover_saturated`, multiplied by `tint` (the light's colour on a printed picture disc). Baking the
-/// tint into the kept pixels costs nothing per frame, where a multiply over the drawn cover is a second pass.
+/// The cover with `.saturation(s)` applied and multiplied by `tint` (the light's colour on a printed picture
+/// disc), scaled to fill `rect` (the caller clips it). The adjusted pixels are kept per source image, so a
+/// frame doesn't redo them; baking the tint in costs nothing per frame, where a multiply over the drawn cover
+/// is a second pass.
 pub fn draw_cover_tinted(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, saturation: f64, tint: Color) {
     /// Tinted covers by (source, saturation, tint).
     static CACHE: Lru<(u64, u32, u32), Image> = Lru::new(6);
@@ -203,7 +199,7 @@ fn draw_print(c: &mut dyn Canvas, info: &TrackInfo, d: f64, picture_diameter: Op
     c.save();
     c.clip(&circle(0.0, 0.0, art_d / 2.0), FillRule::NonZero);
     let side = picture_diameter.unwrap_or(art_d);
-    draw_cover_saturated(c, info, Rect::new(-side / 2.0, -side / 2.0, side, side), if picture_diameter.is_none() { 1.08 } else { 1.05 });
+    draw_cover_tinted(c, info, Rect::new(-side / 2.0, -side / 2.0, side, side), if picture_diameter.is_none() { 1.08 } else { 1.05 }, Color::WHITE);
     c.restore();
 
     let big_r = d / 2.0 * 0.86;

@@ -75,8 +75,14 @@ pub trait MediaController {
     /// Bring the player to the front.
     fn show_app(&self);
 
+    /// Called every frame: adapters override it when they can answer without copying the track.
     fn has_track(&self) -> bool {
         self.info().title != NOTHING_PLAYING
+    }
+
+    /// Whether a player is running, even one with nothing to show.
+    fn has_player(&self) -> bool {
+        self.app_name().is_some()
     }
 
     /// What is wrong with getting at the music right now, when the adapter knows.
