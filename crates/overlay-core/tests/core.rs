@@ -127,7 +127,7 @@ fn local_and_screen_round_trip() {
 fn body_on_top_sits_above_the_record() {
     let v = turntable::screen(0.0, turntable::BODY_MID, PI / 2.0);
     assert!(v.dx.abs() < 1e-9 && v.dy > 0.0);
-    const { assert!(turntable::BODY_INNER < metrics::DISC_DIAMETER / 2.0 && turntable::BODY_OUTER > metrics::DISC_DIAMETER / 2.0) };
+    const { assert!(turntable::BODY_INNER < metrics::DISC_RADIUS && turntable::BODY_OUTER > metrics::DISC_RADIUS) };
     assert!(turntable::hits_body(v, PI / 2.0));
     assert!(!turntable::hits_body(v, 0.0));
 }
@@ -181,7 +181,7 @@ fn stiff_spring_stays_stable_on_slow_frames() {
 fn arm_drop_boundary_sits_between_outer_groove_and_rim() {
     use turntable::*;
     const { assert!(DROP_LIMIT > GROOVE_OUTER) };
-    const { assert!(DROP_LIMIT < metrics::DISC_DIAMETER / 2.0) };
+    const { assert!(DROP_LIMIT < metrics::DISC_RADIUS) };
     const { assert!(REST > DROP_LIMIT) };
 }
 
@@ -197,7 +197,6 @@ struct FakeSurface {
     visible: Cell<bool>,
     through: Cell<bool>,
     origin: Cell<Point>,
-    level: Cell<SurfaceLevel>,
 }
 
 impl OverlaySurface for FakeSurface {
@@ -211,12 +210,7 @@ impl OverlaySurface for FakeSurface {
     fn set_passes_clicks_through(&self, on: bool) {
         self.through.set(on)
     }
-    fn level(&self) -> SurfaceLevel {
-        self.level.get()
-    }
-    fn set_level(&self, level: SurfaceLevel) {
-        self.level.set(level)
-    }
+    fn set_level(&self, _level: SurfaceLevel) {}
     fn prefers_dark(&self) -> bool {
         false
     }
@@ -283,7 +277,6 @@ fn rig() -> (ControllerRef, Rc<FakePlatform>, Rc<FakeSurface>, Rc<FakeMedia>) {
         visible: Cell::new(false),
         through: Cell::new(false),
         origin: Cell::new(Point::ZERO),
-        level: Cell::new(SurfaceLevel::Floating),
     });
     let media = FakeMedia::new();
     let mut model = Model::new(media.clone(), Rc::new(SilentAudio));

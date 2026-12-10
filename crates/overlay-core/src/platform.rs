@@ -277,7 +277,6 @@ pub trait OverlaySurface {
     /// When true, clicks fall through to whatever is underneath.
     fn passes_clicks_through(&self) -> bool;
     fn set_passes_clicks_through(&self, on: bool);
-    fn level(&self) -> SurfaceLevel;
     fn set_level(&self, level: SurfaceLevel);
     fn prefers_dark(&self) -> bool;
     /// Bottom-left corner of the window.
@@ -291,7 +290,6 @@ pub trait OverlaySurface {
 pub trait StatusAreaItem {
     /// Centre of the icon in screen coordinates, once it is on screen.
     fn anchor(&self) -> Option<Point>;
-    fn is_highlighted(&self) -> bool;
     fn set_highlighted(&self, on: bool);
     fn set_on_click(&self, f: Box<dyn Fn()>);
     fn set_on_context_menu(&self, f: Box<dyn Fn() -> Vec<MenuEntry>>);

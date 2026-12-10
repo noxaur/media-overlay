@@ -12,7 +12,7 @@
 use crate::geom::{vec2, Vector};
 use crate::model::metrics;
 
-pub const R: f64 = metrics::DISC_DIAMETER / 2.0;
+pub const R: f64 = metrics::DISC_RADIUS;
 
 /// The teak body. Its back is against the wall just past the record's rim; its front overhangs the record.
 pub const BODY_OUTER: f64 = R + 3.0;

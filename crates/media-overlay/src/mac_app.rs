@@ -4,18 +4,16 @@
 use std::rc::Rc;
 
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
-use overlay_core::geom::Size;
 use overlay_core::platform::window_size;
-use overlay_core::{
-    ControllerRef, FeatureFlag, FeatureFlags, Model, OutputVolume, OverlayController, OverlaySurface as _, Platform as _,
-};
+use overlay_core::{FeatureFlag, OutputVolume, OverlaySurface as _, Platform as _};
 use overlay_draw::scene::draw_overlay;
 use overlay_draw::settings::SettingsView;
-use overlay_draw::{Canvas, Response, ViewEvent};
 use overlay_gpu::{Output, Presented, Renderer};
-use overlay_mac::{CanvasContent, MacPlatform, MacSurface, SystemVolume, ViewContent};
+use overlay_mac::{MacPlatform, MacSurface, SystemVolume, ViewOf};
 
-use crate::common::{after, flag, fresh_model, new_slot, read, Card, Icon};
+use crate::common::{
+    after, flag, fresh_model, new_model, new_slot, read, redraw_settings_on_change, start_controller, Card, Icon,
+};
 
 pub fn main() {
     if let Some(path) = after("--render-icon") {
@@ -68,27 +66,6 @@ fn render_scene(path: &str) {
     img.write_png(std::path::Path::new(path)).expect("write the scene");
 }
 
-impl CanvasContent for Icon {
-    fn size(&self) -> Size {
-        self.size()
-    }
-    fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        self.draw(canvas, dark);
-    }
-}
-
-impl CanvasContent for Card {
-    fn size(&self) -> Size {
-        self.size()
-    }
-    fn draw(&self, canvas: &mut dyn Canvas, dark: bool) {
-        self.draw(canvas, dark, |_, _| {});
-    }
-    fn event(&self, e: ViewEvent) -> Response {
-        self.event(e)
-    }
-}
-
 fn run() {
     let mtm = objc2::MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);
@@ -111,22 +88,14 @@ fn run() {
     let platform = Rc::new(MacPlatform::new());
     let slot = new_slot();
 
-    let mut model = Model::new(platform.make_media(), platform.make_audio());
-    model.flags = Rc::new(FeatureFlags::new(platform.preferences()));
-    let flags = model.flags.clone();
+    let (model, flags) = new_model(&*platform);
 
     platform.set_status_icon(Rc::new(Icon(slot.clone())));
     platform.set_status_panel(Rc::new(Card::new(slot.clone())));
     let f = flags.clone();
     platform.set_prefers_glass(move || f.is_on(FeatureFlag::LIQUID_GLASS));
-    platform.set_settings(ViewContent::new(SettingsView::new(flags.clone())));
-    // The settings page redraws when a flag changes, wherever it changed.
-    let weak_platform = Rc::downgrade(&platform);
-    let _watch = flags.observe(move || {
-        if let Some(p) = weak_platform.upgrade() {
-            p.redraw_settings();
-        }
-    });
+    platform.set_settings(ViewOf::new(SettingsView::new(flags.clone())));
+    let _watch = redraw_settings_on_change(&flags, &platform, MacPlatform::redraw_settings);
 
     let size = window_size();
     let surface = Rc::new(MacSurface::new(size));
@@ -141,15 +110,12 @@ fn run() {
                 p.redraw_status_panel();
             }
             if surface.is_visible() {
-                let t0 = std::time::Instant::now();
                 read(&slot, |c| surface.render(|comp| draw_overlay(&c.model, comp, size)));
-                frame_stats(t0.elapsed());
             }
         }));
     }
 
-    let controller: ControllerRef = OverlayController::new(model, platform.clone(), surface.clone());
-    *slot.borrow_mut() = Rc::downgrade(&controller);
+    let controller = start_controller(model, &platform, &surface, &slot);
 
     // For screenshots: MO_OPEN_SETTINGS=1, or =light / =dark to force the look.
     if let Ok(look) = std::env::var("MO_OPEN_SETTINGS") {
@@ -174,28 +140,4 @@ fn run() {
     app.run();
     // Dropped only when the app quits.
     drop(controller);
-}
-
-/// With `MO_FRAME_STATS` set: frames per second and the average time to draw one, every two seconds.
-fn frame_stats(took: std::time::Duration) {
-    use std::cell::Cell;
-    thread_local! {
-        static ON: bool = std::env::var_os("MO_FRAME_STATS").is_some();
-        static WINDOW: Cell<(Option<std::time::Instant>, u32, f64)> = const { Cell::new((None, 0, 0.0)) };
-    }
-    if !ON.with(|on| *on) {
-        return;
-    }
-    WINDOW.with(|w| {
-        let (start, n, sum) = w.get();
-        let start = start.unwrap_or_else(std::time::Instant::now);
-        let (n, sum) = (n + 1, sum + took.as_secs_f64() * 1000.0);
-        let span = start.elapsed().as_secs_f64();
-        if span >= 2.0 {
-            eprintln!("frames {:.0}/s, drawing {:.2} ms each", n as f64 / span, sum / n as f64);
-            w.set((Some(std::time::Instant::now()), 0, 0.0));
-        } else {
-            w.set((Some(start), n, sum));
-        }
-    });
 }

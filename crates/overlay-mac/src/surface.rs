@@ -7,8 +7,7 @@ use objc2::rc::Retained;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearanceCustomization,
-    NSCursor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel, NSPanel, NSPopUpMenuWindowLevel,
-    NSScreen, NSView, NSWindowCollectionBehavior,
+    NSCursor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel, NSPopUpMenuWindowLevel, NSView, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
 use overlay_core::geom::Point;
@@ -18,45 +17,8 @@ use overlay_core::platform::{
 use overlay_draw::Compositor;
 
 use crate::layers::LayerCompositor;
-use crate::menu::pop_up_context_menu;
-use crate::util::{is_dark, key_press, mtm, new_panel, ns_point, point, style_panel};
-
-define_class!(
-    /// A borderless, transparent, always-on-top panel that may sit partly off screen.
-    #[unsafe(super(NSPanel))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "MOOverlayPanel"]
-    struct OverlayPanel;
-
-    unsafe impl NSObjectProtocol for OverlayPanel {}
-
-    impl OverlayPanel {
-        #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(canBecomeMainWindow))]
-        fn can_become_main(&self) -> bool {
-            false
-        }
-
-        // Lets the disc slide past the screen edge when stashed.
-        #[unsafe(method(constrainFrameRect:toScreen:))]
-        fn constrain_frame_rect(&self, rect: NSRect, _screen: Option<&NSScreen>) -> NSRect {
-            rect
-        }
-    }
-);
-
-impl OverlayPanel {
-    fn new(mtm: MainThreadMarker, size: NSSize) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(());
-        let panel: Retained<Self> = new_panel!(this, size);
-        style_panel(&panel, false, NSFloatingWindowLevel, NSWindowCollectionBehavior::empty());
-        panel
-    }
-}
+use crate::menu::{show_menu, MenuAt};
+use crate::util::{is_dark, key_press, mtm, ns_point, point, Panel};
 
 pub struct InputIvars {
     input: RefCell<Option<InputRef>>,
@@ -120,7 +82,7 @@ define_class!(
         fn right_mouse_down(&self, e: &NSEvent) {
             // Take the entries first: the menu spins the run loop, and the frame tick must find the controller free.
             let Some(entries) = self.with(|h| h.context_menu()) else { return };
-            pop_up_context_menu(mtm(), &entries, e, self);
+            show_menu(mtm(), &entries, self, MenuAt::Click(e));
         }
     }
 );
@@ -145,9 +107,9 @@ impl InputView {
     }
 }
 
-/// The overlay window on macOS: an `OverlayPanel` whose content is a stack of CALayers, with the input view on top.
+/// The overlay window on macOS: a `Panel` whose content is a stack of CALayers, with the input view on top.
 pub struct MacSurface {
-    panel: Retained<OverlayPanel>,
+    panel: Retained<Panel>,
     view: Retained<InputView>,
     layers: std::rc::Rc<RefCell<LayerCompositor>>,
 }
@@ -156,7 +118,7 @@ impl MacSurface {
     pub fn new(size: overlay_core::geom::Size) -> MacSurface {
         let mtm = mtm();
         let ns = NSSize::new(size.width, size.height);
-        let panel = OverlayPanel::new(mtm, ns);
+        let panel = Panel::new(mtm, ns, false, NSFloatingWindowLevel, NSWindowCollectionBehavior::empty());
         let view = InputView::new(mtm, ns);
         let root = objc2_quartz_core::CALayer::new();
         root.setFrame(objc2_core_foundation::CGRect::new(
@@ -195,14 +157,6 @@ impl OverlaySurface for MacSurface {
 
     fn set_passes_clicks_through(&self, on: bool) {
         self.panel.setIgnoresMouseEvents(on);
-    }
-
-    fn level(&self) -> SurfaceLevel {
-        if self.panel.level() == NSPopUpMenuWindowLevel {
-            SurfaceLevel::AboveMenus
-        } else {
-            SurfaceLevel::Floating
-        }
     }
 
     fn set_level(&self, level: SurfaceLevel) {

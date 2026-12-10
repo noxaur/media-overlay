@@ -17,10 +17,6 @@ pub enum Trouble {
     TapFailed,
     /// There is no output device to listen to.
     NoOutput,
-    /// The player quit while it had a track.
-    PlayerGone,
-    /// playerctl, which the Linux adapter reads players through, isn't installed.
-    NoPlayerctl,
     /// Anything else.
     Unknown,
 }
@@ -34,8 +30,6 @@ impl Trouble {
             Trouble::Deaf => "deaf",
             Trouble::TapFailed => "tap",
             Trouble::NoOutput => "nooutput",
-            Trouble::PlayerGone => "gone",
-            Trouble::NoPlayerctl => "playerctl",
             Trouble::Unknown => "unknown",
         }
     }
@@ -250,6 +244,7 @@ mod tests {
     fn the_flag_turns_them_off() {
         let (_, _, mut m) = setup();
         m.flags.set(FeatureFlag::ERROR_RECORDS, false);
+        m.apply_style_flags();
         run(&mut m, 2.0);
         assert_eq!(m.record.now, None);
     }
@@ -258,6 +253,7 @@ mod tests {
     fn built_in_art_plays_the_music_on_our_own_record() {
         let (p, e, mut m) = setup();
         m.flags.set(FeatureFlag::BUILTIN_TEXTURES, true);
+        m.apply_style_flags();
         *p.track.borrow_mut() = Some(TrackInfo::new("Song", "Band", None));
         p.playing.set(true);
         run(&mut m, 2.0);
@@ -267,9 +263,11 @@ mod tests {
         assert_eq!(m.record.now, Some("tap"), "errors still come first");
         e.trouble.set(None);
         m.flags.set(FeatureFlag::ERROR_RECORDS, false);
+        m.apply_style_flags();
         run(&mut m, 2.0);
         assert_eq!(m.record.now, Some("playing"), "without error records too");
         m.flags.set(FeatureFlag::BUILTIN_TEXTURES, false);
+        m.apply_style_flags();
         run(&mut m, 2.0);
         assert_eq!(m.record.now, None, "off, the cover is back");
     }
@@ -281,10 +279,12 @@ mod tests {
         run(&mut m, 0.1);
         assert!(m.info.artwork.is_some());
         m.flags.set(FeatureFlag::BUILTIN_TEXTURES, true);
+        m.apply_style_flags();
         run(&mut m, 0.1);
         assert!(m.info.artwork.is_none(), "the menu bar record and the tab draw from this too");
         assert_eq!(m.info.title, "Song", "only the cover goes");
         m.flags.set(FeatureFlag::BUILTIN_TEXTURES, false);
+        m.apply_style_flags();
         run(&mut m, 0.1);
         assert!(m.info.artwork.is_some(), "off, the cover is back");
     }

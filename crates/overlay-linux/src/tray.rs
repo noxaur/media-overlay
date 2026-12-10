@@ -145,7 +145,6 @@ pub(crate) struct TrayItem {
     on_context_menu: RefCell<Option<MenuProvider>>,
     /// The action behind each menu row.
     actions: RefCell<Vec<Option<Action>>>,
-    highlighted: Cell<bool>,
     /// Where the icon was last clicked. Wayland can't tell us where the bar put it, so before the first
     /// click this is a guess: the top-right of the focused monitor, where Omarchy and Waybar keep the tray.
     clicked_at: Cell<Option<Point>>,
@@ -171,7 +170,6 @@ impl TrayItem {
             on_click: RefCell::new(None),
             on_context_menu: RefCell::new(None),
             actions: RefCell::new(Vec::new()),
-            highlighted: Cell::new(false),
             clicked_at: Cell::new(None),
             last_icon: Cell::new(-1.0),
             gpu_id: Cell::new(""),
@@ -335,13 +333,7 @@ impl StatusAreaItem for TrayHandle {
         })
     }
 
-    fn is_highlighted(&self) -> bool {
-        self.0.highlighted.get()
-    }
-
-    fn set_highlighted(&self, on: bool) {
-        self.0.highlighted.set(on);
-    }
+    fn set_highlighted(&self, _on: bool) {}
 
     fn set_on_click(&self, f: Box<dyn Fn()>) {
         *self.0.on_click.borrow_mut() = Some(Rc::from(f));

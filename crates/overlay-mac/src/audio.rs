@@ -15,7 +15,7 @@ use objc2_core_audio::{
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceMainSubDeviceKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey, kAudioAggregateDeviceTapAutoStartKey,
     kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceUID,
-    kAudioHardwarePropertyDefaultSystemOutputDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioHardwarePropertyDefaultSystemOutputDevice,
     kAudioObjectSystemObject, kAudioObjectUnknown, kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey,
     kAudioSubTapUIDKey, kAudioTapPropertyFormat, AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID,
     AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
@@ -88,11 +88,7 @@ impl ProcessTapAudio {
                 s.start();
             });
         });
-        let mut addr = AudioObjectPropertyAddress {
-            mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain,
-        };
+        let mut addr = global_address(kAudioHardwarePropertyDefaultSystemOutputDevice);
         // SAFETY: the block is kept alive in `_listener`; the address is a live local.
         unsafe {
             AudioObjectAddPropertyListenerBlock(
@@ -103,12 +99,6 @@ impl ProcessTapAudio {
             );
         }
         ProcessTapAudio { shared, control, _listener: listener }
-    }
-}
-
-impl Default for ProcessTapAudio {
-    fn default() -> Self {
-        ProcessTapAudio::new()
     }
 }
 
