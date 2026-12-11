@@ -229,12 +229,16 @@ impl OverlaySurface for FakeSurface {
 type Tick = Box<dyn FnMut(f64)>;
 
 struct FakePlatform {
+    settings: Cell<bool>,
     mouse: Cell<Point>,
     prefs: Rc<MemoryPreferences>,
     tick: RefCell<Option<Tick>>,
 }
 
 impl Platform for FakePlatform {
+    fn has_settings(&self) -> bool {
+        self.settings.get()
+    }
     fn capabilities(&self) -> PlatformCapabilities {
         let mut c = PlatformCapabilities::ALL;
         c.status_area = false;
@@ -272,7 +276,7 @@ impl Platform for FakePlatform {
 }
 
 fn rig() -> (ControllerRef, Rc<FakePlatform>, Rc<FakeSurface>, Rc<FakeMedia>) {
-    let platform = Rc::new(FakePlatform { mouse: Cell::new(Point::ZERO), prefs: Rc::new(MemoryPreferences::new()), tick: RefCell::new(None) });
+    let platform = Rc::new(FakePlatform { settings: Cell::new(true), mouse: Cell::new(Point::ZERO), prefs: Rc::new(MemoryPreferences::new()), tick: RefCell::new(None) });
     let surface = Rc::new(FakeSurface {
         visible: Cell::new(false),
         through: Cell::new(false),
@@ -332,14 +336,63 @@ fn clicking_the_label_toggles_play_and_flicking_tucks_it() {
 }
 
 #[test]
-fn context_menu_runs_its_actions() {
-    let (c, p, _s, _m) = rig();
+fn context_menu_keeps_track_metadata_and_settings_out_of_the_action_list() {
+    let (c, p, _, media) = rig();
+    *media.info.borrow_mut() = TrackInfo::new("A very long title ".repeat(60), "Artist", None);
     run_frames(&p, 0.0, 1);
     let menu = c.borrow_mut().context_menu();
-    let vinyl = menu.iter().find(|e| e.title == "Vinyl").expect("vinyl row");
-    assert!(vinyl.checked);
-    vinyl.activate();
+    let titles: Vec<_> = menu.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Pause", "Previous track", "Next track", "Switch to Fake", "", "Tuck into edge", "", "Settings…", "Quit"]);
+    menu[0].activate();
+    assert_eq!(media.toggles.get(), 1);
+}
+
+#[test]
+fn fallback_menu_shows_each_setting_once_and_respects_dependencies() {
+    let (c, p, _, _) = rig();
+    p.settings.set(false);
+    run_frames(&p, 0.0, 1);
+    let menu = c.borrow_mut().context_menu();
+    assert!(!menu.iter().any(|e| e.title == "Next track"));
+    let mut vinyl = menu.iter().filter(|e| e.shortcut.as_deref() == Some("v"));
+    let item = vinyl.next().unwrap();
+    assert!(item.checked && vinyl.next().is_none());
+    item.activate();
+    run_frames(&p, 1.0, 1);
     assert!(!c.borrow().model.vinyl);
-    assert!(menu.iter().any(|e| e.title == "Tuck into edge"));
-    assert!(!menu.iter().any(|e| e.title.starts_with("Keep in"))); // no status area on this fake
+    assert!(!c.borrow_mut().context_menu().iter().any(|e| e.title == "Picture disc"));
+}
+
+#[test]
+fn desktop_without_a_status_area_has_no_card_settings() {
+    let (_, p, _, _) = rig();
+    let flags = FeatureFlags::for_platform(&*p);
+    assert!(!flags.available().contains(&FeatureFlag::MENUBAR_CARD));
+    assert!(!flags.is_on(FeatureFlag::LIQUID_GLASS));
+}
+
+#[test]
+fn menu_without_a_player_starts_with_overlay_actions() {
+    let (c, _, _, _) = rig();
+    c.borrow_mut().model.deck.media = Rc::new(NullMedia);
+    let menu = c.borrow_mut().context_menu();
+    assert_eq!(menu[0].title, "Tuck into edge");
+    assert!(!menu.iter().any(|e| e.shortcut.as_deref() == Some("d")));
+}
+
+#[test]
+fn picture_disc_starts_on_and_remembers_the_shortcut_choice() {
+    let (c, p, _, _) = rig();
+    run_frames(&p, 0.0, 1);
+    let mut c = c.borrow_mut();
+    assert!(c.model.picture_disc);
+    assert!(c.key(KeyPress::Character("p".into())));
+    assert!(!c.model.picture_disc);
+    assert_eq!(p.prefs.value("flag.pictureDisc"), Some(false));
+    c.toggle_vinyl();
+    c.toggle_vinyl();
+    assert!(!c.model.picture_disc);
+    assert!(c.key(KeyPress::Character("p".into())));
+    assert!(c.model.picture_disc);
+    assert_eq!(p.prefs.value("flag.pictureDisc"), None);
 }

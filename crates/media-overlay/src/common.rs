@@ -37,7 +37,7 @@ pub fn fresh_model() -> Model {
 /// A model on the platform's player and audio, with the flags kept in its preferences.
 pub fn new_model(platform: &dyn Platform) -> (Model, Rc<FeatureFlags>) {
     let mut model = Model::new(platform.make_media(), platform.make_audio());
-    model.flags = Rc::new(FeatureFlags::new(platform.preferences()));
+    model.flags = Rc::new(FeatureFlags::for_platform(platform));
     let flags = model.flags.clone();
     (model, flags)
 }

@@ -35,33 +35,33 @@ impl FeatureFlag {
         PlatformKind::ALL.iter().filter(|k| self.platforms.contains(k)).map(|k| k.name()).collect::<Vec<_>>().join(" and ")
     }
 
+    pub fn title_on(&self, platform: PlatformKind) -> &'static str {
+        if *self == Self::MENUBAR_CARD && platform == PlatformKind::Linux { "Tray popover" } else { self.title }
+    }
+
     /// The pen loops around the record that move with the music.
-    pub const SCRIBBLE: FeatureFlag = FeatureFlag::new("scribble", "Scribble halo", &[], true);
+    pub const SCRIBBLE: FeatureFlag = FeatureFlag::new("scribble", "Audio visualizer", &[], true);
     /// Two-finger scroll over the record winds the song.
-    pub const SCROLL_TO_WIND: FeatureFlag = FeatureFlag::new("scrollToWind", "Scroll to wind", &[], true);
+    pub const SCROLL_TO_WIND: FeatureFlag = FeatureFlag::new("scrollToWind", "Scroll to seek", &[], true);
     /// The record opens into a card under the menu bar instead of hanging there bare.
-    pub const MENUBAR_CARD: FeatureFlag = FeatureFlag::new("menubarCard", "Menu bar card", &[PlatformKind::MacOS, PlatformKind::Linux], true);
+    pub const MENUBAR_CARD: FeatureFlag = FeatureFlag::new("menubarCard", "Menu bar popover", &[PlatformKind::MacOS, PlatformKind::Linux], true);
     /// Liquid Glass behind the menu bar card (macOS 26+); off draws the older frosted popover.
     pub const LIQUID_GLASS: FeatureFlag = FeatureFlag::new("liquidGlass", "Liquid Glass", &[PlatformKind::MacOS], true);
     /// A runtime Hyprland layer rule so the compositor doesn't animate the overlay as it moves.
     pub const HYPRLAND_RULES: FeatureFlag =
-        FeatureFlag::new("hyprlandRules", "Still overlay on Hyprland", &[PlatformKind::Linux], true);
+        FeatureFlag::new("hyprlandRules", "Hyprland layer rules", &[PlatformKind::Linux], true);
     /// The record as vinyl on a wall-mounted teak turntable, instead of a CD. The shared renderer draws it everywhere.
     pub const VINYL: FeatureFlag = FeatureFlag::new("vinyl", "Vinyl turntable", &[], true);
     /// The cover printed across the whole vinyl, not just its label.
-    pub const PICTURE_DISC: FeatureFlag = FeatureFlag::new("pictureDisc", "Picture disc", &[], false);
-    /// When something keeps the music from the record (no player, no bridge, can't hear), it says so with an
-    /// error record of its own instead.
-    pub const ERROR_RECORDS: FeatureFlag = FeatureFlag::new("errorRecords", "Error records", &[], true);
+    pub const PICTURE_DISC: FeatureFlag = FeatureFlag::new("pictureDisc", "Picture disc", &[], true);
     /// The music plays on our own "now playing" record (`assets/records`) instead of the track's cover art.
-    pub const BUILTIN_TEXTURES: FeatureFlag = FeatureFlag::new("builtinTextures", "Built-in record art only", &[], false);
+    pub const BUILTIN_TEXTURES: FeatureFlag = FeatureFlag::new("builtinTextures", "Use built-in art", &[], false);
 
     pub const ALL: &'static [FeatureFlag] = &[
         Self::SCRIBBLE,
         Self::SCROLL_TO_WIND,
         Self::VINYL,
         Self::PICTURE_DISC,
-        Self::ERROR_RECORDS,
         Self::BUILTIN_TEXTURES,
         Self::MENUBAR_CARD,
         Self::LIQUID_GLASS,
@@ -104,6 +104,15 @@ impl FeatureFlags {
         FeatureFlags::with(store, PlatformKind::CURRENT, FeatureFlag::ALL.to_vec(), &env)
     }
 
+    pub fn for_platform(platform: &dyn crate::Platform) -> FeatureFlags {
+        let mut flags = Self::new(platform.preferences());
+        let can_dock = crate::DockingPolicy::new(platform.capabilities()).can_live_in_menubar();
+        flags.flags.retain(|&f| {
+            platform.supports_flag(f) && (can_dock || !matches!(f, FeatureFlag::MENUBAR_CARD | FeatureFlag::LIQUID_GLASS))
+        });
+        flags
+    }
+
     pub fn with(
         store: Rc<dyn PreferenceStore>,
         platform: PlatformKind,
@@ -137,13 +146,26 @@ impl FeatureFlags {
         out
     }
 
-    /// Flags that only run on other platforms.
-    pub fn elsewhere(&self) -> Vec<FeatureFlag> {
-        self.flags.iter().copied().filter(|f| !f.runs_on(self.platform)).collect()
+    fn supports(&self, f: FeatureFlag) -> bool {
+        f.runs_on(self.platform) && self.flags.contains(&f)
+    }
+
+    /// Keep compositor integration out of Settings and Reset all, but honor existing overrides.
+    pub fn settings(&self) -> impl Iterator<Item = FeatureFlag> + '_ {
+        self.available().into_iter().filter(|&f| f != FeatureFlag::HYPRLAND_RULES && !self.is_locked(f))
+    }
+
+    /// A child preference stays saved while its parent is off.
+    pub fn visible(&self, f: FeatureFlag) -> bool {
+        self.supports(f) && !self.is_locked(f) && match f {
+            FeatureFlag::PICTURE_DISC => self.is_on(FeatureFlag::VINYL),
+            FeatureFlag::LIQUID_GLASS => self.is_on(FeatureFlag::MENUBAR_CARD),
+            _ => true,
+        }
     }
 
     pub fn is_on(&self, f: FeatureFlag) -> bool {
-        if !f.runs_on(self.platform) {
+        if !self.supports(f) {
             return false;
         }
         self.overrides.get(f.id).copied().or_else(|| self.store.value(&Self::key(&f))).unwrap_or(f.default_value)
@@ -156,11 +178,11 @@ impl FeatureFlags {
 
     /// Whether someone changed it from its default in settings.
     pub fn is_changed(&self, f: FeatureFlag) -> bool {
-        f.runs_on(self.platform) && !self.is_locked(f) && self.store.value(&Self::key(&f)).is_some_and(|v| v != f.default_value)
+        self.supports(f) && !self.is_locked(f) && self.store.value(&Self::key(&f)).is_some_and(|v| v != f.default_value)
     }
 
     pub fn set(&self, f: FeatureFlag, on: bool) {
-        if !f.runs_on(self.platform) || self.is_locked(f) || on == self.is_on(f) {
+        if !self.supports(f) || self.is_locked(f) || on == self.is_on(f) {
             return;
         }
         self.store.set(&Self::key(&f), if on == f.default_value { None } else { Some(on) });
@@ -180,11 +202,11 @@ impl FeatureFlags {
     }
 
     pub fn any_changed(&self) -> bool {
-        self.available().into_iter().any(|f| self.is_changed(f))
+        self.settings().any(|f| self.is_changed(f))
     }
 
     pub fn reset_all(&self) {
-        let changed: Vec<FeatureFlag> = self.available().into_iter().filter(|f| self.is_changed(*f)).collect();
+        let changed: Vec<FeatureFlag> = self.settings().filter(|f| self.is_changed(*f)).collect();
         if changed.is_empty() {
             return;
         }
@@ -229,8 +251,10 @@ mod tests {
         assert!(f.is_on(FeatureFlag::SCRIBBLE));
         assert!(!f.is_on(FeatureFlag::LIQUID_GLASS));
         assert!(f.is_on(FeatureFlag::HYPRLAND_RULES));
+        assert!(!f.settings().any(|f| f == FeatureFlag::HYPRLAND_RULES));
+        assert!(f.is_on(FeatureFlag::PICTURE_DISC));
         assert!(f.is_on(FeatureFlag::MENUBAR_CARD));
-        assert!(f.elsewhere().contains(&FeatureFlag::LIQUID_GLASS));
+        assert!(!f.available().contains(&FeatureFlag::LIQUID_GLASS));
         // Agnostic first.
         let avail = f.available();
         let first_specific = avail.iter().position(|x| !x.is_platform_agnostic()).unwrap();

@@ -963,7 +963,7 @@ impl OverlayInputHandler for OverlayController {
                 "h" => self.toggle_stash(),
                 "m" => self.toggle_menubar(),
                 "v" => self.toggle_vinyl(),
-                "p" => self.toggle_picture_disc(),
+                "p" if self.model.vinyl => self.toggle_picture_disc(),
                 "q" => self.platform.quit(),
                 "," if self.platform.has_settings() => {
                     // Opening a window may spin the event loop; do it outside this borrow.
@@ -979,66 +979,56 @@ impl OverlayInputHandler for OverlayController {
     fn context_menu(&mut self) -> Vec<MenuEntry> {
         let mut m = Vec::new();
         let media = self.model.deck.media.clone();
-        let info = media.info();
-        if media.has_track() {
-            let parts: Vec<&str> = [info.title.as_str(), info.artist.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
-            m.push(MenuEntry::label(parts.join(" — ")));
-        }
-        let md = media.clone();
-        m.push(MenuEntry::action(if media.is_playing() { "Pause" } else { "Play" }, move || md.toggle()).shortcut(" "));
-        let md = media.clone();
-        m.push(MenuEntry::action("Previous track", move || md.previous()));
-        let md = media.clone();
-        m.push(MenuEntry::action("Next track", move || md.next()));
-        if let Some(app) = media.app_name() {
+        if media.has_player() || media.has_track() {
             let md = media.clone();
-            m.push(MenuEntry::action(format!("Show {app}"), move || md.show_app()));
-        }
-        m.push(MenuEntry::separator());
-        m.push(
-            self.entry("Preview a full day of light", |c| c.model.toggle_day_cycle())
-                .shortcut("d")
-                .checked(self.model.day_cycle_preview),
-        );
-        m.push(MenuEntry::label(format!("{} · {}", self.model.light.label, self.model.place.name)));
-        let flags = self.model.flags.clone();
-        if flags.available().contains(&FeatureFlag::VINYL) && !flags.is_locked(FeatureFlag::VINYL) {
-            m.push(self.entry("Vinyl", |c| c.toggle_vinyl()).shortcut("v").checked(self.model.vinyl));
-            if self.model.vinyl && !flags.is_locked(FeatureFlag::PICTURE_DISC) {
-                m.push(self.entry("Picture disc", |c| c.toggle_picture_disc()).shortcut("p").checked(self.model.picture_disc));
+            m.push(MenuEntry::action(if media.is_playing() { "Pause" } else { "Play" }, move || md.toggle()).shortcut(" "));
+            if media.has_track() {
+                let md = media.clone();
+                m.push(MenuEntry::action("Previous track", move || md.previous()));
+                let md = media.clone();
+                m.push(MenuEntry::action("Next track", move || md.next()));
             }
+            if let Some(app) = media.app_name() {
+                m.push(MenuEntry::action(format!("Switch to {app}"), move || media.show_app()));
+            }
+            m.push(MenuEntry::separator());
         }
-        m.push(MenuEntry::separator());
+
+        let placement_start = m.len();
         if self.model.dock != Dock::Menubar && self.policy.can_tuck() {
-            let title = if self.model.dock == Dock::Free { "Tuck into edge" } else { "Bring back" };
+            let title = if self.model.dock == Dock::Free { "Tuck into edge" } else { "Restore overlay" };
             m.push(self.entry(title, |c| c.toggle_stash()).shortcut("h"));
         }
         if self.policy.can_live_in_menubar() {
             let home = self.platform.status_area_name();
-            let title = if self.model.dock == Dock::Menubar { format!("Take out of {home}") } else { format!("Keep in {home}") };
+            let title = if self.model.dock == Dock::Menubar { format!("Move out of {home}") } else { format!("Keep in {home}") };
             m.push(self.entry(title, |c| c.toggle_menubar()).shortcut("m"));
         }
-        m.push(MenuEntry::separator());
+        if m.len() > placement_start {
+            m.push(MenuEntry::separator());
+        }
         if self.platform.has_settings() {
             let platform = self.platform.clone();
             m.push(MenuEntry::action("Settings…", move || platform.open_settings()).shortcut(","));
         } else {
-            // No settings window here: the flags live in the menu.
-            m.push(MenuEntry::label("Feature flags"));
-            for f in flags.available() {
-                if flags.is_locked(f) {
-                    let state = if flags.is_on(f) { "on" } else { "off" };
-                    m.push(MenuEntry::label(format!("{}: {} (MO_FLAG_{})", f.title, state, f.id)));
-                } else {
-                    let fl = flags.clone();
-                    m.push(MenuEntry::action(f.title, move || fl.toggle(f)).checked(flags.is_on(f)));
+            let flags = self.model.flags.clone();
+            let start = m.len();
+            for f in flags.settings().filter(|&f| flags.visible(f)) {
+                let fl = flags.clone();
+                let mut item = MenuEntry::action(f.title_on(flags.platform), move || fl.toggle(f)).checked(flags.is_on(f));
+                if f == FeatureFlag::VINYL {
+                    item = item.shortcut("v");
+                } else if f == FeatureFlag::PICTURE_DISC {
+                    item = item.shortcut("p");
                 }
+                m.push(item);
             }
             if flags.any_changed() {
-                let fl = flags.clone();
-                m.push(MenuEntry::action("Reset flags", move || fl.reset_all()));
+                m.push(MenuEntry::action("Reset all", move || flags.reset_all()));
             }
-            m.push(MenuEntry::separator());
+            if m.len() > start {
+                m.push(MenuEntry::separator());
+            }
         }
         let platform = self.platform.clone();
         m.push(MenuEntry::action("Quit", move || platform.quit()).shortcut("q"));
