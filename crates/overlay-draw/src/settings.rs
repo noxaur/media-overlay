@@ -14,7 +14,7 @@ use overlay_core::{FeatureFlag, FeatureFlags};
 
 use crate::canvas::{fill, fit_text, stroke, Canvas, Font};
 use crate::compose::{Response, View, ViewEvent};
-use crate::paint::{BlendMode, Color, FillRule, Paint, Path, StrokeStyle};
+use crate::paint::{Color, FillRule, Paint, Path, StrokeStyle};
 use crate::sketch::{self, lap, Palette, Presses, Spr, Tween};
 
 pub const WIDTH: f64 = 340.0;
@@ -42,8 +42,6 @@ pub enum Hit {
 struct RowLayout {
     flag: FeatureFlag,
     seed: u64,
-    enabled: bool,
-    locked: bool,
     on: bool,
     changed: bool,
     rect: Rect,
@@ -53,11 +51,10 @@ struct RowLayout {
 }
 
 struct SectionLayout {
-    title: String,
+    title: &'static str,
     title_top: f64,
     frame: Rect,
     seed: u64,
-    enabled: bool,
 }
 
 struct Layout {
@@ -128,16 +125,13 @@ impl SettingsView {
     pub fn hit_test(&self, p: overlay_core::Point) -> Option<Hit> {
         let lay = self.layout();
         for (i, r) in lay.rows.iter().enumerate() {
-            if !r.enabled {
-                continue;
-            }
-            if !r.locked && r.toggle.contains(p) {
+            if r.toggle.contains(p) {
                 return Some(Hit::Toggle(i));
             }
             if r.changed && r.reset.contains(p) {
                 return Some(Hit::Reset(i));
             }
-            if !r.locked && r.text.contains(p) {
+            if r.text.contains(p) {
                 return Some(Hit::Text(i));
             }
         }
@@ -171,37 +165,24 @@ impl SettingsView {
 
     fn build_layout(&self) -> Layout {
         let flags = &self.flags;
-        let here = flags.available();
-        let agnostic: Vec<FeatureFlag> = here.iter().copied().filter(|f| f.is_platform_agnostic()).collect();
-        let native: Vec<FeatureFlag> = here.iter().copied().filter(|f| !f.is_platform_agnostic()).collect();
-        let elsewhere = flags.elsewhere();
-
-        let mut lists: Vec<(String, Vec<FeatureFlag>, u64, bool)> = Vec::new();
-        if !agnostic.is_empty() {
-            lists.push(("Everywhere".into(), agnostic, 11, true));
-        }
-        if !native.is_empty() {
-            lists.push((flags.platform.name().into(), native, 23, true));
-        }
-        if !elsewhere.is_empty() {
-            let label = overlay_core::PlatformKind::ALL
-                .iter()
-                .filter(|k| **k != flags.platform && elsewhere.iter().any(|f| f.platforms.contains(k)))
-                .map(|k| k.name())
-                .collect::<Vec<_>>()
-                .join(" and ");
-            lists.push((format!("Only on {label}"), elsewhere, 37, false));
-        }
+        let available: Vec<_> = flags.settings().collect();
+        let (record, desktop): (Vec<_>, Vec<_>) = available.iter().copied()
+            .filter(|&f| flags.visible(f))
+            .partition(FeatureFlag::is_platform_agnostic);
+        let lists = [("Record", record, 11u64), ("Desktop", desktop, 23)];
 
         let heading_top = TITLE_BAR + PAD_TOP;
         let heading_h = sketch::hand_line_height(26.0);
-        let underline = Rect::new(PAD_X, heading_top + heading_h + 2.0, 128.0, 4.0);
+        let underline = Rect::new(PAD_X, heading_top + heading_h + 2.0, 86.0, 4.0);
         let mut y = underline.max_y() + 20.0;
 
         let box_w = WIDTH - 2.0 * PAD_X;
         let mut sections = Vec::new();
         let mut rows = Vec::new();
-        for (title, list, seed, enabled) in lists {
+        for (title, list, seed) in lists {
+            if list.is_empty() {
+                continue;
+            }
             let title_top = y;
             y += sketch::hand_line_height(15.0) + 6.0;
             let frame = Rect::new(PAD_X, y, box_w, 8.0 + ROW_H * list.len() as f64);
@@ -209,14 +190,12 @@ impl SettingsView {
                 let rect = Rect::new(frame.x + 14.0, frame.y + 4.0 + ROW_H * i as f64, box_w - 28.0, ROW_H);
                 let toggle = Rect::new(rect.max_x() - (TOGGLE_W + 4.0), rect.y + 1.0, TOGGLE_W + 4.0, 44.0);
                 let reset = Rect::new(toggle.x - 6.0 - 32.0, rect.y + 1.0, 32.0, 44.0);
-                let changed = enabled && flags.is_changed(*f);
+                let changed = flags.is_changed(*f);
                 let text_end = if changed { reset.x } else { toggle.x } - 6.0;
                 rows.push(RowLayout {
                     flag: *f,
                     seed: seed.wrapping_add((i as u64).wrapping_mul(13)),
-                    enabled,
-                    locked: flags.is_locked(*f),
-                    on: if enabled { flags.is_on(*f) } else { f.default_value },
+                    on: flags.is_on(*f),
                     changed,
                     rect,
                     text: Rect::new(rect.x, rect.y, text_end - rect.x, ROW_H),
@@ -225,9 +204,12 @@ impl SettingsView {
                 });
             }
             y += frame.height + 18.0;
-            sections.push(SectionLayout { title, title_top, frame, seed, enabled });
+            sections.push(SectionLayout { title, title_top, frame, seed });
         }
 
+        // The hosts size the window once. Leave room for rows a parent switch can reveal.
+        let hidden = available.len() - rows.len();
+        y += ROW_H * hidden as f64;
         let bw = self.reset_text_w.get() + 28.0;
         let reset_all_frame = Rect::new(WIDTH - PAD_X - bw, y, bw, 44.0);
         let reset_all = Rect::new(reset_all_frame.x, y + 6.0, bw, 32.0);
@@ -313,26 +295,23 @@ impl View for SettingsView {
 
         // Heading.
         let base = sketch::hand_baseline(lay.heading_top, 26.0);
-        c.draw_text("Feature flags", &Font::hand(26.0), pt(PAD_X, base), pal.ink);
+        c.draw_text("Settings", &Font::hand(26.0), pt(PAD_X, base), pal.ink);
         fill(c, &sketch::underline(lay.underline, 3), pal.marker);
 
         let pen = |w: f64| StrokeStyle::round(w);
 
         for s in &lay.sections {
-            c.draw_text(&s.title, &Font::hand(15.0), pt(PAD_X + 4.0, sketch::hand_baseline(s.title_top, 15.0)), pal.faint);
+            c.draw_text(s.title, &Font::hand(15.0), pt(PAD_X + 4.0, sketch::hand_baseline(s.title_top, 15.0)), pal.faint);
             let outline = sketch::sketch_box(s.frame, 14.0, s.seed, 1.3, 1);
-            c.stroke(&outline, &pen(1.2), &Paint::Solid(pal.ink.opacity(if s.enabled { 0.45 } else { 0.2 })));
+            c.stroke(&outline, &pen(1.2), &Paint::Solid(pal.ink.opacity(0.45)));
         }
 
         for (i, r) in lay.rows.iter().enumerate() {
-            if !r.enabled {
-                c.begin_layer(0.4, BlendMode::Normal);
-            }
             let cy = r.rect.mid_y();
 
             // Title: tail-truncated to what the controls leave.
             let font = Font::hand(18.0);
-            let (text, f) = fit_text(c, r.flag.title, &font, r.text.width, 1.0);
+            let (text, f) = fit_text(c, r.flag.title_on(self.flags.platform), &font, r.text.width, 1.0);
             let base = cy - sketch::hand_line_height(18.0) / 2.0 + sketch::HAND_ASCENT * 18.0;
             c.draw_text(&text, &f, pt(r.text.x, base), pal.ink);
 
@@ -359,10 +338,6 @@ impl View for SettingsView {
             c.scale(s, s);
             draw_toggle(c, &pal, r.on, r.seed, anim.hatch.value(), anim.knob.x);
             c.restore();
-
-            if !r.enabled {
-                c.end_layer();
-            }
         }
 
         // Reset all.
@@ -465,10 +440,16 @@ mod tests {
     }
 
     #[test]
-    fn page_size_matches_swiftui() {
-        // Three sections (2 + 4 + 1 rows) plus the title bar: SwiftUI's window came out 340 x 656. The error
-        // records and built-in record art flags added a row each since, each one row (46) taller.
-        assert_eq!(view(&[]).size(), Size::new(340.0, 656.0 + 2.0 * 46.0));
+    fn child_options_follow_their_parent_without_resizing_the_window() {
+        let v = view(&[]);
+        let size = v.size();
+        for (parent, child) in [(FeatureFlag::VINYL, FeatureFlag::PICTURE_DISC), (FeatureFlag::MENUBAR_CARD, FeatureFlag::LIQUID_GLASS)] {
+            v.flags.set(parent, false);
+            assert!(!v.layout().rows.iter().any(|r| r.flag == child));
+            assert_eq!(v.size(), size);
+            v.flags.set(parent, true);
+            assert!(v.layout().rows.iter().any(|r| r.flag == child));
+        }
     }
 
     #[test]
@@ -509,7 +490,7 @@ mod tests {
         let r = row(&v, FeatureFlag::PICTURE_DISC);
         assert!(matches!(v.hit_test(r.reset.center()), Some(Hit::Reset(_))));
         click(&mut v, r.reset.center());
-        assert!(!v.flags.is_changed(FeatureFlag::PICTURE_DISC) && !v.flags.is_on(FeatureFlag::PICTURE_DISC));
+        assert!(!v.flags.is_changed(FeatureFlag::PICTURE_DISC) && v.flags.is_on(FeatureFlag::PICTURE_DISC));
         // The title lost no room it didn't have: the toggle still sits where it was.
         assert_eq!(row(&v, FeatureFlag::PICTURE_DISC).toggle, r.toggle);
     }
@@ -528,15 +509,9 @@ mod tests {
     }
 
     #[test]
-    fn locked_and_elsewhere_rows_do_nothing() {
-        let mut v = view(&[("MO_FLAG_scribble", "1")]);
-        let r = row(&v, FeatureFlag::SCRIBBLE);
-        assert_eq!(v.hit_test(r.toggle.center()), None);
-        let e = row(&v, FeatureFlag::HYPRLAND_RULES);
-        assert!(!e.enabled);
-        assert_eq!(v.hit_test(e.toggle.center()), None);
-        click(&mut v, e.toggle.center());
-        assert!(!v.flags.is_on(FeatureFlag::HYPRLAND_RULES));
+    fn only_editable_settings_appear() {
+        let v = view(&[("MO_FLAG_scribble", "1")]);
+        assert!(v.layout().rows.iter().all(|r| !matches!(r.flag, FeatureFlag::SCRIBBLE | FeatureFlag::HYPRLAND_RULES)));
     }
 
     #[test]

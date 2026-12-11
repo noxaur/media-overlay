@@ -45,7 +45,9 @@ fn frame(r: &mut Renderer, m: &Model) -> Option<Image> {
 fn the_overlay_matches_the_reference_and_idles() {
     let mut r = common::renderer();
     for vinyl in [true, false] {
-        let m = model(vinyl);
+        let mut m = model(vinyl);
+        // The reference shows black vinyl with the cover on the label.
+        m.picture_disc = false;
         let gpu = frame(&mut r, &m).expect("a first frame");
         let want = common::reference(if vinyl { "scene-vinyl" } else { "scene-cd" }, &gpu);
         let (mean, ..) = common::compare(&gpu, &want, 24);

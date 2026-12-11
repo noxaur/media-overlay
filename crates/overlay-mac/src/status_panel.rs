@@ -28,6 +28,10 @@ pub struct MacStatusPanel {
 }
 
 impl MacStatusPanel {
+    pub fn supports_glass() -> bool {
+        AnyClass::get(c"NSGlassEffectView").is_some()
+    }
+
     pub fn new(content: ContentRef, glass: bool) -> MacStatusPanel {
         let mtm = mtm();
         let size = content.size();
@@ -41,7 +45,7 @@ impl MacStatusPanel {
         let radius = 22.0;
 
         // NSGlassEffectView arrived with macOS 26; the class is looked up at runtime so older systems fall back.
-        if glass && AnyClass::get(c"NSGlassEffectView").is_some() {
+        if glass && Self::supports_glass() {
             // Liquid Glass, like the system's own menu bar popovers.
             let g = objc2_app_kit::NSGlassEffectView::initWithFrame(mtm.alloc(), frame);
             g.setCornerRadius(radius);

@@ -37,21 +37,25 @@ The record is vinyl on a small wall-mounted teak turntable (the **Vinyl turntabl
 - The knob is the volume: turn it or scroll over it. A click starts and stops.
 - The two keys on the right skip back and forward.
 - Drag the body to swing the turntable to another side. Drop the record against a screen edge and the turntable mounts on that edge, like a wall.
-- `p` (the **Picture disc** flag) prints the cover across the whole record.
-- The **Built-in record art only** flag (off by default) plays the music on our own "now playing" record instead of the track's cover art (`MO_FLAG_builtinTextures=1`).
+- **Picture disc** prints the cover across the whole record by default. Press `p` to switch between a picture disc and black vinyl.
+- The **Use built-in art** flag (off by default) plays the music on our own "now playing" record instead of the track's cover art (`MO_FLAG_builtinTextures=1`).
 
 <p align="center">
   <img src="docs/tab.png" width="380" alt="The tucked-away tab on the screen edge with play controls">
 </p>
 
-## Feature flags
+## Settings
 
-Open Settings from the record's menu (or press `,`) to switch parts of the app on and off. On Linux it opens as a centred layer-shell page (Esc or the corner button closes it), and the flags are in the tray menu too.
+Right-click the record or tray icon and choose **Settings…**, or press `,`. Settings shows the options you can change on this desktop. Turn on **Vinyl turntable** to see **Picture disc**. On macOS 26 or later, turn on **Menu bar popover** to see **Liquid Glass**.
+
+**Audio visualizer** controls the moving lines around the record. If the player or audio connection fails, the record automatically shows what went wrong.
+
+Press `d` to preview a day of changing light and again to stop. On Linux, press Esc or use the corner button to close Settings.
 
 Add a flag in `crates/overlay-core/src/flags.rs` and list it in `ALL`. Leave `platforms` empty for one that works everywhere, or name the platforms it runs on:
 
 ```rust
-pub const SCRIBBLE: FeatureFlag = FeatureFlag::new("scribble", "Scribble halo", &[], true);
+pub const SCRIBBLE: FeatureFlag = FeatureFlag::new("scribble", "Audio visualizer", &[], true);
 pub const LIQUID_GLASS: FeatureFlag = FeatureFlag::new("liquidGlass", "Liquid Glass", &[PlatformKind::MacOS], true);
 ```
 

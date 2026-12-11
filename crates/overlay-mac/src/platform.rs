@@ -107,6 +107,10 @@ fn redraw(handle: &RefCell<Option<RedrawHandle>>) {
 }
 
 impl Platform for MacPlatform {
+    fn supports_flag(&self, flag: overlay_core::FeatureFlag) -> bool {
+        flag != overlay_core::FeatureFlag::LIQUID_GLASS || MacStatusPanel::supports_glass()
+    }
+
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities::ALL
     }

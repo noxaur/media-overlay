@@ -241,12 +241,17 @@ mod tests {
     }
 
     #[test]
-    fn the_flag_turns_them_off() {
-        let (_, _, mut m) = setup();
-        m.flags.set(FeatureFlag::ERROR_RECORDS, false);
+    fn legacy_error_record_preferences_cannot_suppress_errors() {
+        use crate::{FeatureFlags, MemoryPreferences, PlatformKind, PreferenceStore};
+        let (p, _, mut m) = setup();
+        let store = Rc::new(MemoryPreferences::new());
+        store.set("flag.errorRecords", Some(false));
+        let env = [("MO_FLAG_errorRecords".into(), "0".into())].into();
+        m.flags = Rc::new(FeatureFlags::with(store, PlatformKind::CURRENT, FeatureFlag::ALL.to_vec(), &env));
         m.apply_style_flags();
+        p.trouble.set(Some(Trouble::NoBridge));
         run(&mut m, 2.0);
-        assert_eq!(m.record.now, None);
+        assert_eq!(m.record.now, Some("bridge"));
     }
 
     #[test]
@@ -262,10 +267,8 @@ mod tests {
         run(&mut m, 2.0);
         assert_eq!(m.record.now, Some("tap"), "errors still come first");
         e.trouble.set(None);
-        m.flags.set(FeatureFlag::ERROR_RECORDS, false);
-        m.apply_style_flags();
         run(&mut m, 2.0);
-        assert_eq!(m.record.now, Some("playing"), "without error records too");
+        assert_eq!(m.record.now, Some("playing"), "music returns when the error clears");
         m.flags.set(FeatureFlag::BUILTIN_TEXTURES, false);
         m.apply_style_flags();
         run(&mut m, 2.0);

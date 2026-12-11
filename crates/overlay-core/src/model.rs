@@ -145,7 +145,6 @@ pub struct Model {
     /// Flags the frame reads, cached by `apply_style_flags` so a frame never goes to the preference store.
     scribble_on: bool,
     builtin_art: bool,
-    error_records: bool,
 
     /// Stash tab control being held (`tab_layout::Item` raw values).
     pub pressed_button: Option<i32>,
@@ -232,10 +231,9 @@ impl Model {
             has_track: false,
             scribble_on: true,
             builtin_art: false,
-            error_records: true,
             pressed_button: None,
             vinyl: true,
-            picture_disc: false,
+            picture_disc: FeatureFlag::PICTURE_DISC.default_value,
             deck_angle: Spring::new(std::f64::consts::FRAC_PI_2),
             deck_angle_goal: std::f64::consts::FRAC_PI_2,
             deck_presence: Spring::new(1.0),
@@ -371,9 +369,6 @@ impl Model {
         }
         // With built-in art only, the music plays on our own record rather than the track's cover.
         let music = if has_track && self.builtin_art { Some("playing") } else { None };
-        if !self.error_records {
-            return music;
-        }
         if let Some(state) = trouble::forced() {
             return Some(state);
         }
@@ -463,7 +458,6 @@ impl Model {
     pub fn apply_style_flags(&mut self) {
         self.scribble_on = self.flags.is_on(FeatureFlag::SCRIBBLE);
         self.builtin_art = self.flags.is_on(FeatureFlag::BUILTIN_TEXTURES);
-        self.error_records = self.flags.is_on(FeatureFlag::ERROR_RECORDS);
         self.vinyl = self.flags.is_on(FeatureFlag::VINYL);
         self.picture_disc = self.vinyl && self.flags.is_on(FeatureFlag::PICTURE_DISC);
         if !self.vinyl {

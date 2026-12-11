@@ -55,11 +55,16 @@ fn popup(parent: &impl IsA<gtk4::Widget>, entries: &[MenuEntry], at: Point, clos
 }
 
 fn button(pop: &gtk4::Popover, e: &MenuEntry) -> gtk4::Button {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-    let title = gtk4::Label::new(Some(&format!("{}{}", if e.checked { "\u{2713} " } else { "" }, e.title)));
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 28);
+    let title = gtk4::Label::new(Some(&e.title));
+    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    title.set_max_width_chars(28);
     title.set_xalign(0.0);
     title.set_hexpand(true);
     row.append(&title);
+    if e.checked {
+        row.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
+    }
     if let Some(s) = &e.shortcut {
         let hint = gtk4::Label::new(Some(&if s == " " { "Space".to_string() } else { s.to_uppercase() }));
         hint.add_css_class("dim-label");

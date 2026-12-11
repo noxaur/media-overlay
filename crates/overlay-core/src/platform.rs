@@ -311,6 +311,10 @@ pub type Token = Box<dyn Any>;
 
 pub trait Platform {
     fn capabilities(&self) -> PlatformCapabilities;
+    /// Optional desktop features that depend on the running compositor or OS version.
+    fn supports_flag(&self, _flag: crate::FeatureFlag) -> bool {
+        true
+    }
     fn displays(&self) -> Vec<Display>;
     /// Where the record starts. Defaults to the first display.
     fn main_display(&self) -> Option<Display> {

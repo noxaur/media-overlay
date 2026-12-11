@@ -407,6 +407,10 @@ fn display_of(s: &crate::hyprland::Screen) -> Display {
 }
 
 impl Platform for LinuxPlatform {
+    fn supports_flag(&self, flag: overlay_core::FeatureFlag) -> bool {
+        flag != overlay_core::FeatureFlag::HYPRLAND_RULES || self.hyprland().is_some()
+    }
+
     fn capabilities(&self) -> PlatformCapabilities {
         let (a, i) = (self.desktop.allowed(), self.implemented());
         PlatformCapabilities {
@@ -538,5 +542,23 @@ impl Platform for LinuxPlatform {
 
     fn quit(&self) {
         mainloop::quit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use overlay_core::{FeatureFlag, FeatureFlags};
+
+    #[test]
+    fn hyprland_settings_require_a_compositor_connection() {
+        for connected in [false, true] {
+            let desktop = LinuxDesktop::detect(&Default::default(), false, &|_| false);
+            let prefs = Rc::new(FilePreferences::at(Default::default()));
+            let ipc = connected.then(|| HyprlandIpc { socket_path: Default::default() });
+            let platform = LinuxPlatform::with(desktop, prefs, ipc);
+            let flags = FeatureFlags::for_platform(&*platform);
+            assert_eq!(flags.available().contains(&FeatureFlag::HYPRLAND_RULES), connected);
+        }
     }
 }
