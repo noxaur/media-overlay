@@ -205,7 +205,11 @@ impl OverlayController {
             } else if side == Dock::Free && !self.dragging {
                 if self.model.wall_mounted {
                     let a = self.model.deck_angle_goal;
-                    self.target = self.target + vec2(-delta * a.cos(), -delta * a.sin());
+                    // Move both ends of the spring so resizing pivots at the rim without disturbing a landing.
+                    let shift = vec2(-delta * a.cos(), -delta * a.sin());
+                    self.cx.x += shift.dx;
+                    self.cy.x += shift.dy;
+                    self.target = self.target + shift;
                 } else {
                     self.target = self.policy.clamp_on_screen(self.target, vf, 24.0);
                 }

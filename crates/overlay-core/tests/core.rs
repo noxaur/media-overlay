@@ -587,3 +587,28 @@ fn dragging_a_scaled_tab_to_a_stacked_monitor_uses_the_drop_position() {
     run_frames(&p, t, 90);
     assert!(c.borrow().hit(e.location));
 }
+
+#[test]
+fn wall_scaling_keeps_the_platter_flush_on_every_frame() {
+    for (location, normal) in [
+        (pt(1350., 400.), vec2(1., 0.)),
+        (pt(90., 400.), vec2(-1., 0.)),
+        (pt(720., 90.), vec2(0., -1.)),
+        (pt(720., 785.), vec2(0., 1.)),
+    ] {
+        let (c, p, surface, _) = rig();
+        let start = c.borrow().center();
+        c.borrow_mut().pointer_down(PointerEvent { location: start, timestamp: 1., alt_held: false });
+        c.borrow_mut().pointer_dragged(PointerEvent { location, timestamp: 3., alt_held: false });
+        c.borrow_mut().pointer_up(PointerEvent { location, timestamp: 3.1, alt_held: false });
+        let mut t = run_frames(&p, 3.1, 180);
+        assert!(c.borrow().model.wall_mounted);
+        let pivot = c.borrow().center() + normal * turntable::PLATTER_RADIUS;
+        for percent in [105, 150, 200, 50, 100] {
+            c.borrow().model.flags.set_scale_percent(percent);
+            t = run_frames(&p, t, 1);
+            let rim = c.borrow().center() + normal * (turntable::PLATTER_RADIUS * surface.scale.get());
+            assert!(rim.distance(pivot) < 0.001, "{percent}%: {rim:?} moved from {pivot:?}");
+        }
+    }
+}
