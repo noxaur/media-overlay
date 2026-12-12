@@ -257,3 +257,40 @@ fn a_batch_carries_a_frame_and_views_together() {
     let (mean, max, _) = common::compare(&got, &want, 24);
     assert!(mean == 0.0 && max == 0, "mean {mean:.3}, max {max}");
 }
+
+#[test]
+fn solstice_moves_rigid_parts_without_repainting_them() {
+    let mut r = common::renderer();
+    let mut m = model(true);
+    let size = window_size();
+    let first = layers(&mut r, &m, size);
+    m.arm_travel.x = overlay_core::turntable::stylus(0.38);
+    m.disc_angle += 0.25;
+    let moved = layers(&mut r, &m, size);
+    // The carved upper rail occludes the hinge but leaves the parked beam and
+    // headshell visible. The felt lining must always be underneath the pickup.
+    let stack: Vec<_> = first.iter().map(|l| l.spec.id).filter(|id| id.starts_with("deck-")).collect();
+    assert_eq!(stack, ["deck-drive", "deck-hub", "deck-cradle", "deck-arm", "deck-body"]);
+    let top = first.iter().find(|l| l.spec.id == "deck-body").unwrap();
+    let image = top.image.as_ref().unwrap();
+    let bounds = top.spec.bounds;
+    let alpha = |along: f64, out: f64| {
+        let x = ((size.width / 2. + along - bounds.x) * 2.) as usize;
+        let y = ((size.height / 2. - out - bounds.y) * 2.) as usize;
+        image.pixels[(y * image.width as usize + x) * 4 + 3]
+    };
+    use overlay_core::turntable::{PIVOT, REACH};
+    assert_eq!(alpha(PIVOT.along, PIVOT.out), 255);
+    assert_eq!(alpha(PIVOT.along + REACH / 2., PIVOT.out), 0);
+    assert_eq!(alpha(PIVOT.along + REACH, PIVOT.out), 0);
+    for id in stack {
+        let before = first.iter().find(|l| l.spec.id == id).unwrap();
+        let after = moved.iter().find(|l| l.spec.id == id).unwrap();
+        assert!(after.image.is_none(), "{id} repainted during motion");
+        assert_eq!(before.spec.transform != after.spec.transform, matches!(id, "deck-arm" | "deck-hub"));
+    }
+    m.wall_mounted = true;
+    let wall = layers(&mut r, &m, size);
+    let hardware: Vec<_> = wall.iter().map(|l| l.spec.id).filter(|id| id.starts_with("deck-")).collect();
+    assert_eq!(hardware, ["deck-arm"]);
+}

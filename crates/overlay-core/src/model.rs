@@ -171,8 +171,8 @@ pub struct Model {
     pub output_level: Option<f64>,
     /// The volume knob's position, 0…1, following `output_level`.
     pub knob: Spring,
-    /// The start dial on the deck: 0 off, 1 on.
-    pub dial_turn: Spring,
+    /// Free placement flush against a screen edge, with only the pressing and pickup visible.
+    pub wall_mounted: bool,
 
     /// The error record shown instead of the music, if any, and the one before it (`trouble`).
     pub record: RecordState,
@@ -244,7 +244,7 @@ impl Model {
             pressed_deck_button: None,
             output_level: None,
             knob: Spring::new(0.5),
-            dial_turn: Spring::new(0.0),
+            wall_mounted: false,
             record: RecordState::MUSIC,
             record_clock: 0.0,
             pending: (None, 0.0),
@@ -432,7 +432,7 @@ impl Model {
         // Where the arm is headed, and how high it sits once it's there.
         let (travel, settled) = if let Some(held) = self.arm_held {
             (held, 0.55)
-        } else if !self.has_track || (self.arm_parked && !playing) {
+        } else if !self.wall_mounted && (!self.has_track || (self.arm_parked && !playing)) {
             (turntable::REST, 0.3) // parked on its rest
         } else {
             (groove, if playing { 0.0 } else { 1.0 }) // cued up while paused
@@ -443,11 +443,10 @@ impl Model {
         let away = self.arm_held.is_none() && (self.arm_travel.x - travel).abs() > 0.5 + 2.0 * glide / 7.0;
         let lift = if away { 1.0 } else { settled };
         if away && self.arm_lift.x < 0.85 {
-            self.arm_travel.v = 0.0; // the carriage waits for the arm to come up
+            self.arm_travel.v = 0.0; // lift before swinging toward the next groove
         } else {
             self.arm_travel.step(travel, dt, if self.arm_held.is_none() { 7.0 } else { 30.0 }, 1.0);
         }
-        self.dial_turn.step1(if playing { 1.0 } else { 0.0 }, dt, 14.0);
         self.knob.step1(self.output_level.unwrap_or(0.5), dt, 22.0);
         // Like a damped cue lever: the arm snaps up, then sinks slowly into the groove.
         let omega = if lift > self.arm_lift.x { 16.0 } else { 5.5 };

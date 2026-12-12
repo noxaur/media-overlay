@@ -157,6 +157,20 @@ pub fn draw_part(c: &mut dyn Canvas, m: &Model, n: Vec3, part: Part) {
             fill(c, &disc, Paint::Custom(CustomPaint(Rc::new(vinyl))));
         }
         Part::Label => {
+            // Two fast lead-out turns belong to the rotating pressing, not the stationary highlight.
+            let mut lead = Path::new();
+            for k in 0..=256 {
+                let u = k as f64 / 256.;
+                let rad = t::RUN_OUT + (super::surface::LOCK - t::RUN_OUT) * u;
+                let (sin, cos) = (-2. * TAU * u).sin_cos();
+                let p = pt(rad * cos, rad * sin);
+                if k == 0 {
+                    lead.move_to(p);
+                } else {
+                    lead.line_to(p);
+                }
+            }
+            stroke(c, &lead, 0.24, white(0.16));
             // The label, and a few specks of dust that ride along.
             draw_printed_label(c, &m.info, label_d, m.picture_disc.then_some(D), tint);
             draw_dust(c, r);

@@ -127,35 +127,51 @@ fn local_and_screen_round_trip() {
 fn body_on_top_sits_above_the_record() {
     let v = turntable::screen(0.0, turntable::BODY_MID, PI / 2.0);
     assert!(v.dx.abs() < 1e-9 && v.dy > 0.0);
-    const { assert!(turntable::BODY_INNER < metrics::DISC_RADIUS && turntable::BODY_OUTER > metrics::DISC_RADIUS) };
+    const { assert!(turntable::BODY_INNER > metrics::DISC_RADIUS && turntable::BODY_OUTER > turntable::BODY_INNER) };
     assert!(turntable::hits_body(v, PI / 2.0));
     assert!(!turntable::hits_body(v, 0.0));
 }
 
 #[test]
-fn arm_is_grabbable_at_its_headshell() {
-    let s = turntable::stylus(0.4);
-    assert!(turntable::hits_arm(turntable::screen(s, 0.0, 0.0), 0.0, s));
-    assert!(!turntable::hits_arm(Vector::ZERO, 0.0, s));
+fn arm_tracks_the_pressing_and_inverts_pointer_motion_on_every_side() {
+    use turntable::*;
+    let parked = pickup(arm_angle(REST));
+    assert!((parked.out - PIVOT.out).abs() < 1e-8);
+    for angle in [0.0, PI / 2.0, PI, -PI / 2.0, 0.7] {
+        let bearing = screen(PIVOT.along, PIVOT.out, angle);
+        assert!(hits_body(bearing, angle));
+        assert!(!hits_arm(bearing, angle, REST));
+        assert!(hits_arm(screen(0., PIVOT.out, angle), angle, REST));
+        for i in 0..=100 {
+            let radius = stylus(i as f64 / 100.);
+            let head = pickup(arm_angle(radius));
+            assert!((head.along.hypot(head.out) - radius).abs() < 1e-8);
+            assert!(hits_arm(screen(head.along, head.out, angle), angle, radius));
+            assert!(!hits_arm(Vector::ZERO, angle, radius));
+            assert!(!hits_arm(bearing, angle, radius));
+            let delta = screen(head.along - parked.along, head.out - parked.out, angle);
+            assert!((cue_radius(REST, delta, angle) - radius).abs() < 1e-8);
+        }
+    }
 }
 
 #[test]
 fn motor_sits_clear_of_the_platter() {
-    let d = turntable::KNOB_ALONG.hypot(turntable::KNOB_OUT);
-    assert!(d - turntable::KNOB_RADIUS > turntable::PLATTER_RADIUS);
-    assert!(turntable::hits_knob(turntable::screen(turntable::KNOB_ALONG, turntable::KNOB_OUT, 0.0), 0.0));
+    let d = turntable::PULLEY_ALONG.hypot(turntable::PULLEY_OUT);
+    assert!(d - turntable::PULLEY_RADIUS > turntable::PLATTER_RADIUS);
+    assert!(turntable::hits_pulley(turntable::screen(turntable::PULLEY_ALONG, turntable::PULLEY_OUT, 0.0), 0.0));
 }
 
 #[test]
 fn front_buttons_are_separate_targets() {
     use turntable::*;
     for i in 0..2 {
-        let v = screen(button_along(i), BODY_INNER + 1.8 + KEY_LIFT + KEY_HEIGHT / 2.0, PI / 2.0);
+        let v = screen(button_along(i), DIAL_OUT, PI / 2.0);
         assert_eq!(button(v, PI / 2.0), Some(i));
     }
-    assert_eq!(button(screen(0.0, BODY_INNER + 1.8 + KEY_LIFT, PI / 2.0), PI / 2.0), None);
-    // The parked carriage, in the slot below the keys, is still the arm's, not a key.
-    assert_eq!(button(screen(CARRIAGE_REST, BODY_INNER, PI / 2.0), PI / 2.0), None);
+    assert_eq!(button(screen(0.0, DIAL_OUT, PI / 2.0), PI / 2.0), None);
+    // The parked headshell must remain draggable beside Next.
+    assert_eq!(button(screen(PIVOT.along + REACH, PIVOT.out, PI / 2.0), PI / 2.0), None);
 }
 
 #[test]
@@ -395,4 +411,72 @@ fn picture_disc_starts_on_and_remembers_the_shortcut_choice() {
     assert!(c.key(KeyPress::Character("p".into())));
     assert!(c.model.picture_disc);
     assert_eq!(p.prefs.value("flag.pictureDisc"), None);
+}
+
+
+#[test]
+fn hardware_clicks_leave_playback_alone() {
+    use turntable::*;
+    let (controller, _, _, media) = rig();
+    let mut c = controller.borrow_mut();
+    for (x, y) in [(DIAL_ALONG, DIAL_OUT), (PULLEY_ALONG, PULLEY_OUT), (PIVOT.along + REACH, PIVOT.out)] {
+        let location = pt(c.center().x + x, c.center().y + y);
+        assert!(c.hit(location));
+        c.pointer_down(PointerEvent { location, timestamp: 1., alt_held: false });
+        c.pointer_up(PointerEvent { location, timestamp: 1.1, alt_held: false });
+    }
+    assert_eq!(media.toggles.get(), 0);
+    assert!(media.seeks.borrow().is_empty());
+}
+
+#[test]
+fn cueing_a_paused_record_preserves_pause_and_empty_space_cancels() {
+    use turntable::*;
+    let (controller, platform, _, media) = rig();
+    media.playing.set(false);
+    *media.info.borrow_mut() = TrackInfo::new("Song", "Band", None);
+    run_frames(&platform, 0., 120);
+    let mut c = controller.borrow_mut();
+    let center = c.center();
+    let event = |radius, timestamp| {
+        let head = pickup(arm_angle(radius));
+        PointerEvent { location: pt(center.x + head.along, center.y + head.out), timestamp, alt_held: false }
+    };
+    for target in [(DROP_LIMIT + REST) / 2., stylus(0.7)] {
+        let from = c.model.arm_travel.x;
+        c.pointer_down(event(from, 3.));
+        c.pointer_dragged(event(target, 3.2));
+        c.pointer_up(event(target, 3.3));
+    }
+    let seeks = media.seeks.borrow();
+    assert_eq!(seeks.len(), 1);
+    assert!((seeks[0] - 140.).abs() < 0.01);
+    assert_eq!(media.toggles.get(), 0);
+    assert!(!c.model.arm_parked);
+}
+
+#[test]
+fn wall_mounts_on_all_sides_and_releases_without_starting_music() {
+    for target in [pt(90., 400.), pt(1350., 400.), pt(720., 90.), pt(720., 785.)] {
+        let (controller, platform, _, media) = rig();
+        media.playing.set(false);
+        let mut time = run_frames(&platform, 0., 5);
+        for (location, mounted) in [(target, true), (pt(720., 450.), false)] {
+            {
+                let mut c = controller.borrow_mut();
+                let start = c.center();
+                c.pointer_down(PointerEvent { location: start, timestamp: time, alt_held: false });
+                c.pointer_dragged(PointerEvent { location, timestamp: time + 2., alt_held: false });
+                c.pointer_up(PointerEvent { location, timestamp: time + 2.1, alt_held: false });
+            }
+            time = run_frames(&platform, time + 2.1, 120);
+            let c = controller.borrow();
+            assert_eq!(c.model.dock, Dock::Free);
+            assert_eq!(c.model.wall_mounted, mounted);
+            assert_eq!(media.toggles.get(), 0);
+            if mounted {
+                assert!(c.model.arm_travel.x < turntable::DROP_LIMIT);
+            }
+        }
+    }
 }

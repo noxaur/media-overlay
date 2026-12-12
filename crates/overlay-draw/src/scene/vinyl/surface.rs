@@ -1,5 +1,3 @@
-// The 6.28s in the grooves' layout are the Swift seeds and coefficients, kept exact so the drawing matches.
-#![allow(clippy::approx_constant)]
 //! The record's surface, worked out per pixel: black (or clear) vinyl cut with grooves, lit by the sky.
 //!
 //! A record is the same all the way round, so everything about its surface is a function of the radius:
@@ -23,8 +21,8 @@ use overlay_core::geom::Point;
 use overlay_core::turntable as t;
 use overlay_core::{SplitMix, Vec3};
 
-use crate::scene::{mix, snap};
 use crate::paint::{Material, SpanShader, VinylMaterial, VINYL_CHANNELS as CH};
+use crate::scene::{mix, snap};
 
 /// Table samples per point of radius.
 const PER_PT: f32 = 32.0;
@@ -51,7 +49,6 @@ pub struct Profile {
 
 impl Profile {
     fn build(seed: u64) -> Profile {
-        let r = t::R;
         let rz = t::PLATTER_RADIUS;
         let n = ((rz + 2.0) as f32 * PER_PT) as usize;
         let mut v = vec![[0.0f32; CH]; n];
@@ -68,38 +65,41 @@ impl Profile {
             }
         };
         // Grooves fill the side between the run-out and the lead-in; the gaps and the lead-in are cut smooth.
-        let outer = 0.972;
-        band(GROOVED, t::RUN_OUT, r * outer, 1.0);
         let mut rng = SplitMix::new(seed);
-        let inner_edge = t::RUN_OUT / r;
-        for b in bands(seed) {
-            let mut rad = b.start * r;
-            while rad < b.end * r {
-                // Loudness drifts within a song: quiet intro, louder chorus.
-                let u = (rad / r - b.start) / (b.end - b.start);
-                let loud = b.loud * (0.75 + 0.25 * (u * 9.0 + b.swell).sin()) * (0.6 + 0.4 * (u * 6.0).min(1.0));
-                let k = rng.next();
-                // Outer grooves are cut faster and wider and catch more of the light than those by the label.
-                let reach = 0.55 + 0.45 * ((rad / r - inner_edge) / (0.97 - inner_edge)).clamp(0.0, 1.0).powf(0.8);
-                band(SHEEN, rad - 0.16, rad + 0.16, (((0.17 + 0.4 * k) * (0.5 + loud) * reach).min(1.0)) as f32);
-                band(RINGS, rad - 0.14, rad + 0.14, ((0.009 + 0.02 * k) * (0.6 + loud)) as f32);
-                rad += 0.7 + 0.45 * loud + 0.2 * rng.next() + 0.15 * (u * 23.0 + b.swell).sin();
+        let mut outer = LEAD_IN;
+        for (turns, inner, gap) in TRACKS {
+            let inner = inner * t::UNIT;
+            band(GROOVED, inner, outer, 1.0);
+            // Normalize pitch per track. Loud passages take more room, while
+            // the crossover radius stays fixed across albums and display scales.
+            let mut level = 0.5;
+            let mut total = 0.;
+            let pitches: Vec<_> = (0..turns)
+                .map(|i| {
+                    level = 0.8 * level + 0.2 * rng.next();
+                    let fade = (i.min(turns - 1 - i) as f64 / 5.).min(1.);
+                    let energy = level * fade;
+                    let pitch = 0.46 + 0.96 * energy;
+                    total += pitch;
+                    (pitch, energy)
+                })
+                .collect();
+            let scale = (outer - inner) / total;
+            let mut edge = outer;
+            for (pitch, energy) in pitches {
+                let width = pitch * scale;
+                let lo = edge - width * 0.65;
+                band(SHEEN, lo, edge, (0.04 + 0.32 * energy) as f32);
+                band(RINGS, lo, edge, (0.012 + 0.068 * energy) as f32);
+                edge -= width;
             }
-            let gap = b.start * r - 0.9;
-            band(GAP, gap - 0.45, gap + 0.45, 1.0);
-            band(GROOVED, gap - 0.45, gap + 0.45, -1.0);
+            outer = inner - gap * t::UNIT;
+            band(GAP, outer, inner, 1.);
         }
-        band(LEAD, r * 0.975, r * 0.995, 1.0);
-        // The run-out: smooth, except the locked groove the stylus ends up circling, and the lead-out into it.
-        let locked = t::LABEL_RADIUS + 1.6;
-        band(GROOVED, locked - 0.2, locked + 0.2, 1.0);
-        band(SHEEN, locked - 0.2, locked + 0.2, 0.55);
-        band(RINGS, locked - 0.15, locked + 0.15, 0.06);
-        for k in 0..3 {
-            let rad = t::RUN_OUT - 2.2 - k as f64 * 1.9;
-            band(GROOVED, rad - 0.15, rad + 0.15, 1.0);
-            band(SHEEN, rad - 0.15, rad + 0.15, 0.3);
-        }
+        band(LEAD, LEAD_IN, 197.46 * t::UNIT, 1.0);
+        band(GROOVED, LOCK - 0.2, LOCK + 0.2, 1.0);
+        band(SHEEN, LOCK - 0.2, LOCK + 0.2, 0.55);
+        band(RINGS, LOCK - 0.15, LOCK + 0.15, 0.06);
         band(BEAD, rz - 0.55, rz, 1.0);
         let mut flat = Vec::with_capacity((n + 1) * CH);
         let mut acc = [0.0f32; CH];
@@ -231,34 +231,10 @@ impl SpanShader for Vinyl {
     }
 }
 
-// MARK: the grooves' layout
-
-// Concentric grooves, laid out like a real side: a handful of songs, each its own width and loudness
-// (loud passages are cut wider and catch more light), with smooth gaps between them. The layout comes
-// from the album, so every record looks a little different.
-
-/// One song's stretch of grooves, as fractions of the radius.
-struct Band {
-    start: f64,
-    end: f64,
-    loud: f64,
-    swell: f64,
-}
-
-/// Songs from the outer edge inward, as fractions of the radius.
-fn bands(seed: u64) -> Vec<Band> {
-    let mut rng = SplitMix::new(seed.wrapping_mul(2654435761).wrapping_add(17));
-    let inner = t::RUN_OUT / t::R + 0.01;
-    let outer = 0.972;
-    let count = 4 + (rng.next() * 3.0) as usize;
-    let weights: Vec<f64> = (0..count).map(|_| 0.6 + rng.next()).collect();
-    let total: f64 = weights.iter().sum();
-    let mut out = Vec::new();
-    let mut edge = outer;
-    for w in weights {
-        let width = (outer - inner) * w / total;
-        out.push(Band { start: edge - width + 0.008, end: edge, loud: 0.55 + 0.6 * rng.next(), swell: rng.next() * 6.28 });
-        edge -= width;
-    }
-    out
-}
+// Side A in Blender drawing units. The shader integrates subpixel cuts over
+// the pixel footprint. Only the two wide lead-out turns need explicit paths.
+pub const LOCK: f64 = 69.82 * t::UNIT;
+const LEAD_IN: f64 = 191.5 * t::UNIT;
+// (turns, inner radius, crossover width)
+const TRACKS: [(usize, f64, f64); 5] =
+    [(126, 170.38, 1.44), (96, 154.36, 1.22), (164, 128.72, 1.57), (82, 114.36, 1.31), (165, 86.95, 0.0)];

@@ -21,11 +21,11 @@ enum Grab {
     Platter { last_angle: f64 },
     Tab { start: Point, start_center: Point, item: Option<tab_layout::Item> },
     // The vinyl turntable.
-    Arm { offset: f64 },
+    Arm { start: f64 },
     DeckBody { offset: f64 },
-    Dial,
+    Pulley,
     DeckButton(usize),
-    Volume { last_angle: Option<f64> },
+    Volume { last_y: f64 },
 }
 
 pub type ControllerRef = Rc<RefCell<OverlayController>>;
@@ -290,18 +290,19 @@ impl OverlayController {
             return false;
         }
         let a = self.model.deck_angle.x;
-        turntable::hits_body(rel, a) || turntable::hits_knob(rel, a) || turntable::hits_arm(rel, a, self.model.arm_travel.x)
+        turntable::hits_arm(rel, a, self.model.arm_travel.x)
+            || (!self.model.wall_mounted && (turntable::hits_loop(rel, a) || self.over_deck_controls(rel)))
     }
 
     /// Over the deck's body, keys, knob or motor: hold the tilt still so they don't move under the pointer.
     fn over_deck_controls(&self, rel: Vector) -> bool {
-        if !self.deck_shown() || self.model.dock != Dock::Free {
+        if !self.deck_shown() || self.model.wall_mounted || self.model.dock != Dock::Free {
             return false;
         }
         let a = self.model.deck_angle.x;
         turntable::hits_body(rel, a)
             || turntable::hits_dial(rel, a)
-            || turntable::hits_knob(rel, a)
+            || turntable::hits_pulley(rel, a)
             || turntable::button(rel, a).is_some()
     }
 
@@ -395,13 +396,13 @@ impl OverlayController {
             (-PI / 2.0, c.y - r - vf.min_y()),
         ];
         let (side, gap) = gaps.into_iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-        if gap >= 44.0 {
+        self.model.wall_mounted = gap < 44.0;
+        if !self.model.wall_mounted {
             return p;
         }
         let goal = side + 2.0 * PI * ((self.model.deck_angle_goal - side) / (2.0 * PI)).round();
         self.model.deck_angle_goal = goal;
-        // The body's top shows above its back edge, so leave room for it against the edge.
-        let flush = 3.0 + turntable::BODY_HEIGHT * 0.6;
+        let flush = turntable::PLATTER_RADIUS - r;
         let mut t = p;
         if side == 0.0 {
             t.x = vf.max_x() - r - flush;
@@ -431,6 +432,7 @@ impl OverlayController {
             return;
         }
         self.target = self.policy.tucked_center(side, y.unwrap_or(self.cy.x), vf);
+        self.model.wall_mounted = false;
         self.model.dock = side;
         let hd = self.policy.hide_distance();
         if side == Dock::Right {
@@ -467,6 +469,7 @@ impl OverlayController {
             self.status_item = Some(item);
             self.make_status_panel();
         }
+        self.model.wall_mounted = false;
         self.model.dock = Dock::Menubar;
         self.menubar_open = false;
         self.model.menubar_goal = 1.0;
@@ -693,32 +696,33 @@ impl OverlayInputHandler for OverlayController {
         }
         if self.model.vinyl && self.model.dock == Dock::Free && self.model.deck_presence.x > 0.5 && !e.alt_held {
             let a = self.model.deck_angle.x;
-            if let Some(b) = turntable::button(rel, a) {
-                self.grab = Grab::DeckButton(b);
-                self.model.pressed_deck_button = Some(b);
-                return;
-            }
-            if turntable::hits_dial(rel, a) {
-                // The volume knob: turn it. A click without turning still starts and stops, like a push knob.
-                self.grab = Grab::Volume { last_angle: None }; // no turning until the pointer has really moved
-                self.surface.set_cursor(PointerCursor::Grabbing);
-                return;
-            }
-            if turntable::hits_knob(rel, a) {
-                self.grab = Grab::Dial;
-                return;
+            if !self.model.wall_mounted {
+                if let Some(b) = turntable::button(rel, a) {
+                    self.grab = Grab::DeckButton(b);
+                    self.model.pressed_deck_button = Some(b);
+                    return;
+                }
+                if turntable::hits_dial(rel, a) {
+                    self.grab = Grab::Volume { last_y: p.y };
+                    self.surface.set_cursor(PointerCursor::Grabbing);
+                    return;
+                }
+                if turntable::hits_pulley(rel, a) {
+                    self.grab = Grab::Pulley;
+                    return;
+                }
             }
             if turntable::hits_arm(rel, a, self.model.arm_travel.x) {
                 // Lift the arm off the record to move it, like cueing by hand.
                 // Keep the grab point where it is on the arm, so taking hold doesn't move the stylus.
-                self.grab = Grab::Arm { offset: self.model.arm_travel.x - turntable::local(rel, a).along };
+                self.grab = Grab::Arm { start: self.model.arm_travel.x };
                 self.model.arm_held = Some(self.model.arm_travel.x);
                 // Let go of a scroll wind first, so its delayed seek can't undo the cue.
                 self.release_scroll_wind();
                 self.surface.set_cursor(PointerCursor::Grabbing);
                 return;
             }
-            if turntable::hits_body(rel, a) {
+            if !self.model.wall_mounted && turntable::hits_body(rel, a) {
                 // Swing the deck around the record to another side.
                 self.grab = Grab::DeckBody { offset: self.model.deck_angle_goal - rel.dy.atan2(rel.dx) };
                 self.surface.set_cursor(PointerCursor::Grabbing);
@@ -752,6 +756,9 @@ impl OverlayInputHandler for OverlayController {
         let rel = p - self.center();
         match self.grab {
             Grab::Window { offset } => {
+                if self.moved {
+                    self.model.wall_mounted = false;
+                }
                 self.cx.x = p.x + offset.dx;
                 self.cy.x = p.y + offset.dy;
                 // Pulled clear of its dropdown: the card folds away and the record is yours to place.
@@ -780,9 +787,9 @@ impl OverlayInputHandler for OverlayController {
                 self.press_point = Some(rel);
                 self.grab = Grab::Platter { last_angle: a };
             }
-            Grab::Arm { offset } => {
+            Grab::Arm { start } => {
                 // A lifted arm plays nothing: it only moves. Where it's set down decides what happens.
-                let a = (turntable::local(rel, self.model.deck_angle.x).along + offset).clamp(turntable::GROOVE_INNER, turntable::REST);
+                let a = turntable::cue_radius(start, p - self.mouse_down_at, self.model.deck_angle.x);
                 self.model.arm_held = Some(a);
             }
             Grab::DeckBody { offset } => {
@@ -790,27 +797,15 @@ impl OverlayInputHandler for OverlayController {
                 // Keep the angle continuous so it never spins the long way round.
                 self.model.deck_angle_goal = goal + 2.0 * PI * ((self.model.deck_angle_goal - goal) / (2.0 * PI)).round();
             }
-            Grab::Dial => {}
-            Grab::Volume { last_angle } => {
-                // Only a real turn changes the volume: below the drag threshold it's still a click.
-                if !self.moved {
-                    return;
-                }
-                // Right over the knob's centre the angle means nothing (crossing it flips it half a turn): start afresh past it.
-                if turntable::near_dial_centre(rel, self.model.deck_angle.x) {
-                    self.grab = Grab::Volume { last_angle: None };
-                    return;
-                }
-                let ang = turntable::dial_angle(rel, self.model.deck_angle.x);
-                if let Some(last) = last_angle {
-                    self.turn_volume(remainder(ang - last, 2.0 * PI) / turntable::DIAL_SWEEP);
-                }
-                self.grab = Grab::Volume { last_angle: Some(ang) };
-            }
-            Grab::DeckButton(_) => {
+            Grab::Pulley => {}
+            Grab::Volume { last_y } => {
                 if self.moved {
-                    self.model.pressed_deck_button = None;
+                    self.turn_volume((p.y - last_y) / 100.0);
+                    self.grab = Grab::Volume { last_y: p.y };
                 }
+            }
+            Grab::DeckButton(b) => {
+                self.model.pressed_deck_button = turntable::button(rel, self.model.deck_angle.x).filter(|&i| i == b);
             }
             Grab::Tab { start, start_center, .. } => {
                 self.model.pressed_button = None;
@@ -851,22 +846,19 @@ impl OverlayInputHandler for OverlayController {
             Grab::Arm { .. } => {
                 let a = self.model.arm_held.unwrap_or(self.model.arm_travel.x);
                 self.model.arm_held = None;
-                if !moved {
-                    self.model.deck.toggle_play();
-                } else if a > turntable::DROP_LIMIT {
-                    // Put back on its rest: the music stops where it was.
+                if moved && !self.model.wall_mounted && a >= turntable::REST - 5.0 {
                     self.model.arm_parked = true;
                     if self.model.deck.is_playing() {
                         self.model.deck.toggle_play();
                     }
-                } else {
-                    // Set down on the record: it plays from that groove (anywhere past the outer groove means the start).
+                } else if moved && a <= turntable::DROP_LIMIT {
+                    let from_rest = self.model.arm_parked && !self.model.wall_mounted;
                     self.model.arm_parked = false;
                     let duration = self.model.deck.duration();
                     if duration > 0.0 {
                         self.model.deck.seek_to(turntable::progress(a.min(turntable::GROOVE_OUTER)) * duration);
                     }
-                    if !self.model.deck.is_playing() {
+                    if from_rest && !self.model.deck.is_playing() {
                         self.model.deck.toggle_play();
                     }
                 }
@@ -876,14 +868,10 @@ impl OverlayInputHandler for OverlayController {
                 let q = PI / 2.0;
                 self.model.deck_angle_goal = (self.model.deck_angle_goal / q).round() * q;
             }
-            Grab::Dial | Grab::Volume { .. } => {
-                if !moved {
-                    self.model.deck.toggle_play();
-                }
-            }
+            Grab::Pulley | Grab::Volume { .. } => {}
             Grab::DeckButton(b) => {
                 self.model.pressed_deck_button = None;
-                if !moved {
+                if turntable::button(p - self.center(), self.model.deck_angle.x) == Some(b) {
                     if b == 0 {
                         self.model.deck.previous()
                     } else {
@@ -926,6 +914,7 @@ impl OverlayInputHandler for OverlayController {
         if self.model.vinyl
             && self.model.dock == Dock::Free
             && self.model.deck_presence.x > 0.5
+            && !self.model.wall_mounted
             && turntable::hits_dial(mouse - self.center(), self.model.deck_angle.x)
         {
             // Scrolling over the knob turns it.

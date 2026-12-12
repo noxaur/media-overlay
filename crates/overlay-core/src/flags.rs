@@ -50,7 +50,7 @@ impl FeatureFlag {
     /// A runtime Hyprland layer rule so the compositor doesn't animate the overlay as it moves.
     pub const HYPRLAND_RULES: FeatureFlag =
         FeatureFlag::new("hyprlandRules", "Hyprland layer rules", &[PlatformKind::Linux], true);
-    /// The record as vinyl on a wall-mounted teak turntable, instead of a CD. The shared renderer draws it everywhere.
+    /// The record as vinyl on a wall-mounted walnut turntable, instead of a CD. The shared renderer draws it everywhere.
     pub const VINYL: FeatureFlag = FeatureFlag::new("vinyl", "Vinyl turntable", &[], true);
     /// The cover printed across the whole vinyl, not just its label.
     pub const PICTURE_DISC: FeatureFlag = FeatureFlag::new("pictureDisc", "Picture disc", &[], true);
