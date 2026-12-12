@@ -613,6 +613,18 @@ fn wall_scaling_keeps_the_platter_flush_on_every_frame() {
         c.borrow_mut().pointer_up(PointerEvent { timestamp: t, ..press });
         assert!((c.borrow().center() + normal * (turntable::PLATTER_RADIUS * 1.05)).distance(pivot) < 0.001);
 
+        // A stationary hand on the platter must not turn it as its centre moves.
+        let label = c.borrow().center() + turntable::screen(-45., 30., c.borrow().model.deck_angle_goal);
+        let hand = PointerEvent { location: label, timestamp: t, alt_held: false };
+        c.borrow_mut().scrolled(ScrollEvent { dx: 0., dy: 1., precise: false, shift_held: true });
+        c.borrow_mut().pointer_down(hand);
+        assert!(c.borrow().model.hand_on);
+        let position = c.borrow().model.deck.position();
+        t = run_frames(&p, t, 1);
+        c.borrow_mut().pointer_dragged(PointerEvent { timestamp: t, ..hand });
+        assert_eq!(c.borrow().model.deck.position(), position);
+        c.borrow_mut().pointer_up(PointerEvent { timestamp: t, ..hand });
+
         for percent in [150, 200, 50, 100] {
             c.borrow().model.flags.set_scale_percent(percent);
             t = run_frames(&p, t, 1);

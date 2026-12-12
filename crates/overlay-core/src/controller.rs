@@ -212,6 +212,11 @@ impl OverlayController {
                 if let Grab::Window { offset } = &mut self.grab {
                     offset.dx += shift.dx;
                     offset.dy += shift.dy;
+                } else if matches!(self.grab, Grab::Platter { .. }) {
+                    // A change of pivot is not a turn of the record.
+                    let rel = self.local(self.last_drag_point - self.center());
+                    self.grab = Grab::Platter { last_angle: rel.dy.atan2(rel.dx) };
+                    self.press_point = Some(rel);
                 }
             } else if side == Dock::Free && !self.dragging {
                 self.target = self.policy.clamp_on_screen(self.target, vf, 24.0);
