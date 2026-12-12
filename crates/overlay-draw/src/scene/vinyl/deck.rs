@@ -28,6 +28,7 @@ impl Plate {
 }
 
 static DRIVE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/drive.png"), -225., 242.));
+static CRADLE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/cradle.png"), -144., 263.));
 static CABINET: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/cabinet.png"), -144., 263.));
 static HUB: LazyLock<Plate> = LazyLock::new(|| {
     Plate::new(include_bytes!("../../../../../assets/solstice/hub.png"), t::PULLEY_ALONG / U - 7., t::PULLEY_OUT / U + 7.)
@@ -38,12 +39,14 @@ static ARM: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../
 pub enum Part {
     Drive,
     Hub,
-    Cabinet,
+    Cradle,
     Arm,
+    Cabinet,
 }
 
 pub const BELOW: &[Part] = &[Part::Drive, Part::Hub];
-pub const ABOVE: &[Part] = &[Part::Cabinet, Part::Arm];
+// The beam rides above the felt but passes underneath the walnut shoulder.
+pub const ABOVE: &[Part] = &[Part::Cradle, Part::Arm, Part::Cabinet];
 
 impl Part {
     pub fn visible(self, m: &Model) -> bool {
@@ -54,6 +57,7 @@ impl Part {
         match self {
             Self::Drive => &DRIVE,
             Self::Hub => &HUB,
+            Self::Cradle => &CRADLE,
             Self::Cabinet => &CABINET,
             Self::Arm => &ARM,
         }
@@ -111,6 +115,7 @@ impl Part {
         let (id, key) = match self {
             Self::Drive => ("deck-drive", 0),
             Self::Hub => ("deck-hub", 0),
+            Self::Cradle => ("deck-cradle", 0),
             Self::Cabinet => {
                 let level = if m.output_level.is_some() { snap(m.knob.x, 1024.) + 1 } else { 0 };
                 ("deck-body", mix(level, m.pressed_deck_button.map_or(0, |i| i as u64 + 1)))

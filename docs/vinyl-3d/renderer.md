@@ -4,9 +4,9 @@ The overlay sees the deck almost straight down. Blender therefore handles the ex
 
 ## Change one thing at a time
 
-- **Change the walnut or metal** in [Solstice.blend](Solstice.blend) and run the bake below. Only the four transparent images and generated Rust geometry are needed to build the app.
+- **Change the walnut or metal** in [Solstice.blend](Solstice.blend) and run the bake below. Only the five transparent images and generated Rust geometry are needed to build the app.
 - **Move a control** in the parked rig at frame 1. The [exporter](../../scripts/bake_solstice.py) projects the named pivots, stylus and key centres into [Rust constants](../../crates/overlay-core/src/turntable/solstice.rs). The [kinematics](../../crates/overlay-core/src/turntable.rs) map groove radius to arm angle and pointer displacement back to a radius. If the silhouette or control sizes change, update their hit extents there and check the bake crops against the plate origins in the renderer.
-- **Add a moving part** in [deck.rs](../../crates/overlay-draw/src/scene/vinyl/deck.rs). Choose its position above or below the record, local bounds, hinge, visibility and cache key. An angle belongs in the transform. Anything changing the pixels, such as arm lift changing a shadow, belongs in the key. Both the grouped fade and retained layers use the same part list.
+- **Add a moving part** in [deck.rs](../../crates/overlay-draw/src/scene/vinyl/deck.rs). Choose its position in the stack, local bounds, hinge, visibility and cache key. The arm swings above the felt cradle and under the carved walnut top. The opening in that top conceals the pivot at every angle. An angle belongs in the transform. Anything changing the pixels, such as arm lift changing a shadow, belongs in the key. Both the grouped fade and retained layers use the same part list.
 - **Recut the record** in [surface.rs](../../crates/overlay-draw/src/scene/vinyl/surface.rs). Side A has five bands with fixed crossover radii. A seeded pitch envelope varies between songs. The fragment shader averages subpixel grooves using prefix sums. The two wide lead-out turns rotate with the label. These grooves are visual approximations and contain no audio.
 
 ## Iterate from the repository root

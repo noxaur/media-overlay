@@ -138,12 +138,17 @@ fn arm_tracks_the_pressing_and_inverts_pointer_motion_on_every_side() {
     let parked = pickup(arm_angle(REST));
     assert!((parked.out - PIVOT.out).abs() < 1e-8);
     for angle in [0.0, PI / 2.0, PI, -PI / 2.0, 0.7] {
+        let bearing = screen(PIVOT.along, PIVOT.out, angle);
+        assert!(hits_body(bearing, angle));
+        assert!(!hits_arm(bearing, angle, REST));
+        assert!(hits_arm(screen(0., PIVOT.out, angle), angle, REST));
         for i in 0..=100 {
             let radius = stylus(i as f64 / 100.);
             let head = pickup(arm_angle(radius));
             assert!((head.along.hypot(head.out) - radius).abs() < 1e-8);
             assert!(hits_arm(screen(head.along, head.out, angle), angle, radius));
             assert!(!hits_arm(Vector::ZERO, angle, radius));
+            assert!(!hits_arm(bearing, angle, radius));
             let delta = screen(head.along - parked.along, head.out - parked.out, angle);
             assert!((cue_radius(REST, delta, angle) - radius).abs() < 1e-8);
         }

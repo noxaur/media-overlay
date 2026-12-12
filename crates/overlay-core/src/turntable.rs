@@ -115,6 +115,10 @@ pub fn hits_dial(rel: Vector, angle: f64) -> bool {
 
 pub fn hits_arm(rel: Vector, angle: f64, radius: f64) -> bool {
     let p = local(rel, angle);
+    // Grabbing the solid shoulder should rotate the deck, never lift the hidden bearing.
+    if p.out >= BODY_INNER && p.along < PIVOT.along + 16.0 * UNIT {
+        return false;
+    }
     let head = pickup(arm_angle(radius));
     let dx = head.along - PIVOT.along;
     let dy = head.out - PIVOT.out;

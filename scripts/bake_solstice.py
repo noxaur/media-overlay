@@ -38,6 +38,11 @@ hub = {fastener, *fastener.children_recursive}
 def part(obj):
     if obj.name in {"Level index", "Studio surface"}:
         return None
+    # The pickup swings between the floor of the recess and the carved top.
+    # Keep the actual contour of the shoulder as the occluder at every angle.
+    if obj.name.startswith(("Walnut  /  lower rail", "Heel  /", "Beam rest",
+                            "Cartridge pad", "Concealed bearing", "Thrust washer")):
+        return "cradle"
     if obj in hub:
         return "hub"
     if obj.name.startswith(("Bent wire", "Loop anchor", "Aluminium spine")):
@@ -86,11 +91,15 @@ def bake(name, left, top, width, height):
     scene.render.resolution_y = int(height * 3)
     for obj in scene.objects:
         if obj.type in {"MESH", "CURVE", "FONT"}:
-            obj.hide_render = part(obj) != name
+            group = part(obj)
+            # Retain the shadow of the carved top on the floor of the pocket.
+            obj.hide_render = group != name and not (name == "cradle" and group == "cabinet")
+            obj.visible_camera = group == name
     scene.render.filepath = str(output / (name + ".png"))
     bpy.ops.render.render(write_still=True)
 
 
+bake("cradle", -144, 263, 286, 62)
 bake("cabinet", -144, 263, 286, 62)
 bake("arm", -120, 225, 246, 32)
 bake("drive", -225, 242, 434, 450)

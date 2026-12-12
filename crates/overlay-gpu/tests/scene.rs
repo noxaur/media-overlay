@@ -267,7 +267,23 @@ fn solstice_moves_rigid_parts_without_repainting_them() {
     m.arm_travel.x = overlay_core::turntable::stylus(0.38);
     m.disc_angle += 0.25;
     let moved = layers(&mut r, &m, size);
-    for id in ["deck-arm", "deck-hub", "deck-drive", "deck-body"] {
+    // The carved upper rail occludes the hinge but leaves the parked beam and
+    // headshell visible. The felt lining must always be underneath the pickup.
+    let stack: Vec<_> = first.iter().map(|l| l.spec.id).filter(|id| id.starts_with("deck-")).collect();
+    assert_eq!(stack, ["deck-drive", "deck-hub", "deck-cradle", "deck-arm", "deck-body"]);
+    let top = first.iter().find(|l| l.spec.id == "deck-body").unwrap();
+    let image = top.image.as_ref().unwrap();
+    let bounds = top.spec.bounds;
+    let alpha = |along: f64, out: f64| {
+        let x = ((size.width / 2. + along - bounds.x) * 2.) as usize;
+        let y = ((size.height / 2. - out - bounds.y) * 2.) as usize;
+        image.pixels[(y * image.width as usize + x) * 4 + 3]
+    };
+    use overlay_core::turntable::{PIVOT, REACH};
+    assert_eq!(alpha(PIVOT.along, PIVOT.out), 255);
+    assert_eq!(alpha(PIVOT.along + REACH / 2., PIVOT.out), 0);
+    assert_eq!(alpha(PIVOT.along + REACH, PIVOT.out), 0);
+    for id in stack {
         let before = first.iter().find(|l| l.spec.id == id).unwrap();
         let after = moved.iter().find(|l| l.spec.id == id).unwrap();
         assert!(after.image.is_none(), "{id} repainted during motion");
