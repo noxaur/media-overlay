@@ -53,9 +53,14 @@ pub fn draw_icon(c: &mut dyn Canvas, m: &Model, size: Size, dark: bool) {
             .collect();
         c.save();
         c.translate(centre.x, centre.y);
+        // Leave room for the full rotating stroke, including the round end caps.
+        let width = 0.7 + 0.9 * level;
+        let reach = rx.max(ry) + 0.35 * wobble + width * WEIGHT.get() / 2.0;
+        let scale = (size.width.min(size.height) / (2.0 * reach)).min(1.0);
+        c.scale(scale, scale);
         c.rotate(-m.t * 0.9);
         c.set_alpha(loop_alpha);
-        sketch::stroke(c, &Path::polyline(&pts), 0.7 + 0.9 * level, ink.opacity(0.85));
+        sketch::stroke(c, &Path::polyline(&pts), width, ink.opacity(0.85));
         c.restore();
     }
 
@@ -368,6 +373,12 @@ impl MenubarPanel {
                 }
                 r
             }
+            ViewEvent::Cancel => {
+                self.down = None;
+                self.scrub = None;
+                self.press_to(None);
+                Response::redraw()
+            }
             ViewEvent::Hover(_) => Response::default(),
         }
     }
@@ -525,6 +536,18 @@ mod tests {
     fn tap(p: &mut MenubarPanel, m: &mut Model, at: Point) -> Response {
         p.event(ViewEvent::Down(at), m);
         p.event(ViewEvent::Up(at), m)
+    }
+
+    #[test]
+    fn cancelled_scrub_does_not_seek_on_drag_end() {
+        let (mut m, f) = model("Song", None);
+        let mut panel = MenubarPanel::new();
+        let at = geometry().seek.center();
+        panel.event(ViewEvent::Down(at), &mut m);
+        panel.event(ViewEvent::Cancel, &mut m);
+        panel.event(ViewEvent::Up(at), &mut m);
+        assert!(panel.scrub.is_none());
+        assert!(f.log.borrow().is_empty());
     }
 
     #[test]

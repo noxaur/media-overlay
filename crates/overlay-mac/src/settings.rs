@@ -40,7 +40,8 @@ impl MacSettingsWindow {
         }
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitle(&NSString::from_str("Settings"));
-        window.setMovableByWindowBackground(true);
+        // Keep window dragging in the title bar so the transparent canvas owns slider drags.
+        window.setMovableByWindowBackground(false);
         // The window outlives being closed, so it can be shown again.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setCollectionBehavior(NSWindowCollectionBehavior::MoveToActiveSpace | NSWindowCollectionBehavior::FullScreenAuxiliary);

@@ -261,6 +261,8 @@ pub enum ViewEvent {
     Down(Point),
     Drag(Point),
     Up(Point),
+    /// The host lost the gesture. Release without activating or committing a scrub.
+    Cancel,
     /// The pointer moved without a button held, or left (None).
     Hover(Option<Point>),
 }

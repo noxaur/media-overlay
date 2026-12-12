@@ -128,6 +128,9 @@ fn install_input(area: &Rc<ViewArea>) {
     let (a, s) = (weak(), start.clone());
     drag.connect_drag_update(move |_, dx, dy| with(&a, |a| a.send(ViewEvent::Drag(pt(s.get().x + dx, s.get().y + dy)))));
     let a = weak();
+    // GTK also emits drag-end when unmapping cancels a gesture. Clear the press first.
+    drag.connect_cancel(move |_, _| with(&a, |a| a.send(ViewEvent::Cancel)));
+    let a = weak();
     drag.connect_drag_end(move |_, dx, dy| with(&a, |a| a.send(ViewEvent::Up(pt(start.get().x + dx, start.get().y + dy)))));
     area.widget.add_controller(drag);
 

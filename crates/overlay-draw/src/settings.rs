@@ -412,6 +412,10 @@ impl View for SettingsView {
                     }
                 }
             }
+            ViewEvent::Cancel => {
+                self.down = None;
+                self.press_to(None);
+            }
             ViewEvent::Hover(_) => return Response::default(),
         }
         Response::redraw()
@@ -506,6 +510,18 @@ mod tests {
         click(&mut v, button);
         assert_eq!(v.size(), initial);
         assert_eq!(v.hit_test(start), None);
+    }
+
+    #[test]
+    fn cancelled_gesture_does_not_toggle_tools_on_drag_end() {
+        let mut v = view(&[]);
+        v.studio.enabled = true;
+        let size = v.size();
+        let button = studio::BUTTON.center();
+        v.event(ViewEvent::Down(button));
+        v.event(ViewEvent::Cancel);
+        assert!(v.event(ViewEvent::Up(button)).resize.is_none());
+        assert_eq!(v.size(), size);
     }
 
     #[test]

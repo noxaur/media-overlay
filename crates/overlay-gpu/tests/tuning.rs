@@ -65,4 +65,28 @@ fn live_values_reach_settings_playback_and_record() {
     };
     assert_ne!(tilt(0.0), tilt(1.0));
     BOUNCE.reset();
+
+    // Draw on a padded canvas so an oversized loop is observable instead of clipped.
+    WEIGHT.set_fraction(1.0);
+    WOBBLE.set_fraction(1.0);
+    ENERGY.set_fraction(1.0);
+    model.analyzer.level = 1.0;
+    model.analyzer.bass = 1.0;
+    for angle in [0.0, 1.7, 3.4] {
+        model.t = angle;
+        let padded = gpu.render_image(ICON_SIZE.width + 8.0, ICON_SIZE.height + 8.0, 2.0, |c| {
+            c.translate(4.0, 4.0);
+            draw_icon(c, &model, ICON_SIZE, true);
+        }).unwrap();
+        for (i, pixel) in padded.pixels.chunks_exact(4).enumerate() {
+            let x = i as u32 % padded.width;
+            let y = i as u32 / padded.width;
+            if x < 8 || x >= padded.width - 8 || y < 8 || y >= padded.height - 8 {
+                assert_eq!(pixel[3], 0, "tray ink outside icon at ({x}, {y})");
+            }
+        }
+    }
+    WEIGHT.reset();
+    WOBBLE.reset();
+    ENERGY.reset();
 }
