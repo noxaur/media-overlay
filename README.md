@@ -27,6 +27,7 @@ Media Overlay is not notarized. The install command opens it straight away. If y
 It shows Spotify, Apple Music, YouTube or anything else in Now Playing. Allow System Audio Recording when asked, so the scribble moves with the music.
 
 - Click the record to play or pause.
+- Hold **Shift** and scroll the wheel or swipe with two fingers over the overlay to resize the whole player. **Settings → Overlay scale** adjusts it from 50% to 200% in 5% steps. Click the percentage to restore 100%.
 - Drag the label to wind the song forward or back.
 - Drag the hub to move it. Throw it at a screen edge to tuck it away.
 - Drop it on the menu bar to keep it there. Click the little record to drop it down, and drag it out to set it free again.

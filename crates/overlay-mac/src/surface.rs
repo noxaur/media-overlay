@@ -1,7 +1,7 @@
 //! The floating record's window: a borderless, transparent, always-on-top panel with a layer-hosting view
 //! on top that both shows the scene's CALayers and receives every mouse and key event.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -66,7 +66,12 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, e: &NSEvent) {
-            let s = ScrollEvent { dx: e.scrollingDeltaX(), dy: e.scrollingDeltaY(), precise: e.hasPreciseScrollingDeltas() };
+            let s = ScrollEvent {
+                dx: e.scrollingDeltaX(),
+                dy: e.scrollingDeltaY(),
+                precise: e.hasPreciseScrollingDeltas(),
+                shift_held: e.modifierFlags().contains(NSEventModifierFlags::Shift),
+            };
             self.with(|h| h.scrolled(s));
         }
 
@@ -110,6 +115,8 @@ impl InputView {
 /// The overlay window on macOS: a `Panel` whose content is a stack of CALayers, with the input view on top.
 pub struct MacSurface {
     panel: Retained<Panel>,
+    size: NSSize,
+    zoom: Cell<f64>,
     view: Retained<InputView>,
     layers: std::rc::Rc<RefCell<LayerCompositor>>,
 }
@@ -132,13 +139,13 @@ impl MacSurface {
         let layers = std::rc::Rc::new(RefCell::new(LayerCompositor::new(root)));
         // Pictures the GPU finishes between frames go straight to the layers.
         crate::draw::set_overlay(std::rc::Rc::downgrade(&layers));
-        MacSurface { panel, view, layers }
+        MacSurface { panel, view, layers, size: ns, zoom: Cell::new(1.0) }
     }
 
     /// Draws one frame of the scene into the window's layers.
     pub fn render(&self, f: impl FnOnce(&mut dyn Compositor)) {
         let scale = self.panel.backingScaleFactor();
-        self.layers.borrow_mut().frame(scale, f);
+        self.layers.borrow_mut().frame(scale, self.zoom.get(), f);
     }
 }
 
@@ -168,6 +175,20 @@ impl OverlaySurface for MacSurface {
 
     fn prefers_dark(&self) -> bool {
         is_dark(&self.panel.effectiveAppearance())
+    }
+
+    fn set_scale(&self, scale: f64) {
+        self.zoom.set(scale);
+        let size = NSSize::new(self.size.width * scale, self.size.height * scale);
+        self.panel.setContentSize(size);
+        // The hosted layer supplies the compositor's y-axis flip, even on the first resized frame.
+        let root = &self.layers.borrow().root;
+        if root.bounds().size != size {
+            objc2_quartz_core::CATransaction::begin();
+            objc2_quartz_core::CATransaction::setDisableActions(true);
+            root.setFrame(NSRect::new(NSPoint::ZERO, size));
+            objc2_quartz_core::CATransaction::commit();
+        }
     }
 
     fn set_origin(&self, p: Point) {

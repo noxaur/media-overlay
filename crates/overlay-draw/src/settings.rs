@@ -37,6 +37,9 @@ pub enum Hit {
     /// The little loop that puts a changed flag back.
     Reset(usize),
     Toggle(usize),
+    ScaleDown,
+    ScaleReset,
+    ScaleUp,
     ResetAll,
     Close,
     Studio,
@@ -68,6 +71,8 @@ struct Layout {
     underline: Rect,
     sections: Vec<SectionLayout>,
     rows: Vec<RowLayout>,
+    scale_row: Rect,
+    scale_controls: [(Hit, Rect); 3],
     reset_all: Rect,
     reset_all_frame: Rect,
     any_changed: bool,
@@ -134,6 +139,11 @@ impl SettingsView {
             return Some(h);
         }
         let lay = self.layout();
+        for (hit, rect) in lay.scale_controls {
+            if rect.contains(p) {
+                return Some(hit);
+            }
+        }
         for (i, r) in lay.rows.iter().enumerate() {
             if r.toggle.contains(p) {
                 return Some(Hit::Toggle(i));
@@ -156,7 +166,7 @@ impl SettingsView {
             let (on, changed, locked) = (self.flags.is_on(*f), self.flags.is_changed(*f), self.flags.is_locked(*f));
             (h ^ ((on as u64) << 2 | (changed as u64) << 1 | locked as u64)).wrapping_mul(0x0100_0000_01B3)
         });
-        bits ^ self.reset_text_w.get().to_bits().rotate_left(17)
+        bits ^ (self.flags.scale_percent() as u64) ^ self.reset_text_w.get().to_bits().rotate_left(17)
     }
 
     /// The page's layout, kept until a flag or the text width changes (it is asked for several times a frame).
@@ -187,6 +197,14 @@ impl SettingsView {
         let mut y = underline.max_y() + 20.0;
 
         let box_w = WIDTH - 2.0 * PAD_X;
+        let scale_row = Rect::new(PAD_X + 14.0, y, box_w - 28.0, ROW_H);
+        let right = scale_row.max_x();
+        let scale_controls = [
+            (Hit::ScaleDown, Rect::new(right - 144.0, y, 40.0, ROW_H)),
+            (Hit::ScaleReset, Rect::new(right - 104.0, y, 64.0, ROW_H)),
+            (Hit::ScaleUp, Rect::new(right - 40.0, y, 40.0, ROW_H)),
+        ];
+        y += ROW_H + 8.0;
         let mut sections = Vec::new();
         let mut rows = Vec::new();
         for (title, list, seed) in lists {
@@ -229,6 +247,8 @@ impl SettingsView {
             heading_top,
             underline,
             sections,
+            scale_row,
+            scale_controls,
             rows,
             reset_all,
             reset_all_frame,
@@ -277,6 +297,9 @@ impl SettingsView {
         match hit {
             Hit::Text(i) | Hit::Toggle(i) => self.flags.toggle(lay.rows[i].flag),
             Hit::Reset(i) => self.flags.reset(lay.rows[i].flag),
+            Hit::ScaleDown => self.flags.set_scale_percent(self.flags.scale_percent() - FeatureFlags::SCALE_STEP),
+            Hit::ScaleUp => self.flags.set_scale_percent(self.flags.scale_percent() + FeatureFlags::SCALE_STEP),
+            Hit::ScaleReset => self.flags.set_scale_percent(100),
             Hit::ResetAll => self.flags.reset_all(),
             Hit::Defaults => self.studio.reset(),
             Hit::Studio => self.studio.toggle(self.now),
@@ -318,6 +341,36 @@ impl View for SettingsView {
         let base = sketch::hand_baseline(lay.heading_top, 26.0);
         sketch::lettering(c, "Settings", &Font::hand(26.0), pt(PAD_X, base), pal.ink);
         fill(c, &sketch::underline(lay.underline, 3), pal.marker);
+
+        let percent = self.flags.scale_percent();
+        let font = Font::hand(18.0);
+        let baseline = sketch::hand_baseline(lay.scale_row.mid_y() - sketch::hand_line_height(18.0) / 2.0, 18.0);
+        sketch::lettering(c, "Overlay scale", &font, pt(lay.scale_row.x, baseline), pal.ink);
+        for (hit, rect) in lay.scale_controls {
+            let s = self.press_scale(hit);
+            c.save();
+            c.translate(rect.mid_x(), rect.mid_y());
+            c.scale(s, s);
+            if hit == Hit::ScaleReset {
+                let text = format!("{percent}%");
+                let width = c.measure_text(&text, &font).width;
+                sketch::lettering(c, &text, &font, pt(-width / 2.0, baseline - rect.mid_y()), pal.ink);
+            } else {
+                let plus = hit == Hit::ScaleUp;
+                if percent == (if plus { FeatureFlags::MAX_SCALE } else { FeatureFlags::MIN_SCALE }) {
+                    c.set_alpha(0.35);
+                }
+                let outline = sketch::sketch_box(Rect::new(-15.0, -15.0, 30.0, 30.0), 9.0, 47, 0.8, 1);
+                stroke(c, &outline, 1.3, pal.ink);
+                let mut glyph = Path::new();
+                glyph.move_to(pt(-6.0, 0.0)).line_to(pt(6.0, 0.0));
+                if plus {
+                    glyph.move_to(pt(0.0, -6.0)).line_to(pt(0.0, 6.0));
+                }
+                stroke(c, &glyph, 2.0, pal.ink);
+            }
+            c.restore();
+        }
 
         for s in &lay.sections {
             sketch::lettering(c, s.title, &Font::hand(15.0), pt(PAD_X + 4.0, sketch::hand_baseline(s.title_top, 15.0)), pal.faint);
@@ -545,6 +598,23 @@ mod tests {
             v.flags.set(parent, true);
             assert!(v.layout().rows.iter().any(|r| r.flag == child));
         }
+    }
+
+    #[test]
+    fn scale_buttons_and_resets_share_the_saved_value() {
+        let mut v = view(&[]);
+        let [(_, minus), (_, reset), (_, plus)] = v.layout().scale_controls;
+        click(&mut v, plus.center());
+        assert_eq!(v.flags.scale_percent(), 105);
+        assert!(v.layout().any_changed);
+        click(&mut v, reset.center());
+        assert_eq!(v.flags.scale_percent(), 100);
+        click(&mut v, minus.center());
+        assert_eq!(v.flags.scale_percent(), 95);
+        let all = v.layout().reset_all.center();
+        click(&mut v, all);
+        assert_eq!(v.flags.scale_percent(), 100);
+        assert!(!v.layout().any_changed);
     }
 
     #[test]

@@ -51,8 +51,8 @@ impl LayerCompositor {
 
     /// Draws one frame: `f` hands layers to the renderer, which draws the ones that changed without waiting;
     /// every one is placed, and whatever `f` left out is hidden. When the GPU can't draw, the frame is skipped.
-    pub fn frame(&mut self, scale: f64, f: impl FnOnce(&mut dyn Compositor)) {
-        let Some((visible, drawn)) = crate::draw::frame(scale, f) else { return };
+    pub fn frame(&mut self, scale: f64, zoom: f64, f: impl FnOnce(&mut dyn Compositor)) {
+        let Some((visible, drawn)) = crate::draw::frame(scale * zoom, f) else { return };
         self.order.clear();
         for e in self.entries.values_mut() {
             e.seen = false;
@@ -61,8 +61,13 @@ impl LayerCompositor {
         // Implicit animations would make every property change glide.
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        for spec in visible {
+        for mut spec in visible {
+            spec.transform = spec.transform.then(&Transform3D::scale(zoom, zoom));
             let entry = self.entry(&spec);
+            if entry.holder.frame() != root {
+                entry.holder.setFrame(root);
+                entry.placed = None;
+            }
             entry.spec = spec;
             place(entry, root);
         }

@@ -1,4 +1,4 @@
-//! Preferences in `$XDG_CONFIG_HOME/media-overlay/preferences.json`, a flat map of booleans.
+//! Preferences in `$XDG_CONFIG_HOME/media-overlay/preferences.json`, a flat map of booleans and numbers.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use overlay_core::PreferenceStore;
 
 pub struct FilePreferences {
     path: PathBuf,
-    values: RefCell<BTreeMap<String, bool>>,
+    values: RefCell<BTreeMap<String, serde_json::Value>>,
 }
 
 impl FilePreferences {
@@ -47,13 +47,27 @@ impl FilePreferences {
 
 impl PreferenceStore for FilePreferences {
     fn value(&self, key: &str) -> Option<bool> {
-        self.values.borrow().get(key).copied()
+        self.values.borrow().get(key)?.as_bool()
     }
 
     fn set(&self, key: &str, value: Option<bool>) {
+        self.update(key, value.map(Into::into));
+    }
+
+    fn integer(&self, key: &str) -> Option<i32> {
+        self.values.borrow().get(key)?.as_i64()?.try_into().ok()
+    }
+
+    fn set_integer(&self, key: &str, value: Option<i32>) {
+        self.update(key, value.map(Into::into));
+    }
+}
+
+impl FilePreferences {
+    fn update(&self, key: &str, value: Option<serde_json::Value>) {
         {
             let mut v = self.values.borrow_mut();
-            if v.get(key).copied() == value {
+            if v.get(key) == value.as_ref() {
                 return;
             }
             match value {
@@ -96,8 +110,10 @@ mod tests {
         assert_eq!(p.value("flag.vinyl"), None);
         p.set("flag.vinyl", Some(false));
         p.set("livesInMenubar", Some(true));
+        p.set_integer("overlayScale", Some(125));
         let again = FilePreferences::at(path.clone());
         assert_eq!(again.value("flag.vinyl"), Some(false));
+        assert_eq!(again.integer("overlayScale"), Some(125));
         assert!(again.bool("livesInMenubar"));
         again.set("flag.vinyl", None);
         assert_eq!(FilePreferences::at(path.clone()).value("flag.vinyl"), None);

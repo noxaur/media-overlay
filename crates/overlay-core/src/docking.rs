@@ -76,12 +76,12 @@ impl DockingPolicy {
 
     /// Distance past the screen edge the record's centre goes when tucked; the tab's strip stays visible.
     pub fn hide_distance(&self) -> f64 {
-        self.r + 44.0
+        self.r + 44.0 * self.r / metrics::DISC_RADIUS
     }
 
     /// Window centre for a record tucked into `side` at height `y`.
     pub fn tucked_center(&self, side: Dock, y: f64, vf: Rect) -> Point {
-        let h = tab_layout::HEIGHT / 2.0;
+        let h = tab_layout::HEIGHT / 2.0 * self.r / metrics::DISC_RADIUS;
         let ty = y.max(vf.min_y() + h + 12.0).min(vf.max_y() - h - 12.0);
         let right = side == Dock::Right;
         let edge_x = if right { vf.max_x() } else { vf.min_x() };
