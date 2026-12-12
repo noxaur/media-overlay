@@ -19,6 +19,7 @@ pub mod media;
 pub mod model;
 pub mod platform;
 pub mod trouble;
+pub mod tuning;
 pub mod turntable;
 
 pub use analyzer::Analyzer;

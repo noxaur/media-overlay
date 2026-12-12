@@ -94,7 +94,8 @@ fn run() {
     platform.set_status_panel(Rc::new(Card::new(slot.clone())));
     let f = flags.clone();
     platform.set_prefers_glass(move || f.is_on(FeatureFlag::LIQUID_GLASS));
-    platform.set_settings(ViewOf::new(SettingsView::new(flags.clone())));
+    let settings = ViewOf::new(SettingsView::new(flags.clone()));
+    platform.set_settings(settings.clone());
     let _watch = redraw_settings_on_change(&flags, &platform, MacPlatform::redraw_settings);
 
     let size = window_size();
@@ -108,6 +109,9 @@ fn run() {
             if let Some(p) = weak_platform.upgrade() {
                 p.redraw_status_icon();
                 p.redraw_status_panel();
+                if settings.0.try_borrow().is_ok_and(|view| view.animating()) {
+                    p.redraw_settings();
+                }
             }
             if surface.is_visible() {
                 read(&slot, |c| surface.render(|comp| draw_overlay(&c.model, comp, size)));
