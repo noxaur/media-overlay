@@ -604,7 +604,16 @@ fn wall_scaling_keeps_the_platter_flush_on_every_frame() {
         let mut t = run_frames(&p, 3.1, 180);
         assert!(c.borrow().model.wall_mounted);
         let pivot = c.borrow().center() + normal * turntable::PLATTER_RADIUS;
-        for percent in [105, 150, 200, 50, 100] {
+        // A press can arrive between Shift-scroll and the frame that applies the new scale.
+        c.borrow_mut().scrolled(ScrollEvent { dx: 0., dy: 1., precise: false, shift_held: true });
+        let press = PointerEvent { location: c.borrow().center(), timestamp: t, alt_held: false };
+        c.borrow_mut().pointer_down(press);
+        t = run_frames(&p, t, 1);
+        c.borrow_mut().pointer_dragged(PointerEvent { timestamp: t, ..press });
+        c.borrow_mut().pointer_up(PointerEvent { timestamp: t, ..press });
+        assert!((c.borrow().center() + normal * (turntable::PLATTER_RADIUS * 1.05)).distance(pivot) < 0.001);
+
+        for percent in [150, 200, 50, 100] {
             c.borrow().model.flags.set_scale_percent(percent);
             t = run_frames(&p, t, 1);
             let rim = c.borrow().center() + normal * (turntable::PLATTER_RADIUS * surface.scale.get());
