@@ -56,6 +56,8 @@ pub struct OverlayController {
     last_drag_time: f64,
     press_point: Option<Vector>,
     scroll_release_at: f64,
+    zoom_scroll: f64,
+    last_zoom: f64,
 
     // Menu bar mode.
     status_item: Option<Box<dyn StatusAreaItem>>,
@@ -112,6 +114,8 @@ impl OverlayController {
                 last_drag_time: 0.0,
                 press_point: None,
                 scroll_release_at: 0.0,
+                zoom_scroll: 0.0,
+                last_zoom: 0.0,
                 status_item: None,
                 status_panel: None,
                 menubar_open: false,
@@ -135,11 +139,12 @@ impl OverlayController {
 
             // Start near the right edge, a little above centre.
             let vf = platform.main_display().map(|d| d.visible_frame).unwrap_or(Rect::new(0.0, 0.0, 1440.0, 900.0));
-            let r = c.r();
+            let r = metrics::DISC_RADIUS * c.model.flags.scale_percent() as f64 / 100.0;
             let start = pt(vf.max_x() - r - 70.0, vf.mid_y() + vf.height * 0.12);
             c.cx.x = start.x;
             c.cy.x = start.y;
             c.target = start;
+            c.sync_scale();
             c.place();
             let menubar_open_env = std::env::var_os("MO_START_MENUBAR_OPEN").is_some();
             if c.policy.can_live_in_menubar() && menubar_open_env {
@@ -167,7 +172,46 @@ impl OverlayController {
     }
 
     fn r(&self) -> f64 {
-        metrics::DISC_RADIUS
+        self.policy.r
+    }
+
+    fn scale(&self) -> f64 {
+        self.r() / metrics::DISC_RADIUS
+    }
+
+    fn local(&self, delta: Vector) -> Vector {
+        delta * (1.0 / self.scale())
+    }
+
+    fn sync_scale(&mut self) {
+        // The menu bar card has its own fixed layout and disc slot.
+        let scale = if self.model.dock == Dock::Menubar { 1.0 } else { self.model.flags.scale_percent() as f64 / 100.0 };
+        let radius = metrics::DISC_RADIUS * scale;
+        if self.r() == radius {
+            return;
+        }
+        let side = self.model.dock;
+        // The animated centre can overshoot onto the next display during the tuck.
+        let display = if side.is_tucked() { self.tab_display(side, self.target) } else { self.platform.display_at(self.target) };
+        let delta = (scale - self.scale()) * turntable::PLATTER_RADIUS;
+        self.policy.r = radius;
+        self.surface.set_scale(scale);
+        if let Some(vf) = display.map(|d| d.visible_frame) {
+            if side.is_tucked() {
+                // Keep the tab under the pointer even across several rapid resize events.
+                let target = self.policy.tucked_center(side, self.target.y, vf);
+                self.cx.x += target.x - self.target.x;
+                self.target = target;
+            } else if side == Dock::Free && !self.dragging {
+                if self.model.wall_mounted {
+                    let a = self.model.deck_angle_goal;
+                    self.target = self.target + vec2(-delta * a.cos(), -delta * a.sin());
+                } else {
+                    self.target = self.policy.clamp_on_screen(self.target, vf, 24.0);
+                }
+            }
+        }
+        self.place();
     }
 
     /// Centre of the window (and the record) in screen coordinates.
@@ -177,9 +221,9 @@ impl OverlayController {
 
     /// Whether the record (or its tab) is under `p`, the way `frame` decides click-through.
     pub fn hit(&self, p: Point) -> bool {
-        let rel = p - self.center();
+        let rel = self.local(p - self.center());
         let dist = rel.length();
-        let r = self.r();
+        let r = metrics::DISC_RADIUS;
         match self.model.dock {
             Dock::Free => dist < r * 1.18 || self.over_deck(rel),
             Dock::Menubar => self.menubar_open && self.model.menubar.x < 0.3 && dist < r * 1.18 && !self.over_menu_bar(p),
@@ -249,7 +293,7 @@ impl OverlayController {
         }
 
         let mouse = self.platform.mouse_location();
-        let rel = mouse - self.center();
+        let rel = self.local(mouse - self.center());
 
         // Clicks fall through everywhere except on the disc (or the tab when stashed).
         if !self.dragging {
@@ -268,8 +312,8 @@ impl OverlayController {
 
     fn place(&self) {
         self.surface.set_origin(pt(
-            (self.cx.x - metrics::WINDOW_WIDTH / 2.0).round(),
-            (self.cy.x - metrics::WINDOW_HEIGHT / 2.0).round(),
+            (self.cx.x - metrics::WINDOW_WIDTH * self.scale() / 2.0).round(),
+            (self.cy.x - metrics::WINDOW_HEIGHT * self.scale() / 2.0).round(),
         ));
     }
 
@@ -307,7 +351,7 @@ impl OverlayController {
     }
 
     fn tab_item(&self, p: Point) -> Option<tab_layout::Item> {
-        tab_layout::item_at_y(-(p.y - self.cy.x))
+        tab_layout::item_at_y(-(p.y - self.cy.x) / self.scale())
     }
 
     /// -1...1 in each axis: how far the disc sits toward a screen edge.
@@ -320,10 +364,11 @@ impl OverlayController {
     }
 
     fn tab_rect(&self) -> Rect {
-        let h = tab_layout::HEIGHT;
-        let r = self.r();
-        let tab_x = if self.model.tab_side == Dock::Right { self.cx.x - (r + 48.0) } else { self.cx.x + (r + 48.0) };
-        Rect::new(tab_x - 22.0, self.cy.x - h / 2.0, 44.0, h)
+        let h = tab_layout::HEIGHT * self.scale();
+        let w = tab_layout::WIDTH * self.scale();
+        let offset = self.r() + 48.0 * self.scale();
+        let tab_x = if self.model.tab_side == Dock::Right { self.cx.x - offset } else { self.cx.x + offset };
+        Rect::new(tab_x - w / 2.0, self.cy.x - h / 2.0, w, h)
     }
 
     /// In the menu bar strip itself, where the icon has to keep getting its clicks.
@@ -402,7 +447,7 @@ impl OverlayController {
         }
         let goal = side + 2.0 * PI * ((self.model.deck_angle_goal - side) / (2.0 * PI)).round();
         self.model.deck_angle_goal = goal;
-        let flush = turntable::PLATTER_RADIUS - r;
+        let flush = turntable::PLATTER_RADIUS * self.scale() - r;
         let mut t = p;
         if side == 0.0 {
             t.x = vf.max_x() - r - flush;
@@ -418,15 +463,15 @@ impl OverlayController {
 
     /// The display a tucked record belongs to. Its centre hangs past the edge, maybe over a neighbouring
     /// display; the tab itself is on the record's own.
-    fn tab_display(&self, side: Dock) -> Option<Display> {
+    fn tab_display(&self, side: Dock, center: Point) -> Option<Display> {
         let hd = self.policy.hide_distance();
-        let edge = if side == Dock::Right { self.cx.x - hd - 1.0 } else { self.cx.x + hd + 1.0 };
-        self.platform.display_at(pt(edge, self.cy.x))
+        let edge = if side == Dock::Right { center.x - hd - 1.0 } else { center.x + hd + 1.0 };
+        self.platform.display_at(pt(edge, center.y))
     }
 
     fn stash(&mut self, side: Dock, y: Option<f64>) {
         let display =
-            if self.model.dock.is_tucked() { self.tab_display(self.model.dock) } else { self.platform.display_at(self.center()) };
+            if self.model.dock.is_tucked() { self.tab_display(self.model.dock, self.center()) } else { self.platform.display_at(self.center()) };
         let Some(vf) = display.map(|d| d.visible_frame) else { return };
         if !side.is_tucked() || !self.policy.can_tuck() {
             return;
@@ -444,7 +489,7 @@ impl OverlayController {
 
     fn unstash(&mut self) {
         let side = self.model.dock;
-        let Some(vf) = self.tab_display(side).map(|d| d.visible_frame) else { return };
+        let Some(vf) = self.tab_display(side, self.center()).map(|d| d.visible_frame) else { return };
         self.model.dock = Dock::Free;
         let r = self.r();
         self.target = pt(if side == Dock::Left { vf.min_x() + r + 60.0 } else { vf.max_x() - r - 60.0 }, self.cy.x);
@@ -471,6 +516,7 @@ impl OverlayController {
         }
         self.model.wall_mounted = false;
         self.model.dock = Dock::Menubar;
+        self.sync_scale();
         self.menubar_open = false;
         self.model.menubar_goal = 1.0;
         if let Some(s) = &self.status_item {
@@ -498,6 +544,7 @@ impl OverlayController {
         self.status_item = None;
         self.menubar_open = false;
         self.model.dock = Dock::Free;
+        self.sync_scale();
         self.model.menubar_goal = 0.0;
         self.surface.set_level(SurfaceLevel::Floating);
         self.platform.preferences().set(MENUBAR_KEY, Some(false));
@@ -597,6 +644,7 @@ impl OverlayController {
 
     fn flags_changed(&mut self) {
         self.model.apply_style_flags();
+        self.sync_scale();
         // The dropdown is built from flags (whether there is one, what it's made of): rebuild it closed.
         if self.status_item.is_some() && self.current_panel_flags() != self.panel_flags {
             if self.menubar_open {
@@ -676,9 +724,9 @@ impl OverlayInputHandler for OverlayController {
     fn pointer_down(&mut self, e: PointerEvent) {
         let p = e.location;
         let c = self.center();
-        let rel = p - c;
+        let rel = self.local(p - c);
         let d = rel.length();
-        let r = self.r();
+        let r = metrics::DISC_RADIUS;
         self.mouse_down_at = p;
         self.moved = false;
         self.velocity = Vector::ZERO;
@@ -753,7 +801,7 @@ impl OverlayInputHandler for OverlayController {
         self.last_drag_point = p;
         self.last_drag_time = e.timestamp;
 
-        let rel = p - self.center();
+        let rel = self.local(p - self.center());
         match self.grab {
             Grab::Window { offset } => {
                 if self.moved {
@@ -789,7 +837,7 @@ impl OverlayInputHandler for OverlayController {
             }
             Grab::Arm { start } => {
                 // A lifted arm plays nothing: it only moves. Where it's set down decides what happens.
-                let a = turntable::cue_radius(start, p - self.mouse_down_at, self.model.deck_angle.x);
+                let a = turntable::cue_radius(start, self.local(p - self.mouse_down_at), self.model.deck_angle.x);
                 self.model.arm_held = Some(a);
             }
             Grab::DeckBody { offset } => {
@@ -871,7 +919,7 @@ impl OverlayInputHandler for OverlayController {
             Grab::Pulley | Grab::Volume { .. } => {}
             Grab::DeckButton(b) => {
                 self.model.pressed_deck_button = None;
-                if turntable::button(p - self.center(), self.model.deck_angle.x) == Some(b) {
+                if turntable::button(self.local(p - self.center()), self.model.deck_angle.x) == Some(b) {
                     if b == 0 {
                         self.model.deck.previous()
                     } else {
@@ -907,6 +955,23 @@ impl OverlayInputHandler for OverlayController {
     }
 
     fn scrolled(&mut self, e: ScrollEvent) {
+        if e.shift_held {
+            if self.model.dock == Dock::Menubar || self.dragging {
+                return;
+            }
+            // Shift can redirect wheel ticks to the horizontal axis. Accumulate fine
+            // trackpad deltas so a swipe and a wheel both resize in 5% steps.
+            if self.now - self.last_zoom > 0.25 {
+                self.zoom_scroll = 0.0;
+            }
+            self.last_zoom = self.now;
+            let delta = if e.dx.abs() > e.dy.abs() { e.dx } else { e.dy };
+            self.zoom_scroll += if e.precise { delta / 24.0 } else { delta };
+            let steps = self.zoom_scroll.trunc().clamp(-30.0, 30.0) as i32;
+            self.zoom_scroll = self.zoom_scroll.fract();
+            self.model.flags.set_scale_percent(self.model.flags.scale_percent() + crate::FeatureFlags::SCALE_STEP * steps);
+            return;
+        }
         if self.model.dock.is_tucked() {
             return;
         }
@@ -915,7 +980,7 @@ impl OverlayInputHandler for OverlayController {
             && self.model.dock == Dock::Free
             && self.model.deck_presence.x > 0.5
             && !self.model.wall_mounted
-            && turntable::hits_dial(mouse - self.center(), self.model.deck_angle.x)
+            && turntable::hits_dial(self.local(mouse - self.center()), self.model.deck_angle.x)
         {
             // Scrolling over the knob turns it.
             let k = if e.precise { 1.0 } else { 8.0 };

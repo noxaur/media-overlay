@@ -213,6 +213,7 @@ struct FakeSurface {
     visible: Cell<bool>,
     through: Cell<bool>,
     origin: Cell<Point>,
+    scale: Cell<f64>,
 }
 
 impl OverlaySurface for FakeSurface {
@@ -230,6 +231,9 @@ impl OverlaySurface for FakeSurface {
     fn prefers_dark(&self) -> bool {
         false
     }
+    fn set_scale(&self, scale: f64) {
+        self.scale.set(scale);
+    }
     fn set_origin(&self, p: Point) {
         self.origin.set(p)
     }
@@ -246,6 +250,7 @@ type Tick = Box<dyn FnMut(f64)>;
 
 struct FakePlatform {
     settings: Cell<bool>,
+    second_display: Cell<Option<Rect>>,
     mouse: Cell<Point>,
     prefs: Rc<MemoryPreferences>,
     tick: RefCell<Option<Tick>>,
@@ -262,7 +267,11 @@ impl Platform for FakePlatform {
     }
     fn displays(&self) -> Vec<Display> {
         let f = Rect::new(0.0, 0.0, 1440.0, 900.0);
-        vec![Display { frame: f, visible_frame: Rect::new(0.0, 0.0, 1440.0, 875.0), menu_bar_bottom: Some(875.0) }]
+        let mut screens = vec![Display { frame: f, visible_frame: Rect::new(0.0, 0.0, 1440.0, 875.0), menu_bar_bottom: Some(875.0) }];
+        if let Some(frame) = self.second_display.get() {
+            screens.push(Display { frame, visible_frame: frame, menu_bar_bottom: None });
+        }
+        screens
     }
     fn mouse_location(&self) -> Point {
         self.mouse.get()
@@ -292,11 +301,12 @@ impl Platform for FakePlatform {
 }
 
 fn rig() -> (ControllerRef, Rc<FakePlatform>, Rc<FakeSurface>, Rc<FakeMedia>) {
-    let platform = Rc::new(FakePlatform { settings: Cell::new(true), mouse: Cell::new(Point::ZERO), prefs: Rc::new(MemoryPreferences::new()), tick: RefCell::new(None) });
+    let platform = Rc::new(FakePlatform { second_display: Cell::new(None), settings: Cell::new(true), mouse: Cell::new(Point::ZERO), prefs: Rc::new(MemoryPreferences::new()), tick: RefCell::new(None) });
     let surface = Rc::new(FakeSurface {
         visible: Cell::new(false),
         through: Cell::new(false),
         origin: Cell::new(Point::ZERO),
+        scale: Cell::new(1.0),
     });
     let media = FakeMedia::new();
     let mut model = Model::new(media.clone(), Rc::new(SilentAudio));
@@ -479,4 +489,101 @@ fn wall_mounts_on_all_sides_and_releases_without_starting_music() {
             }
         }
     }
+}
+
+#[test]
+fn shift_scroll_resizes_without_seeking_and_remembers_the_scale() {
+    let (c, p, surface, _) = rig();
+    let flags = c.borrow().model.flags.clone();
+    let wheel = ScrollEvent { dx: 0.0, dy: 1.0, precise: false, shift_held: true };
+    c.borrow_mut().scrolled(wheel);
+    run_frames(&p, 0.0, 1);
+    assert_eq!(surface.scale.get(), 1.05);
+    assert!(!c.borrow().model.hand_on);
+    assert_eq!(FeatureFlags::new(p.prefs.clone()).scale_percent(), 105);
+
+    flags.set(FeatureFlag::SCROLL_TO_WIND, false);
+    let swipe = ScrollEvent { dx: -12.0, dy: 0.5, precise: true, shift_held: true };
+    c.borrow_mut().scrolled(swipe);
+    assert_eq!(flags.scale_percent(), 105);
+    c.borrow_mut().scrolled(swipe);
+    assert_eq!(flags.scale_percent(), 100);
+    assert_eq!(p.prefs.integer("overlayScale"), None);
+
+    flags.reset_all();
+    c.borrow_mut().scrolled(ScrollEvent { shift_held: false, ..wheel });
+    assert!(c.borrow().model.hand_on);
+    assert_eq!(flags.scale_percent(), 100);
+}
+
+#[test]
+fn scaled_deck_buttons_disc_and_tab_follow_their_drawn_positions() {
+    let (c, p, surface, _) = rig();
+    let flags = c.borrow().model.flags.clone();
+    flags.set_scale_percent(300);
+    let t = run_frames(&p, 0.0, 90);
+    assert_eq!(surface.scale.get(), 2.0);
+    let center = c.borrow().center();
+    let angle = c.borrow().model.deck_angle.x;
+    let key = center + turntable::screen(turntable::button_along(1), turntable::DIAL_OUT, angle) * 2.0;
+    assert!(c.borrow().hit(key));
+    let press = PointerEvent { location: key, timestamp: t, alt_held: false };
+    c.borrow_mut().pointer_down(press);
+    assert_eq!(c.borrow().model.pressed_deck_button, Some(1));
+    c.borrow_mut().pointer_up(press);
+
+    flags.set(FeatureFlag::VINYL, false);
+    let t = run_frames(&p, t, 2);
+    assert!(c.borrow().hit(center + vec2(-150.0, 0.0)));
+    c.borrow_mut().toggle_stash();
+    let t = run_frames(&p, t, 90);
+    assert!(c.borrow().hit(pt(1430.0, center.y)));
+    flags.set_scale_percent(0);
+    run_frames(&p, t, 90);
+    assert_eq!(surface.scale.get(), 0.5);
+    assert!(c.borrow().hit(pt(1430.0, center.y)));
+    assert!(!c.borrow().hit(pt(1410.0, center.y)));
+}
+
+#[test]
+fn resizing_during_a_tuck_keeps_the_tab_on_its_original_monitor() {
+    let (c, p, _, _) = rig();
+    p.second_display.set(Some(Rect::new(1440.0, 0.0, 1440.0, 900.0)));
+    let center = c.borrow().center();
+    let mut e = PointerEvent { location: center, timestamp: 1.0, alt_held: true };
+    c.borrow_mut().pointer_down(e);
+    e.location.x = 1438.0;
+    e.timestamp += 0.01;
+    c.borrow_mut().pointer_dragged(e);
+    c.borrow_mut().pointer_up(e);
+    let mut t = 0.0;
+    for _ in 0..60 {
+        t = run_frames(&p, t, 1);
+        let x = c.borrow().center().x;
+        if x > 1440.0 + c.borrow().policy.hide_distance() + 1.0 {
+            break;
+        }
+    }
+    assert!(c.borrow().center().x > 1440.0 + c.borrow().policy.hide_distance() + 1.0);
+    c.borrow_mut().scrolled(ScrollEvent { dx: 0.0, dy: 1.0, precise: false, shift_held: true });
+    run_frames(&p, t, 90);
+    assert!(c.borrow().hit(pt(1430.0, center.y)));
+}
+
+#[test]
+fn dragging_a_scaled_tab_to_a_stacked_monitor_uses_the_drop_position() {
+    let (c, p, _, _) = rig();
+    p.second_display.set(Some(Rect::new(0.0, 900.0, 1440.0, 900.0)));
+    c.borrow().model.flags.set_scale_percent(150);
+    let t = run_frames(&p, 0.0, 2);
+    c.borrow_mut().toggle_stash();
+    let t = run_frames(&p, t, 90);
+    let mut e = PointerEvent { location: pt(1430.0, c.borrow().center().y), timestamp: t, alt_held: false };
+    c.borrow_mut().pointer_down(e);
+    e.location.y = 1200.0;
+    e.timestamp += 0.5;
+    c.borrow_mut().pointer_dragged(e);
+    c.borrow_mut().pointer_up(e);
+    run_frames(&p, t, 90);
+    assert!(c.borrow().hit(e.location));
 }

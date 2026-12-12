@@ -76,6 +76,9 @@ pub trait PreferenceStore {
     /// Stores `value`; None forgets the key.
     fn set(&self, key: &str, value: Option<bool>);
 
+    fn integer(&self, key: &str) -> Option<i32>;
+    fn set_integer(&self, key: &str, value: Option<i32>);
+
     fn bool(&self, key: &str) -> bool {
         self.value(key).unwrap_or(false)
     }
@@ -85,6 +88,7 @@ pub trait PreferenceStore {
 #[derive(Default)]
 pub struct MemoryPreferences {
     values: RefCell<HashMap<String, bool>>,
+    integers: RefCell<HashMap<String, i32>>,
 }
 
 impl MemoryPreferences {
@@ -94,6 +98,18 @@ impl MemoryPreferences {
 }
 
 impl PreferenceStore for MemoryPreferences {
+    fn integer(&self, key: &str) -> Option<i32> {
+        self.integers.borrow().get(key).copied()
+    }
+    fn set_integer(&self, key: &str, value: Option<i32>) {
+        let mut values = self.integers.borrow_mut();
+        if let Some(n) = value {
+            values.insert(key.into(), n);
+        } else {
+            values.remove(key);
+        }
+    }
+
     fn value(&self, key: &str) -> Option<bool> {
         self.values.borrow().get(key).copied()
     }
@@ -161,6 +177,7 @@ pub struct ScrollEvent {
     pub dy: f64,
     /// Trackpad (pixel) deltas rather than mouse wheel lines.
     pub precise: bool,
+    pub shift_held: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,6 +298,8 @@ pub trait OverlaySurface {
     fn prefers_dark(&self) -> bool;
     /// Bottom-left corner of the window.
     fn set_origin(&self, p: Point);
+    /// Resize the window and render the whole scene at this multiple of its design size.
+    fn set_scale(&self, scale: f64);
     fn show(&self);
     fn hide(&self);
     fn set_cursor(&self, c: PointerCursor);

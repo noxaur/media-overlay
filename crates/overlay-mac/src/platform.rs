@@ -213,6 +213,20 @@ impl Platform for MacPlatform {
 struct UserDefaultsPreferences;
 
 impl PreferenceStore for UserDefaultsPreferences {
+    fn integer(&self, key: &str) -> Option<i32> {
+        let v = NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(key))?;
+        v.downcast_ref::<NSNumber>().map(|n| n.intValue())
+    }
+
+    fn set_integer(&self, key: &str, value: Option<i32>) {
+        let d = NSUserDefaults::standardUserDefaults();
+        let key = NSString::from_str(key);
+        match value {
+            Some(n) => d.setInteger_forKey(n as isize, &key),
+            None => d.removeObjectForKey(&key),
+        }
+    }
+
     fn value(&self, key: &str) -> Option<bool> {
         let d = NSUserDefaults::standardUserDefaults();
         let v = d.objectForKey(&NSString::from_str(key))?;

@@ -12,7 +12,7 @@ mod imp {
 
     #[derive(Default)]
     pub struct SceneWidget {
-        pub node: RefCell<Option<gsk::RenderNode>>,
+        pub node: RefCell<Option<(gsk::RenderNode, i32, i32)>>,
         pub size: Cell<(i32, i32)>,
     }
 
@@ -33,8 +33,18 @@ mod imp {
         }
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
-            if let Some(node) = self.node.borrow().as_ref() {
-                snapshot.append_node(node);
+            if let Some((node, width, height)) = self.node.borrow().as_ref() {
+                // A resized overlay can still be waiting on the GPU. Fit the last
+                // picture to the current window until its replacement arrives.
+                let (w, h) = self.size.get();
+                if (w, h) == (*width, *height) {
+                    snapshot.append_node(node);
+                } else {
+                    snapshot.save();
+                    snapshot.scale(w as f32 / *width as f32, h as f32 / *height as f32);
+                    snapshot.append_node(node);
+                    snapshot.restore();
+                }
             }
         }
     }
@@ -48,9 +58,14 @@ glib::wrapper! {
 impl SceneWidget {
     pub fn new(width: i32, height: i32) -> SceneWidget {
         let w: SceneWidget = glib::Object::new();
-        w.imp().size.set((width, height));
-        w.set_size_request(width, height);
+        w.resize(width, height);
         w
+    }
+
+    pub fn resize(&self, width: i32, height: i32) {
+        self.imp().size.set((width, height));
+        self.set_size_request(width, height);
+        self.queue_draw();
     }
 
     /// Lets go of the picture, so nothing old is shown when the widget is shown again.
@@ -66,7 +81,8 @@ impl SceneWidget {
         let (w, h) = (texture.width() as f64 / scale, texture.height() as f64 / scale);
         snap.append_texture(texture, &graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
         if let Some(node) = snap.to_node() {
-            *self.imp().node.borrow_mut() = Some(node);
+            let (width, height) = self.imp().size.get();
+            *self.imp().node.borrow_mut() = Some((node, width, height));
             self.queue_draw();
         }
     }

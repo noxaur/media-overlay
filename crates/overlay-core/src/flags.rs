@@ -79,6 +79,7 @@ pub struct FeatureFlags {
     store: Rc<dyn PreferenceStore>,
     observers: Rc<Observers>,
     next_id: Cell<u64>,
+    scale_percent: Cell<i32>,
     /// Set from the environment for one run, never saved: `MO_FLAG_scribble=0`.
     overrides: HashMap<&'static str, bool>,
 }
@@ -128,6 +129,7 @@ impl FeatureFlags {
         FeatureFlags {
             platform,
             flags,
+            scale_percent: Cell::new(store.integer("overlayScale").unwrap_or(100).clamp(Self::MIN_SCALE, Self::MAX_SCALE)),
             store,
             observers: Rc::new(RefCell::new(HashMap::new())),
             next_id: Cell::new(0),
@@ -201,13 +203,31 @@ impl FeatureFlags {
         self.notify();
     }
 
+    pub const SCALE_STEP: i32 = 5;
+    pub const MIN_SCALE: i32 = 50;
+    pub const MAX_SCALE: i32 = 200;
+
+    pub fn scale_percent(&self) -> i32 {
+        self.scale_percent.get()
+    }
+
+    pub fn set_scale_percent(&self, percent: i32) {
+        let percent = percent.clamp(Self::MIN_SCALE, Self::MAX_SCALE);
+        if self.scale_percent.replace(percent) != percent {
+            self.store.set_integer("overlayScale", (percent != 100).then_some(percent));
+            self.notify();
+        }
+    }
+
     pub fn any_changed(&self) -> bool {
-        self.settings().any(|f| self.is_changed(f))
+        self.scale_percent() != 100 || self.settings().any(|f| self.is_changed(f))
     }
 
     pub fn reset_all(&self) {
         let changed: Vec<FeatureFlag> = self.settings().filter(|f| self.is_changed(*f)).collect();
-        if changed.is_empty() {
+        if self.scale_percent.replace(100) != 100 {
+            self.store.set_integer("overlayScale", None);
+        } else if changed.is_empty() {
             return;
         }
         for f in changed {

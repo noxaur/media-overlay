@@ -31,6 +31,7 @@ const REGION_EVERY: u32 = 3;
 struct State {
     platform: Weak<LinuxPlatform>,
     size: Size,
+    zoom: Cell<f64>,
     input: RefCell<Option<InputRef>>,
     hit: RefCell<Option<HitTest>>,
     origin: Cell<Point>,
@@ -89,6 +90,7 @@ impl LayerSurface {
         let st = Rc::new(State {
             platform: Rc::downgrade(platform),
             size,
+            zoom: Cell::new(1.0),
             input: RefCell::new(None),
             hit: RefCell::new(None),
             origin: Cell::new(Point::ZERO),
@@ -172,6 +174,15 @@ impl OverlaySurface for LayerSurface {
         self.st.platform.upgrade().map(|p| p.prefers_dark()).unwrap_or(true)
     }
 
+    fn set_scale(&self, scale: f64) {
+        let st = &self.st;
+        st.zoom.set(scale);
+        let size = st.window_size();
+        st.area.resize(size.width as i32, size.height as i32);
+        st.window.set_default_size(size.width as i32, size.height as i32);
+        st.applied.borrow_mut().take();
+    }
+
     /// `p` is the bottom-left corner in core coordinates (y up).
     fn set_origin(&self, p: Point) {
         let st = &self.st;
@@ -208,12 +219,17 @@ impl OverlaySurface for LayerSurface {
 // MARK: click-through
 
 impl State {
+    fn window_size(&self) -> Size {
+        let zoom = self.zoom.get();
+        Size::new((self.size.width * zoom).round(), (self.size.height * zoom).round())
+    }
+
     /// Draws the scene on the GPU (see `gpu`) without waiting: the whole frame comes back as one texture,
     /// shown once the GPU has finished it (and only when the picture changed), by a later frame or by the
     /// renderer's poll.
     fn paint(&self) {
         let scale = self.window.surface().map(|s| s.scale()).unwrap_or(1.0);
-        if let Some((t, s)) = crate::gpu::frame(self.size, scale, |comp| (self.scene)(comp)) {
+        if let Some((t, s)) = crate::gpu::frame(self.size, scale * self.zoom.get(), |comp| (self.scene)(comp)) {
             self.show_picture(&t, s);
         }
     }
@@ -221,7 +237,7 @@ impl State {
     /// Shows a finished frame, unless the window was hidden since it was asked for.
     fn show_picture(&self, texture: &gdk::Texture, scale: f64) {
         if self.visible.get() {
-            self.area.show_texture(texture, scale);
+            self.area.show_texture(texture, scale / self.zoom.get());
         }
     }
 
@@ -230,7 +246,7 @@ impl State {
         let Some(platform) = self.platform.upgrade() else { return };
         // Top-left corner in the y-down layout.
         let top_left = platform.screen_space().to_core(self.top_left_core());
-        place(&platform, &self.window, &self.monitor, top_left, self.size, MONITOR_MARGIN);
+        place(&platform, &self.window, &self.monitor, top_left, self.window_size(), MONITOR_MARGIN * self.zoom.get());
     }
 
     /// Maps the window afresh on a monitor that is still there. The compositor closes a layer surface whose
@@ -261,12 +277,13 @@ impl State {
     /// Top-left of the window in core coordinates.
     fn top_left_core(&self) -> Point {
         let o = self.origin.get();
-        pt(o.x, o.y + self.size.height)
+        pt(o.x, o.y + self.window_size().height)
     }
 
     /// What should catch clicks right now, in window pixels.
     fn wanted_region(&self) -> Vec<Rect> {
-        let (w, h) = (self.size.width as i32, self.size.height as i32);
+        let size = self.window_size();
+        let (w, h) = (size.width as i32, size.height as i32);
         if self.menu_open.get() {
             return region::whole(w, h);
         }
@@ -283,8 +300,8 @@ impl State {
             }
             // Without the core's answer: the whole window, or just the disc where the pointer can't be tracked.
             None if self.passes.get() => {
-                let r = self.platform.upgrade().map(|p| p.disc_hit_radius()).unwrap_or(100.0);
-                let (cx, cy) = (self.size.width / 2.0, self.size.height / 2.0);
+                let r = self.platform.upgrade().map(|p| p.disc_hit_radius()).unwrap_or(100.0) * self.zoom.get();
+                let (cx, cy) = (size.width / 2.0, size.height / 2.0);
                 region::sample(w, h, REGION_STEP, |x, y| (x - cx).hypot(y - cy) < r)
             }
             None => region::whole(w, h),
@@ -411,7 +428,9 @@ fn install_input(st: &Rc<State>) {
         let Some(st) = w.upgrade() else { return glib::Propagation::Proceed };
         let precise = c.unit() == gdk::ScrollUnit::Surface;
         // GTK: positive is down/right. The core follows macOS: positive is up/left.
-        let e = ScrollEvent { dx: -dx, dy: -dy, precise };
+        let shift_held = c.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
+        let e = ScrollEvent { dx: -dx, dy: -dy, precise, shift_held };
+        log(|| format!("scroll: {e:?}"));
         with_input(&st.input(), |h| h.scrolled(e));
         glib::Propagation::Stop
     });
