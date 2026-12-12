@@ -11,6 +11,7 @@ use crate::math::Spring;
 use crate::media::{epoch_now, MediaController, NullMedia, TrackInfo};
 use crate::platform::MemoryPreferences;
 use crate::trouble::{self, RecordState};
+use crate::tuning;
 use crate::turntable;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,7 +300,7 @@ impl Model {
 
         // Organic drift: slow incommensurate wobble, a little faster with the music.
         let t = self.t;
-        let lvl = self.analyzer.level as f64;
+        let lvl = self.analyzer.level as f64 * tuning::ENERGY.get();
         let drift_x = 1.6 * (t * 0.31).sin() + 0.9 * (t * 0.73 + 1.3).sin();
         let drift_y = 1.6 * (t * 0.27 + 2.1).sin() + 0.9 * (t * 0.61 + 0.4).sin();
 
@@ -329,10 +330,10 @@ impl Model {
             target_y += 5.0 * p.dx / r;
             target_x += 5.0 * p.dy / r;
         }
-        self.tilt_x.step(target_x, dt, 7.5, 0.55);
-        self.tilt_y.step(target_y, dt, 7.5, 0.55);
+        self.tilt_x.step(target_x, dt, 7.5, tuning::damping(0.55));
+        self.tilt_y.step(target_y, dt, 7.5, tuning::damping(0.55));
         let lift_target = if self.hand_on { -1.0 } else { self.hover_amount.x * 0.6 };
-        self.lift.step(lift_target, dt, 12.0, 0.6);
+        self.lift.step(lift_target, dt, 12.0, tuning::damping(0.6));
 
         self.bob = Size::new(
             2.2 * (t * 0.47 + 0.8).sin(),
@@ -341,7 +342,7 @@ impl Model {
 
         self.stash.step1(if self.dock.is_tucked() { 1.0 } else { 0.0 }, dt, 11.0);
         self.step_deck(dt);
-        self.menubar.step(self.menubar_goal, dt, 10.0, 0.8);
+        self.menubar.step(self.menubar_goal, dt, 10.0, tuning::damping(0.8));
         self.scribble.step1(f64::from(self.scribble_on), dt, 9.0);
         self.step_record(dt);
     }

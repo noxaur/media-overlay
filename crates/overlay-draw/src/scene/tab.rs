@@ -9,7 +9,9 @@ use overlay_core::math::clock;
 use overlay_core::tab_layout::{self, Item};
 use overlay_core::{Dock, Model};
 
-use crate::canvas::{fill, stroke, Canvas, Font};
+use crate::canvas::{fill, Canvas, Font};
+use crate::sketch;
+use overlay_core::tuning::{WEIGHT, WOBBLE};
 use crate::paint::{Color, FillRule, Paint, Path, Shadow};
 use crate::scene::cover::draw_cover;
 use crate::scene::disc::{ring, stroke_border};
@@ -21,6 +23,8 @@ pub const MARGIN: f64 = 16.0;
 pub fn content_key(m: &Model) -> u64 {
     let mut h = DefaultHasher::new();
     m.dark.hash(&mut h);
+    WEIGHT.get().to_bits().hash(&mut h);
+    WOBBLE.get().to_bits().hash(&mut h);
     (m.tab_side == Dock::Right).hash(&mut h);
     m.deck.is_playing().hash(&mut h);
     m.pressed_button.hash(&mut h);
@@ -115,8 +119,8 @@ pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
     fill(c, &shape, if dark { Color::rgba(0.01, 0.01, 0.02, 0.38) } else { Color::rgba(0.97, 0.973, 0.98, 0.38) });
 
     let (lw, border) = if dark { (1.0, Color::white(1.0, 0.16)) } else { (2.5, Color::white(0.12, 0.55)) };
-    let inner = Path::rounded_rect(rect.inset(lw / 2.0, lw / 2.0), tab_layout::CORNER - lw / 2.0, true);
-    stroke(c, &inner, lw, border);
+    let inner = sketch::sketch_box(rect.inset(2.0, 2.0), tab_layout::CORNER - 2.0, 33, 0.7, 1);
+    sketch::stroke(c, &inner, lw, border);
 
     c.save();
     c.translate(shift, 0.0);
@@ -149,7 +153,7 @@ pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
         if pressed == Some(item) {
             c.scale(0.8, 0.8);
         }
-        fill(c, &glyph(item, playing, size), ink.opacity(if item == Item::Play { 0.95 } else { 0.75 }));
+        fill(c, &glyph(item, playing, size * WEIGHT.get().powf(0.16)), ink.opacity(if item == Item::Play { 0.95 } else { 0.75 }));
         c.restore();
     }
 
