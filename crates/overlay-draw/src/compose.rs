@@ -261,6 +261,8 @@ pub enum ViewEvent {
     Down(Point),
     Drag(Point),
     Up(Point),
+    /// The host lost the gesture. Release without activating or committing a scrub.
+    Cancel,
     /// The pointer moved without a button held, or left (None).
     Hover(Option<Point>),
 }
@@ -268,6 +270,10 @@ pub enum ViewEvent {
 /// What a view wants after an event.
 #[derive(Default)]
 pub struct Response {
+    /// Hide the host window, keeping the view for the next show.
+    pub close: bool,
+    /// Fit the host to a changed content size.
+    pub resize: Option<Size>,
     /// Draw again (beyond the regular frame tick).
     pub redraw: bool,
     /// Show these rows as a native menu at this point in the view.

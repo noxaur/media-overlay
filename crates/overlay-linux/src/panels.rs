@@ -245,21 +245,7 @@ impl SettingsWindow {
         let area = ViewArea::new(platform, content);
         window.set_default_size(size.width as i32, size.height as i32);
 
-        let overlay = gtk4::Overlay::new();
-        overlay.set_child(Some(&area.widget));
-        let close = gtk4::Button::with_label("\u{d7}");
-        close.add_css_class("flat");
-        close.add_css_class("circular");
-        close.set_halign(gtk4::Align::End);
-        close.set_valign(gtk4::Align::Start);
-        close.set_margin_top(6);
-        close.set_margin_end(6);
-        overlay.add_overlay(&close);
-        window.set_child(Some(&overlay));
-
-        // Weak: a strong one in its own handlers would keep the window alive.
-        let w = window.downgrade();
-        close.connect_clicked(move |_| w.upgrade().into_iter().for_each(|w| w.set_visible(false)));
+        window.set_child(Some(&area.widget));
         let w = window.downgrade();
         area.set_on_key(move |k| {
             if *k == gtk4::gdk::Key::Escape {

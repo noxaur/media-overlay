@@ -200,6 +200,16 @@ impl CanvasView {
         }
         // The content ran to completion before anything below, so no controller borrow is held while a menu spins the loop.
         let r = self.ivars().content.event(e);
+        if let Some(size) = r.resize {
+            if let Some(window) = self.window() {
+                window.setContentSize(objc2_foundation::NSSize::new(size.width, size.height));
+            }
+        }
+        if r.close {
+            if let Some(window) = self.window() {
+                window.orderOut(None);
+            }
+        }
         if r.redraw {
             self.redraw();
         }

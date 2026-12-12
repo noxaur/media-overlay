@@ -79,7 +79,7 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
     let n = disc::surface_normal(m.tilt_x.x, m.tilt_y.x);
     let l = m.light.direction;
     let lift = m.lift.x;
-    let pump = 1.0 + 0.018 * m.analyzer.bass as f64 + 0.01 * lift;
+    let pump = 1.0 + 0.018 * overlay_core::tuning::ENERGY.get() * m.analyzer.bass as f64 + 0.01 * lift;
     let scale = m.disc_scale();
     // Shrinking into the menu bar: the scribble lets go first, then the record hands over to the icon.
     let halo_fade = (1.0 - smoothstep(0.4, 0.75, m.menubar.x)) * m.scribble.x.clamp(0.0, 1.0);
@@ -117,7 +117,10 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
         let view = Size::new(size.height, size.height);
         // The layer is only as big as the loops can reach (about 1.65 radii at full loudness, see `halo`):
         // it is redrawn and handed to the screen every frame, so every pixel it doesn't need is saved 60 times a second.
-        let reach = (r * 1.75 + 3.0).min(size.height / 2.0);
+        let extra = 0.08 * (overlay_core::tuning::WOBBLE.get() - 1.0).max(0.0)
+            + 0.4 * (overlay_core::tuning::ENERGY.get() - 1.0).max(0.0);
+        // Keep the layer origin on whole points as the live controls change its extent.
+        let reach = (r * (1.75 + extra) + 3.0 * overlay_core::tuning::WEIGHT.get().max(1.0)).ceil().min(size.height / 2.0);
         let spec = LayerSpec::new("halo", Rect::from_center(center, Size::new(2.0 * reach, 2.0 * reach)))
             .transform(pose(m, center, view, pump, scale))
             .opacity(halo_opacity);

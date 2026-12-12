@@ -52,6 +52,10 @@ Right-click the record or tray icon and choose **Settings…**, or press `,`. Se
 
 Press `d` to preview a day of changing light and again to stop. On Linux, press Esc or use the corner button to close Settings.
 
+In debug builds, click **Tune** to open **Sketch tools** beside Settings. Pen weight and wobble follow you across Settings, the tools, the playback card, the tray icon, the edge tab and the record’s halo. Hatch spacing applies to switches, sliders and the playback scrubber. Audio response controls the halo, the record’s movement and the tray pulse. Spring bounce changes presses, switches, the tools panel and how the record tilts, lifts and moves to the tray. Release a slider to try the spring on the sample record. **Restore defaults** affects only these session values. Start with `MO_TUNE=1` to open the tools automatically, including in release builds. On Linux, run `MO_TUNE=1 MO_OPEN_SETTINGS=1 cargo run -p media-overlay` to launch directly into the panel.
+
+The settings canvas uses [Rune](https://github.com/anomalyco/rune) for live values and motion, with the existing GTK and AppKit windows and Vulkan renderer.
+
 Add a flag in `crates/overlay-core/src/flags.rs` and list it in `ALL`. Leave `platforms` empty for one that works everywhere, or name the platforms it runs on:
 
 ```rust

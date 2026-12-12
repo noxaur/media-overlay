@@ -93,7 +93,7 @@ fn render_settings(path: &str) {
     let flags = Rc::new(FeatureFlags::new(Rc::new(overlay_core::MemoryPreferences::new())));
     let mut view = SettingsView::new(flags);
     let size = view.size();
-    write_or_exit(path, render::write_png(path, (size.width, size.height), 2.0, |c| view.draw(c, true)));
+    write_or_exit(path, render::write_png(path, (size.width, size.height), 2.0, |c| view.draw(c, std::env::var_os("MO_LIGHT").is_none())));
 }
 
 /// The dropdown card, drawn on its own.

@@ -2,7 +2,7 @@
 
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSApplication, NSBackingStoreType, NSColor, NSWindowButton, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -30,10 +30,18 @@ impl MacSettingsWindow {
         };
         let view = CanvasView::new(mtm, content, true);
         window.setContentView(Some(&view));
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
         window.setTitlebarAppearsTransparent(true);
+        for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+            if let Some(button) = window.standardWindowButton(kind) {
+                button.setHidden(true);
+            }
+        }
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitle(&NSString::from_str("Settings"));
-        window.setMovableByWindowBackground(true);
+        // Keep window dragging in the title bar so the transparent canvas owns slider drags.
+        window.setMovableByWindowBackground(false);
         // The window outlives being closed, so it can be shown again.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setCollectionBehavior(NSWindowCollectionBehavior::MoveToActiveSpace | NSWindowCollectionBehavior::FullScreenAuxiliary);

@@ -74,6 +74,16 @@ impl ViewArea {
     /// before anything below, so no borrow is held while a menu is open.
     fn send(self: &Rc<Self>, e: ViewEvent) {
         let r = self.content.event(e);
+        if r.close || r.resize.is_some() {
+            if let Some(window) = self.widget.root().and_downcast::<gtk4::Window>() {
+                if r.close {
+                    window.set_visible(false);
+                } else if let Some(size) = r.resize {
+                    self.widget.resize(size.width as i32, size.height as i32);
+                    window.set_default_size(size.width as i32, size.height as i32);
+                }
+            }
+        }
         if r.redraw {
             self.redraw();
         }
@@ -117,6 +127,9 @@ fn install_input(area: &Rc<ViewArea>) {
     });
     let (a, s) = (weak(), start.clone());
     drag.connect_drag_update(move |_, dx, dy| with(&a, |a| a.send(ViewEvent::Drag(pt(s.get().x + dx, s.get().y + dy)))));
+    let a = weak();
+    // GTK also emits drag-end when unmapping cancels a gesture. Clear the press first.
+    drag.connect_cancel(move |_, _| with(&a, |a| a.send(ViewEvent::Cancel)));
     let a = weak();
     drag.connect_drag_end(move |_, dx, dy| with(&a, |a| a.send(ViewEvent::Up(pt(start.get().x + dx, start.get().y + dy)))));
     area.widget.add_controller(drag);

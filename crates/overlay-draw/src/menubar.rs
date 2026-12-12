@@ -7,11 +7,12 @@ use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::metrics::{DISC_DIAMETER, MENUBAR_DISC, PANEL_DISC_INSET, PANEL_MARGIN, PANEL_WIDTH};
 use overlay_core::{clock, smoothstep, Model};
 
-use crate::canvas::{fill, fit_text, stroke, Canvas, Font};
+use crate::canvas::{fill, fit_text, Canvas, Font};
 use crate::compose::{Response, ViewEvent};
 use crate::paint::{BlendMode, Color, FillRule, Paint, Path, StrokeStyle};
 use crate::scene::cover::draw_cover;
-use crate::sketch::{lap, Presses, Tween};
+use crate::sketch::{self, lap, Presses, Tween};
+use overlay_core::tuning::{ENERGY, WEIGHT, WOBBLE};
 
 /// The status item's view, `metrics::MENUBAR_ITEM_WIDTH` × 22 points.
 pub const ICON_SIZE: Size = Size::new(28.0, 22.0);
@@ -27,8 +28,8 @@ pub fn draw_icon(c: &mut dyn Canvas, m: &Model, size: Size, dark: bool) {
     }
     let d = MENUBAR_DISC;
     let ink = if dark { Color::WHITE } else { Color::BLACK };
-    let level = m.analyzer.level as f64;
-    let bass = m.analyzer.bass as f64;
+    let level = ENERGY.get() * m.analyzer.level as f64;
+    let bass = ENERGY.get() * m.analyzer.bass as f64;
     let centre = pt(size.width / 2.0, size.height / 2.0);
 
     let grouped = opacity < 0.999;
@@ -42,17 +43,24 @@ pub fn draw_icon(c: &mut dyn Canvas, m: &Model, size: Size, dark: bool) {
         let (rx, ry) = ((d + 3.0 + 3.0 * level) / 2.0, (d + 2.0 + 3.0 * level) / 2.0);
         // `Circle().trim(from: 0.04, to: 0.97)`: clockwise from three o'clock.
         let n = 96;
+        let wobble = WOBBLE.get();
         let pts: Vec<Point> = (0..=n)
             .map(|i| {
                 let a = 2.0 * PI * (0.04 + 0.93 * i as f64 / n as f64);
-                pt(rx * a.cos(), ry * a.sin())
+                let offset = wobble * 0.35 * (a * 5.0 + m.t).sin();
+                pt((rx + offset) * a.cos(), (ry + offset) * a.sin())
             })
             .collect();
         c.save();
         c.translate(centre.x, centre.y);
+        // Leave room for the full rotating stroke, including the round end caps.
+        let width = 0.7 + 0.9 * level;
+        let reach = rx.max(ry) + 0.35 * wobble + width * WEIGHT.get() / 2.0;
+        let scale = (size.width.min(size.height) / (2.0 * reach)).min(1.0);
+        c.scale(scale, scale);
         c.rotate(-m.t * 0.9);
         c.set_alpha(loop_alpha);
-        c.stroke(&Path::polyline(&pts), &StrokeStyle::round(0.7 + 0.9 * level), &Paint::Solid(ink.opacity(0.85)));
+        sketch::stroke(c, &Path::polyline(&pts), width, ink.opacity(0.85));
         c.restore();
     }
 
@@ -66,7 +74,7 @@ pub fn draw_icon(c: &mut dyn Canvas, m: &Model, size: Size, dark: bool) {
     c.rotate(m.disc_angle);
     draw_cover(c, &m.info, Rect::new(-r, -r, d, d), true);
     c.restore();
-    stroke(c, &Path::circle(pt(0.0, 0.0), r - 0.25), 0.5, ink.opacity(0.3));
+    sketch::stroke(c, &Path::circle(pt(0.0, 0.0), r - 0.25), 0.5, ink.opacity(0.3));
     c.restore();
 
     if grouped {
@@ -227,6 +235,9 @@ impl MenubarPanel {
         // `.primary` and `.secondary` label colours.
         let primary = base.opacity(0.85);
         let secondary = base.opacity(if dark { 0.55 } else { 0.5 });
+        let size = self.size();
+        let frame = Rect::new(4.0, 4.0, size.width - 8.0, size.height - 8.0);
+        sketch::stroke(c, &sketch::sketch_box(frame, 18.0, 62, 0.9, 1), 1.1, base.opacity(0.35));
         let g = geometry();
         let deck = &m.deck;
         let has_track = deck.media.has_track();
@@ -299,9 +310,8 @@ impl MenubarPanel {
         }
         let h = 5.0 + 2.0 * a;
         let w = g.seek.width;
-        let bar = |width: f64| Path::rounded_rect(Rect::new(g.seek.x, g.seek.mid_y() - h / 2.0, width, h), h / 2.0, false);
-        fill(c, &bar(w), primary.opacity(0.12));
-        fill(c, &bar((w * fraction).max(5.0)), primary.opacity(0.7 + 0.2 * a));
+        let rail = Rect::new(g.seek.x, g.seek.mid_y() - h / 2.0, w, h);
+        sketch::track(c, rail, (w * fraction).max(5.0), primary.opacity(0.35), primary.opacity(0.7 + 0.2 * a), 88);
 
         let f = Font::system(10.0, 500).mono_digits();
         let met = c.measure_text("0", &f);
@@ -363,6 +373,12 @@ impl MenubarPanel {
                 }
                 r
             }
+            ViewEvent::Cancel => {
+                self.down = None;
+                self.scrub = None;
+                self.press_to(None);
+                Response::redraw()
+            }
             ViewEvent::Hover(_) => Response::default(),
         }
     }
@@ -404,6 +420,7 @@ fn symbol(c: &mut dyn Canvas, sym: Sym, at: Point, s: f64, color: Color) {
     c.translate(at.x, at.y);
     c.begin_layer(color.a, BlendMode::Normal);
     let solid = Color { a: 1.0, ..color };
+    let s = s * WEIGHT.get().powf(0.16);
     match sym {
         Sym::Play => {
             let (w, h) = (0.70 * s, 0.82 * s);
@@ -519,6 +536,18 @@ mod tests {
     fn tap(p: &mut MenubarPanel, m: &mut Model, at: Point) -> Response {
         p.event(ViewEvent::Down(at), m);
         p.event(ViewEvent::Up(at), m)
+    }
+
+    #[test]
+    fn cancelled_scrub_does_not_seek_on_drag_end() {
+        let (mut m, f) = model("Song", None);
+        let mut panel = MenubarPanel::new();
+        let at = geometry().seek.center();
+        panel.event(ViewEvent::Down(at), &mut m);
+        panel.event(ViewEvent::Cancel, &mut m);
+        panel.event(ViewEvent::Up(at), &mut m);
+        assert!(panel.scrub.is_none());
+        assert!(f.log.borrow().is_empty());
     }
 
     #[test]

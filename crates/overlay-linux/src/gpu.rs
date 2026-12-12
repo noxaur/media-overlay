@@ -391,9 +391,10 @@ impl Views {
         out
     }
 
-    /// The view called `id`, while it is on screen.
-    fn shown(&self, id: &str) -> Option<Rc<dyn GpuView>> {
-        self.by_id.get(id).and_then(|w| w.upgrade()).filter(|v| v.frame().is_some())
+    /// A readback may have been submitted before the panel resized or disappeared.
+    fn shown(&self, id: &str, size: Size) -> Option<Rc<dyn GpuView>> {
+        let view = self.by_id.get(id)?.upgrade()?;
+        (view.frame()?.0 == size).then_some(view)
     }
 }
 
@@ -441,7 +442,7 @@ fn pump(overlay: Option<(Size, f64, Scene<'_>)>) -> Option<(gdk::Texture, f64)> 
 /// so it never shows an old one when it comes back.
 fn deliver(done: Vec<overlay_gpu::DrawnLayer>) {
     for d in done {
-        let view = VIEWS.with(|v| v.borrow().shown(d.spec.id));
+        let view = VIEWS.with(|v| v.borrow().shown(d.spec.id, d.spec.bounds.size()));
         if let (Some(view), Some(img)) = (view, d.image) {
             view.show(img);
         }
@@ -535,8 +536,10 @@ mod tests {
         let mut views = Views::default();
         views.by_id.insert("up", Rc::downgrade(&up));
         views.by_id.insert("hidden", Rc::downgrade(&hidden));
-        assert!(views.shown("up").is_some());
-        assert!(views.shown("hidden").is_none());
-        assert!(views.shown("never").is_none());
+        let size = Size::new(10.0, 10.0);
+        assert!(views.shown("up", size).is_some());
+        assert!(views.shown("up", Size::new(20.0, 10.0)).is_none());
+        assert!(views.shown("hidden", size).is_none());
+        assert!(views.shown("never", size).is_none());
     }
 }

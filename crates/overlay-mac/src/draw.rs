@@ -224,7 +224,13 @@ fn deliver(done: Vec<DrawnLayer>) -> Vec<DrawnLayer> {
     for d in done {
         let view = VIEWS.with(|v| v.borrow().by_id.get(d.spec.id).and_then(|w| w.load()));
         match (view, d.image) {
-            (Some(view), Some(img)) => view.show(img),
+            (Some(view), Some(img)) => {
+                // A result from before a resize would be scaled to the new window width.
+                let size = view.bounds().size;
+                if size.width == d.spec.bounds.width && size.height == d.spec.bounds.height {
+                    view.show(img);
+                }
+            }
             (None, image) => overlay.push(DrawnLayer { spec: d.spec, image }),
             (Some(_), None) => {}
         }

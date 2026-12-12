@@ -48,9 +48,13 @@ glib::wrapper! {
 impl SceneWidget {
     pub fn new(width: i32, height: i32) -> SceneWidget {
         let w: SceneWidget = glib::Object::new();
-        w.imp().size.set((width, height));
-        w.set_size_request(width, height);
+        w.resize(width, height);
         w
+    }
+
+    pub fn resize(&self, width: i32, height: i32) {
+        self.imp().size.set((width, height));
+        self.set_size_request(width, height);
     }
 
     /// Lets go of the picture, so nothing old is shown when the widget is shown again.

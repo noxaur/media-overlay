@@ -12,7 +12,48 @@ use std::time::Instant;
 use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::SplitMix;
 
-use crate::paint::{Color, Path};
+use overlay_core::tuning::{self, SPACING, WEIGHT, WOBBLE};
+use crate::canvas::{fill, Canvas, Font};
+use crate::paint::{Color, FillRule, Paint, Path, StrokeStyle};
+
+/// The same pen draws window chrome, buttons, marker strokes and playback controls.
+pub fn stroke(c: &mut dyn Canvas, path: &Path, width: f64, color: Color) {
+    c.stroke(path, &StrokeStyle::round(width * WEIGHT.get()), &Paint::Solid(color));
+}
+
+/// Excalifont has one weight. A second, slightly offset pass adds ink without
+/// changing measured widths or moving the controls as the pen changes.
+pub fn lettering(c: &mut dyn Canvas, text: &str, font: &Font, origin: Point, ink: Color) {
+    let weight = WEIGHT.get();
+    let tilt = 0.008 * WOBBLE.get() * (origin.y * 0.17).sin();
+    c.save();
+    c.translate(origin.x, origin.y);
+    c.rotate(tilt);
+    c.draw_text(text, font, pt(0.0, 0.0), ink.opacity(0.75 + weight * 0.25));
+    if weight > 1.0 {
+        c.draw_text(text, font, pt(0.36 * (weight - 1.0), 0.0), ink.opacity((weight - 1.0) * 0.5));
+    }
+    c.restore();
+}
+
+pub fn marker(c: &mut dyn Canvas, rect: Rect, seed: u64, progress: f64, color: Color) {
+    if progress <= 0.001 || rect.width <= 0.0 {
+        return;
+    }
+    c.save();
+    c.clip(&Path::rounded_rect(rect, rect.height / 2.0, false), FillRule::NonZero);
+    let pts = hatch(rect, SPACING.get(), seed);
+    stroke(c, &trimmed(&pts, progress), 2.1, color);
+    c.restore();
+}
+
+/// The playback scrubber and live sliders share a pencilled track and marker fill.
+pub fn track(c: &mut dyn Canvas, rect: Rect, filled: f64, ink: Color, accent: Color, seed: u64) {
+    let rail = sketch_box(rect, rect.height / 2.0, seed, 0.5, 1);
+    fill(c, &rail, ink.opacity(0.2));
+    stroke(c, &rail, 0.85, ink);
+    marker(c, Rect::new(rect.x, rect.y, filled, rect.height), seed, 1.0, accent);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -127,6 +168,10 @@ pub fn tapered(pts: &[Point], width: f64) -> Path {
 
 /// A box drawn twice over, the second pass lighter, the way a pen goes round a shape.
 pub fn sketch_box(rect: Rect, radius: f64, seed: u64, wobble: f64, passes: u32) -> Path {
+    let wobble = wobble * WOBBLE.get();
+    if wobble == 0.0 {
+        return Path::rounded_rect(rect, radius, false);
+    }
     let mut p = Path::polyline(&outline(rect, radius, seed, wobble));
     if passes > 1 {
         p.add_path(&Path::polyline(&outline(rect.inset(0.6, 0.6), radius, seed.wrapping_add(101), wobble * 0.8)));
@@ -138,11 +183,12 @@ pub fn sketch_box(rect: Rect, radius: f64, seed: u64, wobble: f64, passes: u32) 
 pub fn hatch(rect: Rect, spacing: f64, seed: u64) -> Vec<Point> {
     let mut rng = SplitMix::new(seed);
     let lean = rect.height * 0.55;
+    let wobble = WOBBLE.get();
     let mut x = rect.min_x() - lean;
     let mut pts = vec![pt(x, rect.max_y() + 1.0)];
     let mut up = true;
     while x < rect.max_x() + lean {
-        x += spacing * (0.8 + 0.4 * rng.next());
+        x += spacing * (1.0 + wobble * (0.4 * rng.next() - 0.2));
         let y = if up { rect.min_y() - 1.0 } else { rect.max_y() + 1.0 };
         pts.push(pt(x + if up { lean } else { 0.0 }, y));
         up = !up;
@@ -177,15 +223,16 @@ pub fn trimmed(pts: &[Point], t: f64) -> Path {
 pub fn underline(rect: Rect, seed: u64) -> Path {
     let mut rng = SplitMix::new(seed);
     let lift = rng.next() * 2.0;
+    let wobble = WOBBLE.get();
     let count = 40;
     let pts: Vec<Point> = (0..=count)
         .map(|i| {
             let u = i as f64 / count as f64;
-            let y = rect.mid_y() + (u * PI * 1.3 + 0.4).sin() * 1.6 - lift * u;
+            let y = rect.mid_y() + wobble * ((u * PI * 1.3 + 0.4).sin() * 1.6 - lift * u);
             pt(rect.min_x() + rect.width * u, y)
         })
         .collect();
-    tapered(&pts, rect.height)
+    tapered(&pts, rect.height * WEIGHT.get().sqrt())
 }
 
 /// A loop with an arrowhead: put it back how it was.
@@ -196,9 +243,10 @@ pub fn reset_glyph(rect: Rect) -> Path {
     let from = -0.35 * PI;
     let to = 1.25 * PI;
     let n = 30;
+    let wobble = WOBBLE.get();
     for i in 0..=n {
         let a = from + (to - from) * i as f64 / n as f64;
-        let rr = r * (1.0 + 0.06 * (a * 2.3).sin());
+        let rr = r * (1.0 + wobble * 0.06 * (a * 2.3).sin());
         let q = pt(c.x + a.cos() * rr, c.y - a.sin() * rr);
         if i == 0 {
             p.move_to(q);
@@ -277,13 +325,12 @@ pub struct Spr {
     pub x: f64,
     v: f64,
     pub target: f64,
-    omega: f64,
-    zeta: f64,
+    spring: rune_motion::Spring,
 }
 
 impl Spr {
     pub fn new(x: f64, response: f64, damping: f64) -> Spr {
-        Spr { x, v: 0.0, target: x, omega: 2.0 * PI / response, zeta: damping }
+        Spr { x, v: 0.0, target: x, spring: rune_motion::Spring::from_response(response as f32, damping as f32) }
     }
     pub fn step(&mut self, dt: f64) {
         if self.settled() {
@@ -291,13 +338,9 @@ impl Spr {
             self.v = 0.0;
             return;
         }
-        let n = ((dt / 0.004).ceil() as usize).max(1);
-        let h = dt / n as f64;
-        for _ in 0..n {
-            let a = self.omega * self.omega * (self.target - self.x) - 2.0 * self.zeta * self.omega * self.v;
-            self.v += a * h;
-            self.x += self.v * h;
-        }
+        let (x, v) = self.spring.sample(self.x as f32, self.v as f32, self.target as f32, dt as f32);
+        self.x = x.into();
+        self.v = v.into();
     }
     pub fn settled(&self) -> bool {
         (self.x - self.target).abs() < 1e-3 && self.v.abs() < 1e-2
@@ -317,10 +360,11 @@ impl<K: Copy + Eq + Hash> Presses<K> {
     /// Lets go of everything, and presses `k` in (if any).
     pub fn press(&mut self, k: Option<K>) {
         for s in self.0.values_mut() {
+            s.spring = rune_motion::Spring::from_response(0.2, tuning::damping(0.65) as f32);
             s.target = 0.0;
         }
         if let Some(k) = k {
-            self.0.entry(k).or_insert_with(|| Spr::new(0.0, 0.2, 0.65)).target = 1.0;
+            self.0.entry(k).or_insert_with(|| Spr::new(0.0, 0.2, tuning::damping(0.65))).target = 1.0;
         }
     }
 

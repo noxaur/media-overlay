@@ -216,8 +216,9 @@ impl OverlayController {
                 _ => 16.0,
             };
             let omega_y = if self.model.dock == Dock::Menubar { 15.0 } else { 13.0 };
-            self.cx.step(self.target.x, dt, omega_x, 0.85);
-            self.cy.step(self.target.y, dt, omega_y, 0.85);
+            let damping = crate::tuning::damping(0.85);
+            self.cx.step(self.target.x, dt, omega_x, damping);
+            self.cy.step(self.target.y, dt, omega_y, damping);
             self.place();
         }
 

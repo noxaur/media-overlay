@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 
 use overlay_core::geom::{pt, Point};
 use overlay_core::Model;
+use overlay_core::tuning::{ENERGY, WEIGHT, WOBBLE};
 
 use crate::paint::{Color, Path};
 
@@ -15,12 +16,13 @@ pub fn halo_shapes(m: &Model, center: Point, radius: f64) -> [(Path, Color); 2] 
 }
 
 fn stroke(m: &Model, k: usize, c: Point, r: f64) -> Path {
+    let (weight, energy, wobble) = (WEIGHT.get(), ENERGY.get(), WOBBLE.get());
     let a = &m.analyzer;
     let t = m.t;
     let kd = k as f64;
     let seed = kd * 1.7 + 0.3;
     let boil = (t * 10.0).floor() / 10.0; // drawn-on-paper jitter, 10 fps
-    let (level, onset) = (a.level as f64, a.onset as f64);
+    let (level, onset) = (energy * a.level as f64, energy * a.onset as f64);
     let dir = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
     let start = seed * 2.3 + dir * t * (0.10 + 0.035 * kd) + 0.3 * (t * 0.37 + seed).sin();
     let sweep = 2.0 * PI * (0.98 + 0.12 * (0.5 + 0.5 * (t * 0.21 + seed * 3.0).sin()));
@@ -35,10 +37,10 @@ fn stroke(m: &Model, k: usize, c: Point, r: f64) -> Path {
         let u = i as f64 / count as f64;
         let th = start + sweep * u;
         let mut rad = base;
-        rad += r * 0.020 * (2.0 * th + t * 0.5 + seed).sin();
-        rad += r * 0.013 * (3.0 * th - t * 0.37 + seed * 2.0).sin();
-        rad += r * 0.006 * (7.0 * th + boil * 2.7 + seed).sin();
-        rad += r * 0.035 * (u - 0.5); // spiral a little outward, like a pen going round twice
+        rad += wobble * r * 0.020 * (2.0 * th + t * 0.5 + seed).sin();
+        rad += wobble * r * 0.013 * (3.0 * th - t * 0.37 + seed * 2.0).sin();
+        rad += wobble * r * 0.006 * (7.0 * th + boil * 2.7 + seed).sin();
+        rad += wobble * r * 0.035 * (u - 0.5); // spiral a little outward, like a pen going round twice
 
         // Spectrum around the ring, mirrored so lows sit on one side and highs wrap to meet.
         let mut p = ((th + t * 0.12) / (2.0 * PI)) % 1.0;
@@ -47,17 +49,17 @@ fn stroke(m: &Model, k: usize, c: Point, r: f64) -> Path {
         }
         let mirrored = (p * 2.0 - 1.0).abs();
         let s = a.band(mirrored.powf(1.4)) as f64;
-        rad += r * (0.13 + 0.03 * kd) * s * s * (0.75 + 0.25 * (th * 6.0 + t * 2.4 + seed).sin());
+        rad += energy * r * (0.13 + 0.03 * kd) * s * s * (0.75 + 0.25 * (th * 6.0 + t * 2.4 + seed).sin());
         // Waveform on the first stroke, faded at its ends.
         if k == 0 {
             let env = (PI * u).sin();
-            rad += r * 0.12 * a.wave_sample(u) as f64 * env;
+            rad += energy * r * 0.12 * a.wave_sample(u) as f64 * env;
         }
         rad += r * 0.05 * level + r * 0.02 * onset;
 
         pts.push(pt(c.x + th.cos() * rad * squash_x, c.y + th.sin() * rad * squash_y));
         let taper = (PI * u).sin().max(0.0).powf(0.55);
-        widths.push((0.9 + 0.9 * level + 0.4 * onset) * taper * (0.8 + 0.2 * (th * 3.0 + seed + boil).sin()));
+        widths.push(weight * (0.9 + 0.9 * level + 0.4 * onset) * taper * (0.8 + 0.2 * (th * 3.0 + seed + boil).sin()));
     }
 
     Path::ribbon(&pts, |i| widths[i] / 2.0)
