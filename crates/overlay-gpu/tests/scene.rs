@@ -257,3 +257,24 @@ fn a_batch_carries_a_frame_and_views_together() {
     let (mean, max, _) = common::compare(&got, &want, 24);
     assert!(mean == 0.0 && max == 0, "mean {mean:.3}, max {max}");
 }
+
+#[test]
+fn solstice_moves_rigid_parts_without_repainting_them() {
+    let mut r = common::renderer();
+    let mut m = model(true);
+    let size = window_size();
+    let first = layers(&mut r, &m, size);
+    m.arm_travel.x = overlay_core::turntable::stylus(0.38);
+    m.disc_angle += 0.25;
+    let moved = layers(&mut r, &m, size);
+    for id in ["deck-arm", "deck-hub", "deck-drive", "deck-body"] {
+        let before = first.iter().find(|l| l.spec.id == id).unwrap();
+        let after = moved.iter().find(|l| l.spec.id == id).unwrap();
+        assert!(after.image.is_none(), "{id} repainted during motion");
+        assert_eq!(before.spec.transform != after.spec.transform, matches!(id, "deck-arm" | "deck-hub"));
+    }
+    m.wall_mounted = true;
+    let wall = layers(&mut r, &m, size);
+    let hardware: Vec<_> = wall.iter().map(|l| l.spec.id).filter(|id| id.starts_with("deck-")).collect();
+    assert_eq!(hardware, ["deck-arm"]);
+}

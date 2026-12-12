@@ -232,7 +232,7 @@ pub fn draw_dust(c: &mut dyn Canvas, r: f64) {
             .map(|_| {
                 let a = rng.next() * 2.0 * PI;
                 let d = r * (0.5 + 0.45 * rng.next());
-                let s = 0.6 + rng.next() * 0.9;
+                let s = 0.24 + rng.next() * 0.42;
                 (ellipse(a.cos() * d, a.sin() * d, s, s), 0.10 + 0.14 * rng.next())
             })
             .collect()

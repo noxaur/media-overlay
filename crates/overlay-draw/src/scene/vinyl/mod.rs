@@ -1,4 +1,4 @@
-//! The record as vinyl on a compact teak linear-tracking deck.
+//! The record as vinyl on a compact walnut deck.
 //! Geometry lives in `overlay_core::turntable` so hit testing matches the drawing.
 
 mod deck;
@@ -6,7 +6,6 @@ mod label;
 mod record;
 mod surface;
 mod util;
-mod wood;
 
 use overlay_core::geom::{Point, Rect};
 use overlay_core::{Model, Vec3};
@@ -23,20 +22,26 @@ pub const ASSEMBLY_SIZE: f64 = 400.0;
 pub fn draw_vinyl_assembly(c: &mut dyn Canvas, m: &Model, n: Vec3, center: Point) {
     c.save();
     c.translate(center.x, center.y);
-    // No bass pulse here: the record, platter and deck are one rigid machine (the scribble still pulses).
-    record::draw_record(c, m, n);
-    // The deck folds away when it isn't shown with the record.
-    let presence = m.deck_presence.x.clamp(0.0, 1.0);
-    if presence > 0.001 {
-        let grouped = presence < 0.999;
-        if grouped {
+    let hardware = |c: &mut dyn Canvas, parts: &[deck::Part]| {
+        let presence = m.deck_presence.x.clamp(0.0, 1.0);
+        if presence <= 0.001 {
+            return;
+        }
+        if presence < 0.999 {
             c.begin_layer(presence, BlendMode::Normal);
         }
-        deck::draw_deck_part(c, m, deck::Mode::All);
-        if grouped {
+        for &part in parts {
+            if part.visible(m) {
+                part.flat(c, m);
+            }
+        }
+        if presence < 0.999 {
             c.end_layer();
         }
-    }
+    };
+    hardware(c, deck::BELOW);
+    record::draw_record(c, m, n);
+    hardware(c, deck::ABOVE);
     c.restore();
 }
 
@@ -53,10 +58,15 @@ fn at_center(c: &mut dyn Canvas, center: Point, draw: impl FnOnce(&mut dyn Canva
 /// that changed; the print and the label are drawn once and turned by their layer, as the record spins.
 /// While the whole machine fades, its parts would show through one another, so it is one layer then.
 pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: Point, bounds: Rect, pose: &Transform3D, opacity: f64) {
-    if opacity < 0.999 {
+    if opacity < 0.999 || (0.001..0.999).contains(&m.deck_presence.x) {
         let spec = LayerSpec { id: "disc", bounds, transform: *pose, opacity, content_key: None };
         comp.layer(&spec, &mut |c| draw_vinyl_assembly(c, m, n, center));
         return;
+    }
+    for &part in deck::BELOW {
+        if part.visible(m) {
+            part.layer(comp, m, center, pose, opacity);
+        }
     }
     // The record's turn, about its centre, before the pose.
     let spin = Transform3D::translate(-center.x, -center.y, 0.0)
@@ -97,26 +107,9 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
         let spec = LayerSpec { id, bounds: own, transform, opacity, content_key: Some(record::part_key(m, n, part)) };
         comp.layer(&spec, &mut |c| at_center(c, center, |c| record::draw_part(c, m, n, part)));
     }
-    let presence = m.deck_presence.x.clamp(0.0, 1.0);
-    if presence <= 0.001 {
-        return;
+    for &part in deck::ABOVE {
+        if part.visible(m) {
+            part.layer(comp, m, center, pose, opacity);
+        }
     }
-    if presence < 0.999 {
-        // Fading in or out: one layer, so the motor's cap isn't faded a second time over the body.
-        let spec = LayerSpec { id: "deck-body", bounds, transform: *pose, opacity: opacity * presence, content_key: None };
-        comp.layer(&spec, &mut |c| at_center(c, center, |c| deck::draw_deck_part(c, m, deck::Mode::All)));
-        return;
-    }
-    let body = LayerSpec { id: "deck-body", bounds, transform: *pose, opacity, content_key: Some(deck::body_key(m)) };
-    comp.layer(&body, &mut |c| at_center(c, center, |c| deck::draw_deck_part(c, m, deck::Mode::Body)));
-    // The puck's cap turns with the motor: a small layer, redrawn every frame.
-    let pb = deck::puck_bounds(m);
-    let puck = LayerSpec {
-        id: "deck-puck",
-        bounds: Rect::new(center.x + pb.x, center.y + pb.y, pb.width, pb.height),
-        transform: *pose,
-        opacity,
-        content_key: None,
-    };
-    comp.layer(&puck, &mut |c| at_center(c, center, |c| deck::draw_deck_part(c, m, deck::Mode::Puck)));
 }
