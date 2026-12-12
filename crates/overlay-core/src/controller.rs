@@ -202,13 +202,24 @@ impl OverlayController {
                 let target = self.policy.tucked_center(side, self.target.y, vf);
                 self.cx.x += target.x - self.target.x;
                 self.target = target;
-            } else if side == Dock::Free && !self.dragging {
-                if self.model.wall_mounted {
-                    let a = self.model.deck_angle_goal;
-                    self.target = self.target + vec2(-delta * a.cos(), -delta * a.sin());
-                } else {
-                    self.target = self.policy.clamp_on_screen(self.target, vf, 24.0);
+            } else if side == Dock::Free && self.model.wall_mounted {
+                // Move both ends of the spring so resizing pivots at the rim without disturbing a landing.
+                let a = self.model.deck_angle_goal;
+                let shift = vec2(-delta * a.cos(), -delta * a.sin());
+                self.cx.x += shift.dx;
+                self.cy.x += shift.dy;
+                self.target = self.target + shift;
+                if let Grab::Window { offset } = &mut self.grab {
+                    offset.dx += shift.dx;
+                    offset.dy += shift.dy;
+                } else if matches!(self.grab, Grab::Platter { .. }) {
+                    // A change of pivot is not a turn of the record.
+                    let rel = self.local(self.last_drag_point - self.center());
+                    self.grab = Grab::Platter { last_angle: rel.dy.atan2(rel.dx) };
+                    self.press_point = Some(rel);
                 }
+            } else if side == Dock::Free && !self.dragging {
+                self.target = self.policy.clamp_on_screen(self.target, vf, 24.0);
             }
         }
         self.place();
