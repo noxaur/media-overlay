@@ -41,6 +41,7 @@ pub(crate) struct DmabufFns {
 }
 
 pub struct Gpu {
+    pub(crate) allocations: crate::perf::Allocations,
     pub(crate) _entry: ash::Entry,
     pub(crate) instance: ash::Instance,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -327,6 +328,7 @@ impl Gpu {
 
         let patience = if props.device_type == vk::PhysicalDeviceType::CPU { 120_000_000_000 } else { 2_000_000_000 };
         Ok(Gpu {
+            allocations: Default::default(),
             patience,
             _entry: entry,
             instance,
