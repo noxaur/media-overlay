@@ -58,12 +58,21 @@ fn gpu_frame(r: &mut Renderer, m: &Model, size: Size, scale: f64) -> Option<Imag
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = args.first().map(String::as_str);
+    let benchmarking = matches!(mode, Some("--bench" | "--bench-idle"));
+    if benchmarking {
+        // Pin the normally random error-record shader before Vulkan starts worker threads.
+        let style = std::env::var("MO_DREAM").unwrap_or_else(|_| "riso".into());
+        assert!(overlay_draw::scene::dream::style(&style).is_some(), "Unknown MO_DREAM style: {style}");
+        std::env::set_var("MO_DREAM", &style);
+        eprintln!("Dream style: {style}");
+    }
     let scale: f64 = std::env::var("MO_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
     let size = window_size();
     let mut r = Renderer::new().expect("a Vulkan GPU");
     eprintln!("GPU: {}", r.device_name());
-    if let Some(mode @ ("--bench" | "--bench-idle")) = args.first().map(String::as_str) {
-        return bench(&mut r, size, scale, mode == "--bench-idle");
+    if benchmarking {
+        return bench(&mut r, size, scale, mode == Some("--bench-idle"));
     }
     let prefix = args.first().cloned().unwrap_or("/tmp/scene".into());
     let m = model();
