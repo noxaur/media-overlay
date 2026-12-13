@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,9 +35,13 @@ def benchmark(directory):
         if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
             revision += "-dirty"
         env["MO_PERF_REV"] = revision
+    paths = []
     for mode in ("--bench", "--bench-idle"):
-        subprocess.run(["cargo", "run", "--release", "-p", "overlay-gpu", "--example", "scene", "--", mode],
-                       cwd=ROOT, env=env, check=True, stdout=sys.stderr)
+        output = subprocess.check_output(
+            ["cargo", "run", "--release", "-p", "overlay-gpu", "--example", "scene", "--", mode, "--json"],
+            cwd=ROOT, env=env, text=True)
+        paths.append(directory / json.loads(output)["filename"])
+    return paths
 
 
 def show(rows):
@@ -69,14 +72,9 @@ def main():
     if args.limit < 1:
         parser.error("--limit must be positive")
     directory = Path(os.getenv("MO_PERF_DIR", "target/perf")).resolve()
-    previous = set()
-    if args.command == "bench":
-        previous = set(directory.glob("*.jsonl"))
-        benchmark(directory)
+    paths = benchmark(directory) if args.command == "bench" else directory.glob("*.jsonl")
     rows = []
-    for path in sorted(directory.glob("*.jsonl"), reverse=True):
-        if path in previous:
-            continue
+    for path in sorted(paths, reverse=True):
         row = latest(path)
         if row:
             rows.append(row)

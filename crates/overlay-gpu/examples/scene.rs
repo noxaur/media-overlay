@@ -79,6 +79,8 @@ fn bench(r: &mut Renderer, size: Size, scale: f64, idle: bool) {
 
     assert!(scale.is_finite() && scale > 0.0, "MO_SCALE must be positive");
     let mut m = model();
+    // The live sky depends on local time. Keep both workloads identical across runs.
+    m.light = overlay_core::Lighting::default();
     let n = std::env::var("MO_FRAMES").map_or(240, |v| v.parse::<usize>().expect("MO_FRAMES is a count"));
     assert!(n > 0, "MO_FRAMES must be positive");
     let mut draw = |r: &mut Renderer, i: usize| {
@@ -103,6 +105,10 @@ fn bench(r: &mut Renderer, size: Size, scale: f64, idle: bool) {
         samples.push(start.elapsed().as_secs_f64() * 1000.0);
     }
     let report = r.finish_benchmark(&mut samples, scale).expect("write benchmark report");
+    if std::env::args().any(|arg| arg == "--json") {
+        println!("{report}");
+        return;
+    }
     let times = &report["frame_ms"];
     println!("{name}: {n} frames at {}×{} @{scale}x: {:.3} ms mean, {:.3} ms p95 (with read-back), {shown} shown",
         size.width, size.height, times["mean"].as_f64().unwrap(), times["p95"].as_f64().unwrap());

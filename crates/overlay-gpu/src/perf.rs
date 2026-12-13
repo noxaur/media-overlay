@@ -105,15 +105,12 @@ impl Run {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        let path = dir.join(format!(
-            "{}-{}.jsonl",
-            timestamp.as_nanos(),
-            std::process::id()
-        ));
+        let filename = format!("{}-{}.jsonl", timestamp.as_nanos(), std::process::id());
+        let path = dir.join(&filename);
         let file = File::create_new(&path)?;
         eprintln!("Performance: {}", path.display());
         let meta = json!({
-            "version": 1, "run": name, "started_ms": timestamp.as_millis(),
+            "version": 1, "filename": filename, "run": name, "started_ms": timestamp.as_millis(),
             "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "gpu": gpu.name,
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
             "revision": std::env::var("MO_PERF_REV").ok(),
