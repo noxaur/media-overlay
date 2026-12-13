@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::math::clock;
 use overlay_core::tab_layout::{self, Item};
-use overlay_core::{Dock, Model};
+use overlay_core::{Model, Side};
 
 use crate::canvas::{fill, Canvas, Font};
 use crate::sketch;
@@ -25,7 +25,7 @@ pub fn content_key(m: &Model) -> u64 {
     m.dark.hash(&mut h);
     WEIGHT.get().to_bits().hash(&mut h);
     WOBBLE.get().to_bits().hash(&mut h);
-    (m.tab_side == Dock::Right).hash(&mut h);
+    (m.tab_side == Side::Right).hash(&mut h);
     m.deck.is_playing().hash(&mut h);
     m.pressed_button.hash(&mut h);
     clock(m.deck.position()).hash(&mut h);
@@ -100,7 +100,7 @@ fn glyph(item: Item, playing: bool, s: f64) -> Path {
 pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
     let dark = m.dark;
     let ink = if dark { Color::WHITE } else { Color::white(0.12, 1.0) };
-    let right = m.tab_side == Dock::Right;
+    let right = m.tab_side == Side::Right;
     let inward = if right { -1.0 } else { 1.0 };
     // Centre of the on-screen strip relative to the tab's centre.
     let shift = inward * (tab_layout::WIDTH / 2.0 - tab_layout::VISIBLE / 2.0 - 4.0);

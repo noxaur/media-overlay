@@ -246,7 +246,7 @@ fn report(platform: &Rc<LinuxPlatform>) {
     let caps = platform.capabilities();
     println!("Working in this build:\n{}\n", indent(&caps.to_string()));
     let policy = DockingPolicy::new(caps);
-    let homes: Vec<&str> = [("floating", Dock::Free), ("tucked into an edge", Dock::Left), ("in the tray", Dock::Menubar)]
+    let homes: Vec<&str> = [("floating", Dock::Free), ("tucked into an edge", Dock::Compact), ("in the tray", Dock::Menubar)]
         .into_iter()
         .filter(|(_, d)| policy.allows(*d))
         .map(|(n, _)| n)

@@ -29,7 +29,7 @@ It shows Spotify, Apple Music, YouTube or anything else in Now Playing. Allow Sy
 - Click the record to play or pause.
 - Hold **Shift** and scroll the wheel or swipe with two fingers over the overlay to resize the whole player. **Settings → Overlay scale** adjusts it from 50% to 200% in 5% steps. Click the percentage to restore 100%.
 - Drag the label to wind the song forward or back.
-- Drag the hub to move it. Throw it at a screen edge to tuck it away.
+- Drag the hub to move it. Vinyl stays where you release it. A quick throw can tuck the CD into a side tab.
 - Drop it on the menu bar to keep it there. Click the little record to drop it down, and drag it out to set it free again.
 
 The record is vinyl on a compact [Solstice walnut turntable](docs/vinyl-3d/renderer.md) (the **Vinyl turntable** flag; `v` switches back to the CD):
@@ -37,7 +37,10 @@ The record is vinyl on a compact [Solstice walnut turntable](docs/vinyl-3d/rende
 - The arm follows the song across the grooves. Drag it between grooves to cue without changing playback. Park it in the walnut recess to pause, then pull it onto the record to play.
 - Drag the knob vertically or scroll over it to adjust volume. Clicking it leaves playback alone.
 - The two keys on the right skip back and forward.
-- Drag the body to swing the turntable to another side. Drop the record against a screen edge and the turntable mounts on that edge, like a wall.
+- Drag the body to swing the turntable to another side. The wooden cabinet sits flush against the edge with its controls accessible. Slide a mounted player along the edge to reposition it, or pull it away to detach.
+- Drag vinyl toward the left or right edge to mount the cabinet. Keep pushing to hide the wood while leaving the full record and arm visible. Push farther to reach the compact playback tab. The top and bottom support mounting only.
+- Pull back through the same states in one drag. Slide along the edge to change height. Release to keep the state you see. Drag speed has no effect.
+- Press **H** or use **Compact player** and **Mount player** in the context menu to switch directly.
 - **Picture disc** prints the cover across the whole record by default. Press `p` to switch between a picture disc and black vinyl.
 - The **Use built-in art** flag (off by default) plays the music on our own "now playing" record instead of the track's cover art (`MO_FLAG_builtinTextures=1`).
 

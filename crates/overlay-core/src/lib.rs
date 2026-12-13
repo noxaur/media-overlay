@@ -32,6 +32,6 @@ pub use flags::{FeatureFlag, FeatureFlags, FlagWatch};
 pub use geom::{pt, vec2, Point, Rect, Size, Vector};
 pub use math::{clock, mix, smoothstep, v3, SplitMix, Spring, Vec3};
 pub use media::{Artwork, MediaController, NullMedia, PlaybackClock, TrackInfo};
-pub use model::{metrics, tab_layout, Dock, Model};
+pub use model::{metrics, tab_layout, Dock, Model, Side};
 pub use platform::*;
 pub use trouble::{RecordState, Trouble};

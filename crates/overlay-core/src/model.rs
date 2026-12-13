@@ -17,16 +17,31 @@ use crate::turntable;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dock {
     Free,
-    Left,
-    Right,
-    /// Lives in the menu bar as a small spinning record, and hangs below it when opened.
+    Mounted,
+    Hidden,
+    Compact,
     Menubar,
 }
 
 impl Dock {
-    /// Tucked into a screen edge as a tab.
-    pub fn is_tucked(self) -> bool {
-        matches!(self, Dock::Left | Dock::Right)
+    pub fn is_mounted(self) -> bool {
+        matches!(self, Self::Mounted | Self::Hidden)
+    }
+
+    pub fn has_cabinet(self) -> bool {
+        matches!(self, Self::Free | Self::Mounted)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn sign(self) -> f64 {
+        if self == Self::Right { 1.0 } else { -1.0 }
     }
 }
 
@@ -59,6 +74,7 @@ pub mod tab_layout {
     pub const CORNER: f64 = 12.0;
     /// Only this much of the tab is on screen; content is centred in it.
     pub const VISIBLE: f64 = 26.0;
+    pub const INSET: f64 = VISIBLE - WIDTH / 2.0;
     pub const TIME_Y: f64 = 62.0;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +149,9 @@ pub struct Model {
     pub dock: Dock,
     /// 0 = disc visible, 1 = tucked away as a tab.
     pub stash: Spring,
-    pub tab_side: Dock,
+    pub tab_side: Side,
+    /// Local offset from the spindle to the tab during a transition.
+    pub tab_offset: f64,
     /// 0 = full-size record, 1 = shrunk into the menu bar icon. Between: on its way, or hovering the bar.
     pub menubar: Spring,
     pub menubar_goal: f64,
@@ -172,9 +190,6 @@ pub struct Model {
     pub output_level: Option<f64>,
     /// The volume knob's position, 0…1, following `output_level`.
     pub knob: Spring,
-    /// Free placement flush against a screen edge, with only the pressing and pickup visible.
-    pub wall_mounted: bool,
-
     /// The error record shown instead of the music, if any, and the one before it (`trouble`).
     pub record: RecordState,
     /// Seconds the error record has been alive, for its shader's motion. It stands still on "nothing playing"
@@ -222,8 +237,9 @@ impl Model {
             hand_on: false,
             hover_amount: Spring::new(0.0),
             dock: Dock::Free,
+            tab_side: Side::Right,
+            tab_offset: 0.0,
             stash: Spring::new(0.0),
-            tab_side: Dock::Right,
             menubar: Spring::new(0.0),
             menubar_goal: 0.0,
             menubar_icon_opacity: 0.0,
@@ -245,7 +261,6 @@ impl Model {
             pressed_deck_button: None,
             output_level: None,
             knob: Spring::new(0.5),
-            wall_mounted: false,
             record: RecordState::MUSIC,
             record_clock: 0.0,
             pending: (None, 0.0),
@@ -256,7 +271,18 @@ impl Model {
         }
     }
 
-    /// How big the record draws: from full size down to the menu bar icon.
+    /// Player and tab opacity. Vinyl swaps at half strength so the two never overlap.
+    pub fn dock_opacities(&self) -> (f64, f64) {
+        if self.vinyl {
+            let t = crate::math::smoothstep(0.0, 1.0, self.stash.x);
+            return if t < 0.5 { (1.0 - t, 0.0) } else { (0.0, t) };
+        }
+        let outside = -self.tab_side.sign() * self.tab_offset - tab_layout::INSET;
+        let t = crate::math::smoothstep(0.45 * metrics::DISC_RADIUS, metrics::DISC_RADIUS, outside);
+        (1.0 - t, t)
+    }
+
+    /// How big the record draws, from full size down to the menu bar icon.
     pub fn disc_scale(&self) -> f64 {
         1.0 - self.menubar.x * (1.0 - metrics::MENUBAR_DISC / metrics::DISC_DIAMETER)
     }
@@ -340,7 +366,7 @@ impl Model {
             3.5 * (t * 0.83).sin() + 1.2 * (t * 1.9).sin() - 2.0 * lvl,
         );
 
-        self.stash.step1(if self.dock.is_tucked() { 1.0 } else { 0.0 }, dt, 11.0);
+        self.stash.step1(f64::from(self.dock == Dock::Compact), dt, 16.0);
         self.step_deck(dt);
         self.menubar.step(self.menubar_goal, dt, 10.0, tuning::damping(0.8));
         self.scribble.step1(f64::from(self.scribble_on), dt, 9.0);
@@ -419,9 +445,9 @@ impl Model {
     }
 
     fn step_deck(&mut self, dt: f64) {
-        let present = self.vinyl && self.dock == Dock::Free;
-        self.deck_presence.step1(if present { 1.0 } else { 0.0 }, dt, 12.0);
-        self.deck_angle.step(self.deck_angle_goal, dt, 9.0, 1.0);
+        let present = self.vinyl && self.dock.has_cabinet();
+        self.deck_presence.step1(f64::from(present), dt, 29.0);
+        self.deck_angle.step1(self.deck_angle_goal, dt, if self.dock == Dock::Compact { 29.0 } else { 9.0 });
 
         let playing = self.deck.is_playing();
         let duration = self.deck.duration();
@@ -433,7 +459,7 @@ impl Model {
         // Where the arm is headed, and how high it sits once it's there.
         let (travel, settled) = if let Some(held) = self.arm_held {
             (held, 0.55)
-        } else if !self.wall_mounted && (!self.has_track || (self.arm_parked && !playing)) {
+        } else if self.dock.has_cabinet() && (!self.has_track || (self.arm_parked && !playing)) {
             (turntable::REST, 0.3) // parked on its rest
         } else {
             (groove, if playing { 0.0 } else { 1.0 }) // cued up while paused
@@ -461,6 +487,9 @@ impl Model {
         self.vinyl = self.flags.is_on(FeatureFlag::VINYL);
         self.picture_disc = self.vinyl && self.flags.is_on(FeatureFlag::PICTURE_DISC);
         if !self.vinyl {
+            if self.dock.is_mounted() {
+                self.dock = Dock::Free;
+            }
             self.arm_held = None;
             self.pressed_deck_button = None;
         }

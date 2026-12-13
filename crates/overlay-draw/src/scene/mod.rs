@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::math::smoothstep;
-use overlay_core::{metrics, Dock, Model};
+use overlay_core::{metrics, Model};
 
 use crate::compose::{Compositor, LayerSpec, Transform3D};
 use crate::paint::{Color, Path};
@@ -85,10 +85,10 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
     let halo_fade = (1.0 - smoothstep(0.4, 0.75, m.menubar.x)) * m.scribble.x.clamp(0.0, 1.0);
     let shadow_fade = 1.0 - smoothstep(0.4, 0.75, m.menubar.x);
     let disc_fade = 1.0 - smoothstep(0.85, 1.0, m.menubar.x);
-    let away = 1.0 - smoothstep(0.55, 0.95, m.stash.x);
+    let (away, tab_opacity) = m.dock_opacities();
 
     // Contact shadow on the desktop, thrown away from the light; longer when the sun is low.
-    let shadow_opacity = (0.20 + 0.22 * m.light.intensity) * (1.0 - m.stash.x) * shadow_fade;
+    let shadow_opacity = (0.20 + 0.22 * m.light.intensity) * away * shadow_fade;
     if shadow_opacity > 0.001 {
         let reach = (16.0 + 7.0 * lift) / l.z.max(0.35) * (0.4 + 0.6 * m.light.intensity);
         let sx = (-l.x * reach).clamp(-44.0, 44.0);
@@ -138,7 +138,9 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
             // reuses nearly everything instead of redrawing it for a change no one could see.
             let q = |v: f64| (v * 256.0).round() / 256.0;
             let nq = overlay_core::v3(q(n.x), q(n.y), q(n.z));
-            let t = pose(m, center, view, 1.0, scale);
+            // Floating drift and tilt would pull a mounted cabinet away from the bezel.
+            let still = m.dock.is_mounted() || m.stash.x > 0.001;
+            let t = if still { Transform3D::scale_about(center, scale) } else { pose(m, center, view, 1.0, scale) };
             vinyl::draw_vinyl_layers(comp, m, nq, center, Rect::from_center(center, view), &t, disc_opacity);
         } else {
             let view = Size::new(d, d);
@@ -154,10 +156,8 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
         }
     }
 
-    let tab_opacity = smoothstep(0.6, 1.0, m.stash.x);
     if tab_opacity > 0.001 {
-        let x = if m.tab_side == Dock::Right { -(r + 48.0) } else { r + 48.0 };
-        let tab_center = pt(center.x + x, center.y);
+        let tab_center = pt(center.x + m.tab_offset, center.y);
         let bounds = Rect::from_center(
             tab_center,
             Size::new(overlay_core::tab_layout::WIDTH + 2.0 * tab::MARGIN, overlay_core::tab_layout::HEIGHT + 2.0 * tab::MARGIN),

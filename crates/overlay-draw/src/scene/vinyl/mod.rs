@@ -23,20 +23,18 @@ pub fn draw_vinyl_assembly(c: &mut dyn Canvas, m: &Model, n: Vec3, center: Point
     c.save();
     c.translate(center.x, center.y);
     let hardware = |c: &mut dyn Canvas, parts: &[deck::Part]| {
-        let presence = m.deck_presence.x.clamp(0.0, 1.0);
-        if presence <= 0.001 {
-            return;
-        }
-        if presence < 0.999 {
-            c.begin_layer(presence, BlendMode::Normal);
-        }
         for &part in parts {
-            if part.visible(m) {
-                part.flat(c, m);
+            let alpha = part.opacity(m);
+            if alpha <= 0.001 {
+                continue;
             }
-        }
-        if presence < 0.999 {
-            c.end_layer();
+            if alpha < 0.999 {
+                c.begin_layer(alpha, BlendMode::Normal);
+            }
+            part.flat(c, m);
+            if alpha < 0.999 {
+                c.end_layer();
+            }
         }
     };
     hardware(c, deck::BELOW);
@@ -58,14 +56,15 @@ fn at_center(c: &mut dyn Canvas, center: Point, draw: impl FnOnce(&mut dyn Canva
 /// that changed; the print and the label are drawn once and turned by their layer, as the record spins.
 /// While the whole machine fades, its parts would show through one another, so it is one layer then.
 pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: Point, bounds: Rect, pose: &Transform3D, opacity: f64) {
-    if opacity < 0.999 || (0.001..0.999).contains(&m.deck_presence.x) {
+    if opacity < 0.999 {
         let spec = LayerSpec { id: "disc", bounds, transform: *pose, opacity, content_key: None };
         comp.layer(&spec, &mut |c| draw_vinyl_assembly(c, m, n, center));
         return;
     }
     for &part in deck::BELOW {
-        if part.visible(m) {
-            part.layer(comp, m, center, pose, opacity);
+        let alpha = opacity * part.opacity(m);
+        if alpha > 0.001 {
+            part.layer(comp, m, center, pose, alpha);
         }
     }
     // The record's turn, about its centre, before the pose.
@@ -118,8 +117,9 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
         comp.layer(&spec, &mut |c| at_center(c, center, |c| record::draw_part(c, m, n, part)));
     }
     for &part in deck::ABOVE {
-        if part.visible(m) {
-            part.layer(comp, m, center, pose, opacity);
+        let alpha = opacity * part.opacity(m);
+        if alpha > 0.001 {
+            part.layer(comp, m, center, pose, alpha);
         }
     }
 }
