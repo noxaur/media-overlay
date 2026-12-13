@@ -336,7 +336,7 @@ fn controller_starts_visible_near_the_right_edge() {
 }
 
 #[test]
-fn clicking_the_label_toggles_play_and_flicking_tucks_it() {
+fn clicking_the_label_toggles_play_and_a_deep_drag_compacts_it() {
     let (c, p, _s, media) = rig();
     run_frames(&p, 0.0, 2);
     let center = c.borrow().center();
@@ -348,17 +348,19 @@ fn clicking_the_label_toggles_play_and_flicking_tucks_it() {
     }
     assert_eq!(media.toggles.get(), 1);
 
-    // Pick it up by the hub and throw it right.
+    // Pick it up by the hub and push to the right bezel.
     {
         let mut c = c.borrow_mut();
         c.pointer_down(PointerEvent { location: center, timestamp: 2.0, alt_held: false });
         for i in 1..=5 {
-            let q = pt(center.x + 40.0 * i as f64, center.y);
+            let q = pt(center.x + (1439. - center.x) * i as f64 / 5., center.y);
             c.pointer_dragged(PointerEvent { location: q, timestamp: 2.0 + 0.01 * i as f64, alt_held: false });
         }
-        c.pointer_up(PointerEvent { location: pt(center.x + 200.0, center.y), timestamp: 2.06, alt_held: false });
+        c.pointer_up(PointerEvent { location: pt(1439., center.y), timestamp: 2.06, alt_held: false });
     }
-    assert_eq!(c.borrow().model.dock, Dock::Right);
+    assert_eq!(c.borrow().model.dock, Dock::Compact);
+    run_frames(&p, 2.06, 20);
+    assert!(c.borrow().model.dock_opacities().1 > 0.99);
 }
 
 #[test]
@@ -368,7 +370,8 @@ fn context_menu_keeps_track_metadata_and_settings_out_of_the_action_list() {
     run_frames(&p, 0.0, 1);
     let menu = c.borrow_mut().context_menu();
     let titles: Vec<_> = menu.iter().map(|e| e.title.as_str()).collect();
-    assert_eq!(titles, ["Pause", "Previous track", "Next track", "Switch to Fake", "", "Tuck into edge", "", "Settings…", "Quit"]);
+    assert_eq!(titles, ["Pause", "Previous track", "Next track", "Switch to Fake", "", "Compact player", "",
+        "Settings…", "Quit"]);
     menu[0].activate();
     assert_eq!(media.toggles.get(), 1);
 }
@@ -402,7 +405,7 @@ fn menu_without_a_player_starts_with_overlay_actions() {
     let (c, _, _, _) = rig();
     c.borrow_mut().model.deck.media = Rc::new(NullMedia);
     let menu = c.borrow_mut().context_menu();
-    assert_eq!(menu[0].title, "Tuck into edge");
+    assert_eq!(menu[0].title, "Compact player");
     assert!(!menu.iter().any(|e| e.shortcut.as_deref() == Some("d")));
 }
 
@@ -480,12 +483,18 @@ fn wall_mounts_on_all_sides_and_releases_without_starting_music() {
                 c.pointer_up(PointerEvent { location, timestamp: time + 2.1, alt_held: false });
             }
             time = run_frames(&platform, time + 2.1, 120);
-            let c = controller.borrow();
-            assert_eq!(c.model.dock, Dock::Free);
-            assert_eq!(c.model.wall_mounted, mounted);
+            let mut c = controller.borrow_mut();
+            assert_eq!(c.model.dock, if mounted { Dock::Mounted } else { Dock::Free });
             assert_eq!(media.toggles.get(), 0);
             if mounted {
-                assert!(c.model.arm_travel.x < turntable::DROP_LIMIT);
+                assert!((c.model.arm_travel.x - turntable::REST).abs() < 0.1);
+                let angle = c.model.deck_angle.x;
+                let key = c.center() + turntable::screen(turntable::button_along(1), turntable::DIAL_OUT, angle);
+                assert!(c.hit(key));
+                let press = PointerEvent { location: key, timestamp: time, alt_held: false };
+                c.pointer_down(press);
+                assert_eq!(c.model.pressed_deck_button, Some(1));
+                c.pointer_up(press);
             }
         }
     }
@@ -556,15 +565,11 @@ fn resizing_during_a_tuck_keeps_the_tab_on_its_original_monitor() {
     e.timestamp += 0.01;
     c.borrow_mut().pointer_dragged(e);
     c.borrow_mut().pointer_up(e);
-    let mut t = 0.0;
-    for _ in 0..60 {
-        t = run_frames(&p, t, 1);
-        let x = c.borrow().center().x;
-        if x > 1440.0 + c.borrow().policy.hide_distance() + 1.0 {
-            break;
-        }
-    }
-    assert!(c.borrow().center().x > 1440.0 + c.borrow().policy.hide_distance() + 1.0);
+    // Resize just after release. Vinyl compacts in place,
+    // so the window never crosses onto the neighbouring display.
+    let t = run_frames(&p, 0., 5);
+    let x = c.borrow().center().x;
+    assert!(x < 1440.0 - turntable::PLATTER_RADIUS + 1.0, "x = {x}");
     c.borrow_mut().scrolled(ScrollEvent { dx: 0.0, dy: 1.0, precise: false, shift_held: true });
     run_frames(&p, t, 90);
     assert!(c.borrow().hit(pt(1430.0, center.y)));
@@ -589,10 +594,12 @@ fn dragging_a_scaled_tab_to_a_stacked_monitor_uses_the_drop_position() {
 }
 
 #[test]
-fn wall_scaling_keeps_the_platter_flush_on_every_frame() {
+fn wall_scaling_keeps_the_visible_hardware_flush() {
     for (location, normal) in [
         (pt(1350., 400.), vec2(1., 0.)),
         (pt(90., 400.), vec2(-1., 0.)),
+        (pt(60., 400.), vec2(-1., 0.)),
+        (pt(1380., 400.), vec2(1., 0.)),
         (pt(720., 90.), vec2(0., -1.)),
         (pt(720., 785.), vec2(0., 1.)),
     ] {
@@ -602,8 +609,9 @@ fn wall_scaling_keeps_the_platter_flush_on_every_frame() {
         c.borrow_mut().pointer_dragged(PointerEvent { location, timestamp: 3., alt_held: false });
         c.borrow_mut().pointer_up(PointerEvent { location, timestamp: 3.1, alt_held: false });
         let mut t = run_frames(&p, 3.1, 180);
-        assert!(c.borrow().model.wall_mounted);
-        let pivot = c.borrow().center() + normal * turntable::PLATTER_RADIUS;
+        assert!(c.borrow().model.dock.is_mounted());
+        let reach = if c.borrow().model.dock == Dock::Hidden { turntable::PLATTER_RADIUS } else { turntable::BODY_OUTER };
+        let pivot = c.borrow().center() + normal * reach;
         // A press can arrive between Shift-scroll and the frame that applies the new scale.
         c.borrow_mut().scrolled(ScrollEvent { dx: 0., dy: 1., precise: false, shift_held: true });
         let press = PointerEvent { location: c.borrow().center(), timestamp: t, alt_held: false };
@@ -611,7 +619,7 @@ fn wall_scaling_keeps_the_platter_flush_on_every_frame() {
         t = run_frames(&p, t, 1);
         c.borrow_mut().pointer_dragged(PointerEvent { timestamp: t, ..press });
         c.borrow_mut().pointer_up(PointerEvent { timestamp: t, ..press });
-        assert!((c.borrow().center() + normal * (turntable::PLATTER_RADIUS * 1.05)).distance(pivot) < 0.001);
+        assert!((c.borrow().center() + normal * (reach * 1.05)).distance(pivot) < 0.001);
 
         // A stationary hand on the platter must not turn it as its centre moves.
         let label = c.borrow().center() + turntable::screen(-45., 30., c.borrow().model.deck_angle_goal);
@@ -628,8 +636,167 @@ fn wall_scaling_keeps_the_platter_flush_on_every_frame() {
         for percent in [150, 200, 50, 100] {
             c.borrow().model.flags.set_scale_percent(percent);
             t = run_frames(&p, t, 1);
-            let rim = c.borrow().center() + normal * (turntable::PLATTER_RADIUS * surface.scale.get());
+            let rim = c.borrow().center() + normal * (reach * surface.scale.get());
             assert!(rim.distance(pivot) < 0.001, "{percent}%: {rim:?} moved from {pivot:?}");
         }
     }
+}
+
+fn hub_event(x: f64, y: f64, timestamp: f64) -> PointerEvent {
+    PointerEvent { location: pt(x, y), timestamp, alt_held: false }
+}
+
+fn drag_hub(c: &ControllerRef, x: f64, y: f64, t: f64) {
+    let mut c = c.borrow_mut();
+    let start = c.center();
+    c.pointer_down(hub_event(start.x, start.y, t));
+    c.pointer_up(hub_event(x, y, t + 0.01));
+}
+
+#[test]
+fn one_drag_crosses_every_state_in_both_directions_at_any_speed() {
+    for sign in [-1., 1.] {
+        for dt in [0.01, 0.8] {
+            for offset in [-20., 0., 20.] {
+                let (controller, _, _, media) = rig();
+                let mut c = controller.borrow_mut();
+                let start = c.center();
+                let wall = 720. + sign * (720. - turntable::BODY_OUTER);
+                let at = |d, t| hub_event(wall + sign * d + offset, 400., t);
+                c.pointer_down(hub_event(start.x + offset, start.y, 1.));
+                let path = [(-80., Dock::Free), (0., Dock::Mounted), (40., Dock::Hidden), (72., Dock::Compact)];
+                for (i, (depth, dock)) in path.into_iter().chain(path.into_iter().rev()).enumerate() {
+                    c.pointer_dragged(at(depth, 1. + dt * (i + 1) as f64));
+                    assert_eq!(c.model.dock, dock);
+                }
+                c.pointer_up(at(40., 10.));
+                assert_eq!(c.model.dock, Dock::Hidden);
+                assert_eq!(media.toggles.get(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_restore_and_detach_still_work() {
+    let (controller, _, _, _) = rig();
+    for dock in [Dock::Compact, Dock::Mounted, Dock::Compact] {
+        assert!(controller.borrow_mut().key(KeyPress::Character("h".into())));
+        assert_eq!(controller.borrow().model.dock, dock);
+    }
+    for (title, dock) in [("Mount player", Dock::Mounted), ("Detach from edge", Dock::Free)] {
+        let menu = controller.borrow_mut().context_menu();
+        menu.iter().find(|e| e.title == title).unwrap().activate();
+        assert_eq!(controller.borrow().model.dock, dock);
+    }
+}
+
+#[test]
+fn hidden_survives_release_and_vertical_moves_without_invisible_controls() {
+    let (controller, p, _, _) = rig();
+    let wall = 1440. - turntable::BODY_OUTER;
+    drag_hub(&controller, wall + 35., 350., 1.);
+    let t = run_frames(&p, 1.01, 90);
+    let mut c = controller.borrow_mut();
+    assert_eq!(c.model.dock, Dock::Hidden);
+    let hidden = c.center();
+    assert!((hidden.x + turntable::PLATTER_RADIUS - 1440.).abs() < 0.01);
+    let key = turntable::screen(turntable::button_along(1), turntable::DIAL_OUT, 0.);
+    assert!(!c.hit(hidden + key));
+    c.pointer_down(hub_event(hidden.x, 350., t));
+    c.pointer_dragged(hub_event(hidden.x - 40., 350., t + 0.01));
+    drop(c);
+    let t = run_frames(&p, t + 0.01, 3);
+    let mut c = controller.borrow_mut();
+    assert!(wall < c.center().x && c.center().x < hidden.x);
+    assert!((0.01..0.99).contains(&c.model.deck_presence.x));
+    c.pointer_dragged(hub_event(hidden.x, 520., t + 0.1));
+    assert_eq!(c.model.dock, Dock::Hidden);
+    c.pointer_dragged(hub_event(hidden.x + 30., 520., t + 0.2));
+    assert_eq!(c.model.dock, Dock::Compact);
+    c.pointer_up(hub_event(hidden.x - 40., 520., t + 0.3));
+    assert_eq!(c.model.dock, Dock::Mounted);
+    drop(c);
+    run_frames(&p, t + 0.3, 60);
+    assert!(controller.borrow().hit(pt(wall, 520.) + key));
+}
+
+#[test]
+fn only_the_cd_keeps_throw_momentum() {
+    for (vinyl, dock) in [(true, Dock::Free), (false, Dock::Compact)] {
+        let (c, p, _, _) = rig();
+        if !vinyl {
+            c.borrow_mut().toggle_vinyl();
+        }
+        drag_hub(&c, 650., 450., 1.);
+        run_frames(&p, 1.01, 120);
+        assert_eq!(c.borrow().model.dock, dock);
+        assert!(!vinyl || (c.borrow().center().x - 650.).abs() < 0.1);
+    }
+}
+
+#[test]
+fn a_single_tab_pull_can_restore_the_arm_then_cabinet_then_float() {
+    let (controller, p, _, _) = rig();
+    controller.borrow_mut().toggle_stash();
+    let t = run_frames(&p, 0., 100);
+    let mut c = controller.borrow_mut();
+    let y = c.center().y;
+    c.pointer_down(hub_event(1430., y, t));
+    let path = [(1410., Dock::Hidden), (1420., Dock::Compact), (1400., Dock::Hidden), (1360., Dock::Mounted), (900., Dock::Free)];
+    for (i, (x, dock)) in path.into_iter().enumerate() {
+        c.pointer_dragged(hub_event(x, y, t + 0.05 * (i + 1) as f64));
+        assert_eq!(c.model.dock, dock);
+    }
+    let free = c.center();
+    c.pointer_up(hub_event(900., y, t + 0.31));
+    assert_eq!(c.center(), free);
+    assert_eq!(c.model.dock, Dock::Free);
+    drop(c);
+    run_frames(&p, t + 0.31, 30);
+    assert_eq!(controller.borrow().model.dock_opacities().1, 0.);
+}
+
+#[test]
+fn tab_stays_at_the_bezel_during_shortcut_transitions() {
+    for scale in [0.5, 1., 1.25, 2.] {
+        for sign in [-1., 1.] {
+            let (controller, p, surface, _) = rig();
+            controller.borrow().model.flags.set_scale_percent((scale * 100.) as i32);
+            let mut t = run_frames(&p, 0., 100);
+            let edge = 720. + sign * 720.;
+            drag_hub(&controller, edge - sign * turntable::BODY_OUTER * scale, 400., t);
+            for tucked in [true, false] {
+                controller.borrow_mut().toggle_stash();
+                for _ in 0..30 {
+                    t = run_frames(&p, t, 1);
+                    let c = controller.borrow();
+                    let origin = surface.origin.get();
+                    let (player, tab) = c.model.dock_opacities();
+                    assert_ne!(tab > 0., player > 0.);
+                    if tab > 0. {
+                        let tab = origin.x + (metrics::WINDOW_WIDTH / 2. + c.model.tab_offset) * scale;
+                        assert!((tab + sign * tab_layout::INSET * scale - edge).abs() < 0.001);
+                    }
+                }
+                assert!((controller.borrow().model.dock_opacities().1 - f64::from(tucked)).abs() < 0.001);
+            }
+        }
+    }
+}
+
+#[test]
+fn mounted_slide_at_corner_keeps_the_wall_and_a_quick_pull_stays_free() {
+    let (controller, p, _, _) = rig();
+    let wall = 1440. - turntable::BODY_OUTER;
+    drag_hub(&controller, wall, 420., 0.);
+    let t = run_frames(&p, 0.01, 60);
+    drag_hub(&controller, wall + 3., 870., t);
+    let t = run_frames(&p, t + 0.01, 60);
+    assert!((controller.borrow().center().x - wall).abs() < 0.1);
+    assert!(controller.borrow().model.deck_angle_goal.cos() > 0.99);
+    drag_hub(&controller, 910., 450., t);
+    run_frames(&p, t + 0.01, 60);
+    assert_eq!(controller.borrow().model.dock, Dock::Free);
+    assert!(controller.borrow().center().distance(pt(910., 450.)) < 0.1);
 }

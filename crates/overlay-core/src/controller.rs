@@ -7,7 +7,7 @@ use crate::docking::{DockingPolicy, Landing};
 use crate::flags::{FeatureFlag, FlagWatch};
 use crate::geom::{pt, vec2, Point, Rect, Vector};
 use crate::math::{remainder, smoothstep, Spring};
-use crate::model::{metrics, tab_layout, Dock, Model};
+use crate::model::{metrics, tab_layout, Dock, Model, Side};
 use crate::platform::{
     Display, InputRef, KeyPress, MenuEntry, OverlayInputHandler, OverlaySurface, Platform, PointerCursor, PointerEvent,
     ScrollEvent, StatusAreaItem, StatusPanel, SurfaceLevel, Token,
@@ -17,9 +17,9 @@ use crate::turntable;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grab {
     None,
-    Window { offset: Vector },
+    Window { offset: Vector, mounted: bool },
     Platter { last_angle: f64 },
-    Tab { start: Point, start_center: Point, item: Option<tab_layout::Item> },
+    Tab { side: Side, start: Point, start_center: Point, item: Option<tab_layout::Item> },
     // The vinyl turntable.
     Arm { start: f64 },
     DeckBody { offset: f64 },
@@ -42,11 +42,13 @@ pub struct OverlayController {
     last_time: f64,
     now: f64,
 
-    // Window centre in screen coordinates, animated with springs when not dragged.
+    // The projected drag chooses the target independently of these springs.
     cx: Spring,
     cy: Spring,
     target: Point,
     dragging: bool,
+    // Screen coordinate of the bezel through the entire tuck or restore.
+    tab_edge: Option<f64>,
 
     grab: Grab,
     mouse_down_at: Point,
@@ -106,6 +108,7 @@ impl OverlayController {
                 cy: Spring::new(0.0),
                 target: Point::ZERO,
                 dragging: false,
+                tab_edge: None,
                 grab: Grab::None,
                 mouse_down_at: Point::ZERO,
                 moved: false,
@@ -190,26 +193,28 @@ impl OverlayController {
         if self.r() == radius {
             return;
         }
-        let side = self.model.dock;
+        let dock = self.model.dock;
         // The animated centre can overshoot onto the next display during the tuck.
-        let display = if side.is_tucked() { self.tab_display(side, self.target) } else { self.platform.display_at(self.target) };
-        let delta = (scale - self.scale()) * turntable::PLATTER_RADIUS;
+        let display = if dock == Dock::Compact { self.tab_display(self.target) } else { self.platform.display_at(self.target) };
+        let reach = if self.model.dock == Dock::Hidden { turntable::PLATTER_RADIUS } else { turntable::BODY_OUTER };
+        let delta = (scale - self.scale()) * reach;
         self.policy.r = radius;
         self.surface.set_scale(scale);
         if let Some(vf) = display.map(|d| d.visible_frame) {
-            if side.is_tucked() {
+            if dock == Dock::Compact {
                 // Keep the tab under the pointer even across several rapid resize events.
-                let target = self.policy.tucked_center(side, self.target.y, vf);
-                self.cx.x += target.x - self.target.x;
-                self.target = target;
-            } else if side == Dock::Free && self.model.wall_mounted {
-                // Move both ends of the spring so resizing pivots at the rim without disturbing a landing.
+                let before = self.target;
+                self.stash(self.model.tab_side, before.y, vf);
+                self.cx.x += self.target.x - before.x;
+                self.cy.x += self.target.y - before.y;
+            } else if dock.is_mounted() {
+                // Move both ends of the spring so resizing pivots at the cabinet without disturbing a landing.
                 let a = self.model.deck_angle_goal;
                 let shift = vec2(-delta * a.cos(), -delta * a.sin());
                 self.cx.x += shift.dx;
                 self.cy.x += shift.dy;
                 self.target = self.target + shift;
-                if let Grab::Window { offset } = &mut self.grab {
+                if let Grab::Window { offset, .. } = &mut self.grab {
                     offset.dx += shift.dx;
                     offset.dy += shift.dy;
                 } else if matches!(self.grab, Grab::Platter { .. }) {
@@ -218,7 +223,7 @@ impl OverlayController {
                     self.grab = Grab::Platter { last_angle: rel.dy.atan2(rel.dx) };
                     self.press_point = Some(rel);
                 }
-            } else if side == Dock::Free && !self.dragging {
+            } else if dock == Dock::Free && !self.dragging {
                 self.target = self.policy.clamp_on_screen(self.target, vf, 24.0);
             }
         }
@@ -236,9 +241,10 @@ impl OverlayController {
         let dist = rel.length();
         let r = metrics::DISC_RADIUS;
         match self.model.dock {
-            Dock::Free => dist < r * 1.18 || self.over_deck(rel),
+            Dock::Hidden => dist < turntable::PLATTER_RADIUS || self.over_deck(rel),
+            Dock::Free | Dock::Mounted => dist < r * 1.18 || self.over_deck(rel),
             Dock::Menubar => self.menubar_open && self.model.menubar.x < 0.3 && dist < r * 1.18 && !self.over_menu_bar(p),
-            Dock::Left | Dock::Right => self.tab_rect().contains(p),
+            Dock::Compact => self.tab_rect().contains(p),
         }
     }
 
@@ -264,7 +270,12 @@ impl OverlayController {
             }
         }
 
-        if !self.dragging && self.surface.is_visible() {
+        if self.model.vinyl && matches!(self.model.dock, Dock::Mounted | Dock::Hidden | Dock::Compact) {
+            // Edge moves are critically damped: a cabinet never swings past the bezel.
+            self.cx.step1(self.target.x, dt, 29.0);
+            self.cy.step1(self.target.y, dt, 29.0);
+            self.place();
+        } else if !self.dragging && self.surface.is_visible() {
             let omega_x = match self.model.dock {
                 Dock::Free => 13.0,
                 Dock::Menubar => 15.0,
@@ -317,16 +328,27 @@ impl OverlayController {
 
         self.model.dark = self.surface.prefers_dark();
         let lean = self.edge_lean(self.center());
-        let cursor = if self.model.dock.is_tucked() || self.over_deck_controls(rel) { None } else { Some(rel) };
+        let cursor = if self.model.dock == Dock::Compact || self.over_deck_controls(rel) { None } else { Some(rel) };
         let press = self.press_point;
         self.model.tick(dt, lean, cursor, press);
     }
 
-    fn place(&self) {
-        self.surface.set_origin(pt(
-            (self.cx.x - metrics::WINDOW_WIDTH * self.scale() / 2.0).round(),
-            (self.cy.x - metrics::WINDOW_HEIGHT * self.scale() / 2.0).round(),
-        ));
+    fn place(&mut self) {
+        let scale = self.scale();
+        let origin = pt(
+            (self.cx.x - metrics::WINDOW_WIDTH * scale / 2.0).round(),
+            (self.cy.x - metrics::WINDOW_HEIGHT * scale / 2.0).round(),
+        );
+        if let Some(edge) = self.tab_edge {
+            let sign = self.model.tab_side.sign();
+            // Compensate for the rounded window origin too, including fractional desktop scaling.
+            self.model.tab_offset = (edge - origin.x) / scale - metrics::WINDOW_WIDTH / 2.0 - sign * tab_layout::INSET;
+            if self.model.dock != Dock::Compact && self.model.dock_opacities().1 == 0.0 {
+                self.tab_edge = None;
+                self.model.tab_offset = 0.0;
+            }
+        }
+        self.surface.set_origin(origin);
     }
 
     fn volume(&mut self) -> Option<&dyn OutputVolume> {
@@ -337,7 +359,7 @@ impl OverlayController {
     }
 
     fn deck_shown(&self) -> bool {
-        self.model.vinyl && self.model.deck_presence.x > 0.5
+        self.model.vinyl && (self.model.dock == Dock::Hidden || (self.model.dock.has_cabinet() && self.model.deck_presence.x > 0.5))
     }
 
     /// On the wooden deck or its arm (vinyl skin only).
@@ -347,12 +369,13 @@ impl OverlayController {
         }
         let a = self.model.deck_angle.x;
         turntable::hits_arm(rel, a, self.model.arm_travel.x)
-            || (!self.model.wall_mounted && (turntable::hits_loop(rel, a) || self.over_deck_controls(rel)))
+            || (self.model.dock.has_cabinet() && turntable::hits_loop(rel, a))
+            || self.over_deck_controls(rel)
     }
 
     /// Over the deck's body, keys, knob or motor: hold the tilt still so they don't move under the pointer.
     fn over_deck_controls(&self, rel: Vector) -> bool {
-        if !self.deck_shown() || self.model.wall_mounted || self.model.dock != Dock::Free {
+        if !self.deck_shown() || !self.model.dock.has_cabinet() {
             return false;
         }
         let a = self.model.deck_angle.x;
@@ -378,8 +401,8 @@ impl OverlayController {
     fn tab_rect(&self) -> Rect {
         let h = tab_layout::HEIGHT * self.scale();
         let w = tab_layout::WIDTH * self.scale();
-        let offset = self.r() + 48.0 * self.scale();
-        let tab_x = if self.model.tab_side == Dock::Right { self.cx.x - offset } else { self.cx.x + offset };
+        let sign = self.model.tab_side.sign();
+        let tab_x = self.tab_edge.unwrap_or(self.cx.x) - sign * tab_layout::INSET * self.scale();
         Rect::new(tab_x - w / 2.0, self.cy.x - h / 2.0, w, h)
     }
 
@@ -411,7 +434,7 @@ impl OverlayController {
     fn settle(&mut self, v: Vector) {
         let c = self.center();
         let Some(vf) = self.platform.display_at(c).map(|d| d.visible_frame) else { return };
-        let projected = self.policy.projected(c, v);
+        let projected = if self.model.vinyl { c } else { self.policy.projected(c, v) };
 
         // Dropped on (or flung at) the menu bar: become a menu bar app.
         if self.in_menubar_zone(c) || self.in_menubar_zone(projected) {
@@ -430,81 +453,59 @@ impl OverlayController {
             }
             self.leave_menubar();
         }
-        match self.policy.landing(projected, vf) {
-            Landing::Edge(side, y) => {
-                self.model.tab_side = side;
-                self.stash(side, Some(y));
-            }
-            Landing::Free(p) => {
-                self.model.dock = Dock::Free;
-                self.target = if self.model.vinyl { self.mount_on_wall(projected, p, vf) } else { p };
-            }
+        self.land(self.policy.landing(projected, vf, self.model.vinyl), vf);
+    }
+
+    fn land(&mut self, landing: Landing, vf: Rect) {
+        self.model.dock = landing.dock;
+        self.target = landing.center;
+        if let Some(angle) = landing.angle {
+            self.model.deck_angle_goal = angle + 2.0 * PI * ((self.model.deck_angle_goal - angle) / (2.0 * PI)).round();
+        }
+        if landing.dock == Dock::Compact {
+            let side = Side::nearest(self.target, vf);
+            self.model.tab_side = side;
+            self.tab_edge = Some(side.edge(vf));
         }
     }
 
-    /// Vinyl: dropped up against a screen edge, the deck turns to face that edge ("the wall")
-    /// and the record sits flush with it, so the body hangs off screen and only the record and its arm show.
-    fn mount_on_wall(&mut self, c: Point, p: Point, vf: Rect) -> Point {
-        let r = self.r();
-        let gaps = [
-            (0.0, vf.max_x() - (c.x + r)),
-            (PI, c.x - r - vf.min_x()),
-            (PI / 2.0, vf.max_y() - (c.y + r)),
-            (-PI / 2.0, c.y - r - vf.min_y()),
-        ];
-        let (side, gap) = gaps.into_iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-        self.model.wall_mounted = gap < 44.0;
-        if !self.model.wall_mounted {
-            return p;
+    fn drag_edge(&mut self, raw: Point, vf: Rect) {
+        self.land(self.policy.landing(raw, vf, true), vf);
+        if self.model.dock == Dock::Free {
+            self.cx = Spring::new(self.target.x);
+            self.cy = Spring::new(self.target.y);
         }
-        let goal = side + 2.0 * PI * ((self.model.deck_angle_goal - side) / (2.0 * PI)).round();
-        self.model.deck_angle_goal = goal;
-        let flush = turntable::PLATTER_RADIUS * self.scale() - r;
-        let mut t = p;
-        if side == 0.0 {
-            t.x = vf.max_x() - r - flush;
-        } else if side == PI {
-            t.x = vf.min_x() + r + flush;
-        } else if side == PI / 2.0 {
-            t.y = vf.max_y() - r - flush;
-        } else {
-            t.y = vf.min_y() + r + flush;
-        }
-        t
+        self.place();
     }
 
-    /// The display a tucked record belongs to. Its centre hangs past the edge, maybe over a neighbouring
-    /// display; the tab itself is on the record's own.
-    fn tab_display(&self, side: Dock, center: Point) -> Option<Display> {
-        let hd = self.policy.hide_distance();
-        let edge = if side == Dock::Right { center.x - hd - 1.0 } else { center.x + hd + 1.0 };
-        self.platform.display_at(pt(edge, center.y))
-    }
-
-    fn stash(&mut self, side: Dock, y: Option<f64>) {
-        let display =
-            if self.model.dock.is_tucked() { self.tab_display(self.model.dock, self.center()) } else { self.platform.display_at(self.center()) };
-        let Some(vf) = display.map(|d| d.visible_frame) else { return };
-        if !side.is_tucked() || !self.policy.can_tuck() {
+    fn detach(&mut self) {
+        if !self.model.dock.is_mounted() {
             return;
         }
-        self.target = self.policy.tucked_center(side, y.unwrap_or(self.cy.x), vf);
-        self.model.wall_mounted = false;
-        self.model.dock = side;
-        let hd = self.policy.hide_distance();
-        if side == Dock::Right {
-            self.cx.x = self.cx.x.min(vf.max_x() + hd);
-        } else {
-            self.cx.x = self.cx.x.max(vf.min_x() - hd);
+        if let Some(display) = self.platform.display_at(self.target) {
+            self.model.dock = Dock::Free;
+            self.target = self.policy.clamp_on_screen(self.target, display.visible_frame, turntable::BODY_OUTER * self.scale() - self.r() + 60.0);
         }
+    }
+
+    // The CD may sit over the next monitor. Sample just inside the tab's bezel.
+    fn tab_display(&self, center: Point) -> Option<Display> {
+        self.platform.display_at(pt(self.tab_edge? - self.model.tab_side.sign(), center.y))
+    }
+
+    fn stash(&mut self, side: Side, y: f64, vf: Rect) {
+        self.land(self.policy.at_side(Dock::Compact, side, y, vf, self.model.vinyl), vf);
     }
 
     fn unstash(&mut self) {
-        let side = self.model.dock;
-        let Some(vf) = self.tab_display(side, self.center()).map(|d| d.visible_frame) else { return };
-        self.model.dock = Dock::Free;
-        let r = self.r();
-        self.target = pt(if side == Dock::Left { vf.min_x() + r + 60.0 } else { vf.max_x() - r - 60.0 }, self.cy.x);
+        let Some(vf) = self.tab_display(self.target).map(|d| d.visible_frame) else { return };
+        let side = self.model.tab_side;
+        if self.model.vinyl {
+            self.land(self.policy.at_side(Dock::Mounted, side, self.target.y, vf, true), vf);
+        } else {
+            self.model.dock = Dock::Free;
+            self.target = pt(side.edge(vf) - side.sign() * (self.r() + 60.0), self.cy.x);
+        }
     }
 
     // MARK: menu bar
@@ -526,7 +527,6 @@ impl OverlayController {
             self.status_item = Some(item);
             self.make_status_panel();
         }
-        self.model.wall_mounted = false;
         self.model.dock = Dock::Menubar;
         self.sync_scale();
         self.menubar_open = false;
@@ -655,8 +655,15 @@ impl OverlayController {
     // MARK: flags
 
     fn flags_changed(&mut self) {
+        let vinyl = self.model.vinyl;
         self.model.apply_style_flags();
         self.sync_scale();
+        if self.model.vinyl != vinyl && self.model.dock == Dock::Compact {
+            // The CD hangs past the edge and vinyl swaps in place: move to the new skin's home.
+            if let Some(vf) = self.tab_display(self.target).map(|d| d.visible_frame) {
+                self.stash(self.model.tab_side, self.target.y, vf);
+            }
+        }
         // The dropdown is built from flags (whether there is one, what it's made of): rebuild it closed.
         if self.status_item.is_some() && self.current_panel_flags() != self.panel_flags {
             if self.menubar_open {
@@ -678,9 +685,6 @@ impl OverlayController {
                 self.target = pt(c.x.max(vf.min_x() + r + 24.0).min(vf.max_x() - r - 24.0), vf.max_y() - r - 90.0);
             }
         } else if self.policy.can_live_in_menubar() {
-            if self.model.dock.is_tucked() {
-                self.model.dock = Dock::Free;
-            }
             self.enter_menubar(true);
         }
     }
@@ -689,12 +693,10 @@ impl OverlayController {
         if self.model.dock == Dock::Menubar || !self.policy.can_tuck() {
             return;
         }
-        if self.model.dock == Dock::Free {
-            let c = self.center();
+        if self.model.dock != Dock::Compact {
+            let c = if self.model.dock.is_mounted() { self.target } else { self.center() };
             let vf = self.platform.display_at(c).map(|d| d.visible_frame).unwrap_or(Rect::ZERO);
-            let side = if c.x > vf.mid_x() { Dock::Right } else { Dock::Left };
-            self.model.tab_side = side;
-            self.stash(side, None);
+            self.stash(Side::nearest(c, vf), c.y, vf);
         } else {
             self.unstash();
         }
@@ -717,7 +719,7 @@ impl OverlayController {
 
     pub fn toggle_vinyl(&mut self) {
         self.model.flags.toggle(FeatureFlag::VINYL);
-        self.model.apply_style_flags();
+        self.flags_changed();
     }
 
     pub fn toggle_picture_disc(&mut self) {
@@ -745,18 +747,17 @@ impl OverlayInputHandler for OverlayController {
         self.last_drag_point = p;
         self.last_drag_time = e.timestamp;
         self.dragging = true;
-
-        if self.model.dock.is_tucked() {
+        if self.model.dock == Dock::Compact {
             let item = self.tab_item(p);
-            self.grab = Grab::Tab { start: p, start_center: c, item };
+            self.grab = Grab::Tab { side: self.model.tab_side, start: p, start_center: self.target, item };
             if let Some(item) = item {
                 self.model.pressed_button = Some(item as i32);
             }
             return;
         }
-        if self.model.vinyl && self.model.dock == Dock::Free && self.model.deck_presence.x > 0.5 && !e.alt_held {
+        if self.deck_shown() && !e.alt_held {
             let a = self.model.deck_angle.x;
-            if !self.model.wall_mounted {
+            if self.model.dock.has_cabinet() {
                 if let Some(b) = turntable::button(rel, a) {
                     self.grab = Grab::DeckButton(b);
                     self.model.pressed_deck_button = Some(b);
@@ -782,7 +783,7 @@ impl OverlayInputHandler for OverlayController {
                 self.surface.set_cursor(PointerCursor::Grabbing);
                 return;
             }
-            if !self.model.wall_mounted && turntable::hits_body(rel, a) {
+            if self.model.dock == Dock::Free && turntable::hits_body(rel, a) {
                 // Swing the deck around the record to another side.
                 self.grab = Grab::DeckBody { offset: self.model.deck_angle_goal - rel.dy.atan2(rel.dx) };
                 self.surface.set_cursor(PointerCursor::Grabbing);
@@ -791,7 +792,12 @@ impl OverlayInputHandler for OverlayController {
         }
         if e.alt_held || d < r * 0.40 || d > r {
             // Hub, outer halo, or ⌥: pick up the whole thing.
-            self.grab = Grab::Window { offset: c - p };
+            // Pick up a docked player relative to its wall, even if the previous
+            // transition is still settling when a second press arrives.
+            let mounted = self.model.dock.is_mounted();
+            let mut anchor = if mounted { self.target } else { c };
+            anchor.x += self.model.deck_angle_goal.cos() * self.policy.pickup_depth(self.model.dock);
+            self.grab = Grab::Window { offset: anchor - p, mounted };
         } else {
             // Label area: put a hand on the record.
             self.grab = Grab::Platter { last_angle: rel.dy.atan2(rel.dx) };
@@ -815,29 +821,38 @@ impl OverlayInputHandler for OverlayController {
 
         let rel = self.local(p - self.center());
         match self.grab {
-            Grab::Window { offset } => {
-                if self.moved {
-                    self.model.wall_mounted = false;
+            Grab::Window { offset, mounted } => {
+                if !self.moved {
+                    return;
                 }
-                self.cx.x = p.x + offset.dx;
-                self.cy.x = p.y + offset.dy;
+                let raw = p + offset;
+                let armed = !mounted && self.in_menubar_zone(raw);
+                self.model.menubar_goal = if armed { 0.45 } else { 0.0 };
+                if let Some(s) = &self.status_item {
+                    s.set_highlighted(armed);
+                }
+                if self.model.vinyl && self.model.dock != Dock::Menubar && !armed {
+                    let screen_point = if mounted { self.mouse_down_at } else { raw };
+                    if let Some(display) = self.platform.display_at(screen_point) {
+                        self.drag_edge(raw, display.visible_frame);
+                        return;
+                    }
+                }
+                if self.model.dock != Dock::Menubar {
+                    self.model.dock = Dock::Free;
+                }
+                let v = if self.model.vinyl { Vector::ZERO } else { self.velocity };
+                self.cx = Spring { x: raw.x, v: v.dx };
+                self.cy = Spring { x: raw.y, v: v.dy };
                 // Pulled clear of its dropdown: the card folds away and the record is yours to place.
-                if self.menubar_open && pt(self.cx.x, self.cy.x).distance(self.target) > 90.0 {
+                if self.menubar_open && raw.distance(self.target) > 90.0 {
                     if let Some(panel) = &self.status_panel {
                         if panel.is_visible() {
                             panel.hide();
                         }
                     }
                 }
-                self.cx.v = self.velocity.dx;
-                self.cy.v = self.velocity.dy;
                 self.place();
-                // Held up against the menu bar: the record starts to shrink, ready to drop in.
-                let armed = self.in_menubar_zone(self.center());
-                self.model.menubar_goal = if armed { 0.45 } else { 0.0 };
-                if let Some(s) = &self.status_item {
-                    s.set_highlighted(armed);
-                }
             }
             Grab::Platter { last_angle } => {
                 let a = rel.dy.atan2(rel.dx);
@@ -867,21 +882,38 @@ impl OverlayInputHandler for OverlayController {
             Grab::DeckButton(b) => {
                 self.model.pressed_deck_button = turntable::button(rel, self.model.deck_angle.x).filter(|&i| i == b);
             }
-            Grab::Tab { start, start_center, .. } => {
+            Grab::Tab { side, start, start_center, .. } if self.moved => {
                 self.model.pressed_button = None;
-                // Slide it along the screen edge, or pull it out sideways.
-                self.cx.x = start_center.x + (p.x - start.x);
-                self.cx.v = self.velocity.dx;
-                self.cy.x = start_center.y + (p.y - start.y);
-                self.cy.v = self.velocity.dy;
-                self.place();
+                self.surface.set_cursor(PointerCursor::Grabbing);
+                let raw = pt(start_center.x, start_center.y + p.y - start.y);
+                if self.model.vinyl {
+                    let x = start_center.x + side.sign() * self.policy.pickup_depth(Dock::Compact) + p.x - start.x;
+                    if let Some(display) = self.platform.display_at(raw) {
+                        self.drag_edge(pt(x, raw.y), display.visible_frame);
+                    }
+                } else {
+                    self.cy.x = raw.y;
+                    self.cy.v = self.velocity.dy;
+                    self.place();
+                }
             }
-            Grab::None => {}
+            Grab::Tab { .. } | Grab::None => {}
         }
     }
 
     fn pointer_up(&mut self, e: PointerEvent) {
         let p = e.location;
+        // A pause before release ends a throw. Otherwise the last moving
+        // sample can fling a player that has been stationary for seconds.
+        if matches!(self.grab, Grab::Window { .. }) && !self.model.vinyl && e.timestamp - self.last_drag_time > 0.08 {
+            self.velocity = Vector::ZERO;
+            self.cx.v = 0.0;
+            self.cy.v = 0.0;
+        }
+        // The compositor can coalesce the final motion into the release.
+        if matches!(self.grab, Grab::Window { .. } | Grab::Tab { .. }) && p != self.last_drag_point {
+            self.pointer_dragged(e);
+        }
         self.dragging = false;
         self.press_point = None;
         let grab = std::mem::replace(&mut self.grab, Grab::None);
@@ -898,21 +930,20 @@ impl OverlayInputHandler for OverlayController {
             Grab::Window { .. } => {
                 if !moved {
                     self.model.deck.toggle_play();
-                    self.target = self.center();
-                } else {
+                } else if !self.model.vinyl || self.model.dock == Dock::Menubar || self.model.menubar_goal > 0.0 {
                     self.settle(self.velocity);
                 }
             }
             Grab::Arm { .. } => {
                 let a = self.model.arm_held.unwrap_or(self.model.arm_travel.x);
                 self.model.arm_held = None;
-                if moved && !self.model.wall_mounted && a >= turntable::REST - 5.0 {
+                if moved && a >= turntable::REST - 5.0 {
                     self.model.arm_parked = true;
                     if self.model.deck.is_playing() {
                         self.model.deck.toggle_play();
                     }
                 } else if moved && a <= turntable::DROP_LIMIT {
-                    let from_rest = self.model.arm_parked && !self.model.wall_mounted;
+                    let from_rest = self.model.arm_parked;
                     self.model.arm_parked = false;
                     let duration = self.model.deck.duration();
                     if duration > 0.0 {
@@ -939,7 +970,7 @@ impl OverlayInputHandler for OverlayController {
                     }
                 }
             }
-            Grab::Tab { start, item, .. } => {
+            Grab::Tab { side, start, item, .. } => {
                 self.model.pressed_button = None;
                 if let Some(item) = item {
                     if !moved && self.tab_item(p) == Some(item) {
@@ -952,13 +983,14 @@ impl OverlayInputHandler for OverlayController {
                         return;
                     }
                 }
-                // Only a pull brings it back out; a click on the empty tab does nothing.
-                let inward = if self.model.dock == Dock::Right { start.x - p.x } else { p.x - start.x };
-                if moved && inward > 40.0 {
-                    self.unstash();
-                } else if moved {
-                    let y = self.cy.x;
-                    self.stash(self.model.dock, Some(y));
+                if moved && !self.model.vinyl {
+                    // The CD has no cabinet and still pulls straight out to floating.
+                    let inward = side.sign() * (start.x - p.x);
+                    if inward >= 40.0 {
+                        self.unstash();
+                    } else if let Some(d) = self.tab_display(self.center()) {
+                        self.stash(side, self.cy.x, d.visible_frame);
+                    }
                 }
             }
             Grab::None => {}
@@ -984,14 +1016,13 @@ impl OverlayInputHandler for OverlayController {
             self.model.flags.set_scale_percent(self.model.flags.scale_percent() + crate::FeatureFlags::SCALE_STEP * steps);
             return;
         }
-        if self.model.dock.is_tucked() {
+        if self.model.dock == Dock::Compact {
             return;
         }
         let mouse = self.platform.mouse_location();
         if self.model.vinyl
-            && self.model.dock == Dock::Free
+            && self.model.dock.has_cabinet()
             && self.model.deck_presence.x > 0.5
-            && !self.model.wall_mounted
             && turntable::hits_dial(self.local(mouse - self.center()), self.model.deck_angle.x)
         {
             // Scrolling over the knob turns it.
@@ -1062,8 +1093,16 @@ impl OverlayInputHandler for OverlayController {
 
         let placement_start = m.len();
         if self.model.dock != Dock::Menubar && self.policy.can_tuck() {
-            let title = if self.model.dock == Dock::Free { "Tuck into edge" } else { "Restore overlay" };
+            let title = match (self.model.vinyl, self.model.dock == Dock::Compact) {
+                (true, true) => "Mount player",
+                (true, false) => "Compact player",
+                (false, true) => "Restore overlay",
+                (false, false) => "Tuck into edge",
+            };
             m.push(self.entry(title, |c| c.toggle_stash()).shortcut("h"));
+        }
+        if self.model.dock.is_mounted() {
+            m.push(self.entry("Detach from edge", Self::detach));
         }
         if self.policy.can_live_in_menubar() {
             let home = self.platform.status_area_name();

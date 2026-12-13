@@ -160,10 +160,8 @@ impl OverlaySurface for LayerSurface {
     }
 
     fn set_passes_clicks_through(&self, on: bool) {
-        if self.st.passes.replace(on) != on {
-            // Applied by `redraw`, after the controller's frame: the hit test can't run inside it.
-            self.st.applied.borrow_mut().take();
-        }
+        // With a hit test, Wayland already passes through every transparent area.
+        self.st.passes.set(on);
     }
 
     fn set_level(&self, level: SurfaceLevel) {
@@ -287,18 +285,15 @@ impl State {
         if self.menu_open.get() {
             return region::whole(w, h);
         }
-        let global = self.platform.upgrade().map(|p| p.tracks_pointer_globally()).unwrap_or(false);
-        // The core watches the pointer itself and turns input back on over the record.
-        if self.passes.get() && global {
-            return Vec::new();
-        }
+        // Keep the shape installed when the pointer leaves. Clearing it until
+        // the next cursor poll loses a quick press when returning to the tab.
         let hit = self.hit.borrow().clone();
         match hit {
             Some(hit) => {
                 let tl = self.top_left_core();
                 region::sample(w, h, REGION_STEP, |x, y| hit(pt(tl.x + x, tl.y - y)))
             }
-            // Without the core's answer: the whole window, or just the disc where the pointer can't be tracked.
+            // Before the core installs the hit test, fall back to the disc.
             None if self.passes.get() => {
                 let r = self.platform.upgrade().map(|p| p.disc_hit_radius()).unwrap_or(100.0) * self.zoom.get();
                 let (cx, cy) = (size.width / 2.0, size.height / 2.0);
@@ -381,7 +376,14 @@ fn install_input(st: &Rc<State>) {
         let Some(st) = w.upgrade() else { return };
         s.set(pt(x, y));
         log(|| format!("pointer down at {x}, {y}"));
-        let e = st.event(g, x, y);
+        // Pick the control from the press event. A compositor query here can
+        // already be several motion events ahead and turn a hub drag into a seek.
+        let top = st.top_left_core();
+        let e = PointerEvent {
+            location: pt(top.x + x, top.y - y),
+            timestamp: f64::from(g.current_event_time()) / 1000.0,
+            alt_held: g.current_event_state().contains(gdk::ModifierType::ALT_MASK),
+        };
         with_input(&st.input(), |h| h.pointer_down(e));
     });
     let (w, s) = (Rc::downgrade(st), start.clone());

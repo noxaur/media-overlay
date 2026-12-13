@@ -49,8 +49,11 @@ pub const BELOW: &[Part] = &[Part::Drive, Part::Hub];
 pub const ABOVE: &[Part] = &[Part::Cradle, Part::Arm, Part::Cabinet];
 
 impl Part {
-    pub fn visible(self, m: &Model) -> bool {
-        m.deck_presence.x > 0.001 && (!m.wall_mounted || matches!(self, Self::Arm))
+    pub fn opacity(self, m: &Model) -> f64 {
+        match self {
+            Self::Arm if m.dock != overlay_core::Dock::Menubar => 1.0,
+            _ => m.deck_presence.x.clamp(0.0, 1.0),
+        }
     }
 
     fn plate(self) -> &'static Plate {

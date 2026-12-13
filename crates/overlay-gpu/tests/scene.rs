@@ -283,16 +283,43 @@ fn solstice_moves_rigid_parts_without_repainting_them() {
     assert_eq!(alpha(PIVOT.along, PIVOT.out), 255);
     assert_eq!(alpha(PIVOT.along + REACH / 2., PIVOT.out), 0);
     assert_eq!(alpha(PIVOT.along + REACH, PIVOT.out), 0);
-    for id in stack {
+    for &id in &stack {
         let before = first.iter().find(|l| l.spec.id == id).unwrap();
         let after = moved.iter().find(|l| l.spec.id == id).unwrap();
         assert!(after.image.is_none(), "{id} repainted during motion");
         assert_eq!(before.spec.transform != after.spec.transform, matches!(id, "deck-arm" | "deck-hub"));
     }
-    m.wall_mounted = true;
+    m.dock = overlay_core::Dock::Mounted;
     let wall = layers(&mut r, &m, size);
     let hardware: Vec<_> = wall.iter().map(|l| l.spec.id).filter(|id| id.starts_with("deck-")).collect();
-    assert_eq!(hardware, ["deck-arm"]);
+    assert_eq!(hardware, stack);
+    m.dock = overlay_core::Dock::Hidden;
+    m.deck_presence.x = 0.;
+    let hidden = layers(&mut r, &m, size);
+    let ids: Vec<_> = hidden.iter().map(|l| l.spec.id).collect();
+    assert!(ids.contains(&"record-base") && ids.contains(&"deck-arm"));
+    assert!(!ids.contains(&"tab"));
+    assert_eq!(ids.iter().filter(|id| id.starts_with("deck-")).count(), 1);
+}
+
+#[test]
+fn vinyl_swaps_with_its_tab_without_ever_drawing_both() {
+    let mut r = common::renderer();
+    let mut m = model(true);
+    let size = window_size();
+    m.tab_side = overlay_core::Side::Right;
+    m.tab_offset = 105.;
+    for compact in [0., 0.25, 0.499, 0.5, 0.501, 0.75, 1., 0.6, 0.4, 0.] {
+        m.stash.x = compact;
+        let drawn = layers(&mut r, &m, size);
+        let tab = drawn.iter().find(|layer| layer.spec.id == "tab");
+        let player = drawn.iter().any(|layer| layer.spec.id == "disc" || layer.spec.id.starts_with("deck-"));
+        assert_ne!(tab.is_some(), player, "expected exactly one visible state at {compact}");
+        assert_eq!(tab.is_some(), compact >= 0.5);
+        if let Some(tab) = tab {
+            assert!((tab.spec.bounds.mid_x() - size.width / 2. - m.tab_offset).abs() < 0.001);
+        }
+    }
 }
 
 static TRIANGLE: &[u8] = &[

@@ -2,7 +2,7 @@
 //!   cargo run --release -p overlay-gpu --example scene -- [out-prefix]   writes <prefix>-gpu.png
 //!   ... --example scene -- --bench                                       times frames the way the app draws them
 //! Environment: MO_FLAG_vinyl=0 for the CD, MO_SCALE (default 2), MO_TILT="x,y" (degrees), MO_PICTURE=1.
-//! MO_CUE=0.38 previews a song at 38%, MO_SIDE=0 puts the cabinet on the right, MO_WALL=1 hides it.
+//! MO_CUE=0.38 previews a song at 38%, MO_SIDE=0 puts the cabinet on the right, MO_WALL=1 holds it still against the wall.
 
 use std::rc::Rc;
 
@@ -34,7 +34,9 @@ fn model() -> Model {
     if let Ok(side) = std::env::var("MO_SIDE") {
         m.deck_angle.x = side.parse::<f64>().expect("MO_SIDE is in degrees").to_radians();
     }
-    m.wall_mounted = std::env::var("MO_WALL").as_deref() == Ok("1");
+    if std::env::var("MO_WALL").as_deref() == Ok("1") {
+        m.dock = overlay_core::Dock::Mounted;
+    }
     if let Ok(t) = std::env::var("MO_TILT") {
         let v: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
         if v.len() == 2 {
