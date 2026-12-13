@@ -1,10 +1,14 @@
 """blender -b docs/vinyl-3d/Solstice.blend --python-exit-code 1 -P scripts/bake_solstice.py"""
 import math
+import sys
 from pathlib import Path
 
 import bpy
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "scripts"))
+from solstice_parts import part
+
 output = root / "assets" / "solstice"
 unit = 0.000762
 output.mkdir(parents=True, exist_ok=True)
@@ -29,26 +33,6 @@ if any(option[0] == "OPTIX" for option in prefs.get_device_types(bpy.context)):
         for device in prefs.devices:
             device.use = device.type == "OPTIX"
         scene.cycles.device = "GPU"
-
-
-fastener = bpy.data.objects["Pulley fastener"]
-hub = {fastener, *fastener.children_recursive}
-
-
-def part(obj):
-    if obj.name in {"Level index", "Studio surface"}:
-        return None
-    # The pickup swings between the floor of the recess and the carved top.
-    # Keep the actual contour of the shoulder as the occluder at every angle.
-    if obj.name.startswith(("Walnut  /  lower rail", "Heel  /", "Beam rest",
-                            "Cartridge pad", "Concealed bearing", "Thrust washer")):
-        return "cradle"
-    if obj in hub:
-        return "hub"
-    if obj.name.startswith(("Bent wire", "Loop anchor", "Aluminium spine")):
-        return "drive"
-    return {"01.1": "cabinet", "01.2": "cabinet", "01.3": "drive",
-            "01.5": "arm"}.get(obj.users_collection[0].name[:4])
 
 
 # Frame 1 is the mechanical datum. Project object origins into the same

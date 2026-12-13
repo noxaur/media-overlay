@@ -294,3 +294,92 @@ fn solstice_moves_rigid_parts_without_repainting_them() {
     let hardware: Vec<_> = wall.iter().map(|l| l.spec.id).filter(|id| id.starts_with("deck-")).collect();
     assert_eq!(hardware, ["deck-arm"]);
 }
+
+static TRIANGLE: &[u8] = &[
+    3, 0, 0, 0,
+    0x18, 0xfc, 0x18, 0xfc, 0x90, 1, 0, 0,
+    0xe8, 3, 0x18, 0xfc, 0x90, 1, 0, 0,
+    0, 0, 0xe8, 3, 0x90, 1, 0, 0,
+    0, 0, 1, 0, 2, 0,
+];
+
+#[test]
+fn indexed_layers_project_height_and_occlude_by_depth() {
+    // A triangle at z=4. Translating along z changes visibility without
+    // changing the cached paint. The red triangle is submitted first.
+    let mut r = common::renderer();
+    let mut render = |z: f64, tilt: f64| {
+        let bounds = Rect::new(0., 0., 40., 40.);
+        let result = r.frame(Size::new(40., 40.), 1., &Output::Pixels, |comp| {
+            let meshes = comp.meshes().expect("GPU mesh compositor");
+            for (id, height, color) in [("near", z, Color::rgb(1., 0., 0.)), ("far", -4., Color::rgb(0., 0., 1.))] {
+                let transform = overlay_draw::Transform3D::translate(-20., -20., height)
+                    .then(&overlay_draw::Transform3D::rotate(tilt, 0., 1., 0.))
+                    .then(&overlay_draw::Transform3D::translate(20., 20., 0.));
+                let spec = LayerSpec::new(id, bounds).key(0).transform(transform);
+                meshes.mesh_layer(&spec, TRIANGLE, pt(20., 20.), 1., &mut |c| {
+                    c.fill(&Path::rect(bounds), FillRule::NonZero, &Paint::Solid(color));
+                });
+            }
+            true
+        }).unwrap();
+        let Some(Presented::Pixels(img)) = result else { panic!("expected changed frame") };
+        img
+    };
+    assert!(centre(&render(0., 0.))[0] > 250);
+    assert!(centre(&render(-8., 0.))[2] > 250);
+    let tilted = render(8., std::f64::consts::FRAC_PI_4);
+    assert!(centre(&tilted)[2] > 250);
+    assert!(tilted.pixels[(20 * 40 + 28) * 4] > 250);
+}
+
+#[test]
+fn failed_mesh_upload_repaints_on_retry_and_applies_opacity() {
+    let mut r = common::renderer();
+    let mut paints = 0;
+    let mut render = |data: &'static [u8]| {
+        r.frame(Size::new(40., 40.), 1., &Output::Pixels, |comp| {
+            let bounds = Rect::new(0., 0., 40., 40.);
+            let spec = LayerSpec::new("retry", bounds).key(1).opacity(0.5);
+            comp.meshes().unwrap().mesh_layer(&spec, data, pt(20., 20.), 1., &mut |c| {
+                paints += 1;
+                c.fill(&Path::rect(bounds), FillRule::NonZero, &Paint::Solid(Color::WHITE));
+            });
+            true
+        })
+    };
+    assert!(render(&[0]).is_err());
+    let Some(Presented::Pixels(img)) = render(TRIANGLE).unwrap() else { panic!("missing retry frame") };
+    assert_eq!(paints, 2);
+    assert!(centre(&img).iter().all(|v| (126..=129).contains(v)));
+}
+
+#[test]
+fn mesh_opacity_and_slice_length_survive_overlapping_faces() {
+    // Same footprint at z=0 and z=4, far face first.
+    static FACES: &[u8] = &[
+        6, 0, 0, 0,
+        0x18, 0xfc, 0x18, 0xfc, 0, 0, 0, 0,
+        0xe8, 3, 0x18, 0xfc, 0, 0, 0, 0,
+        0, 0, 0xe8, 3, 0, 0, 0, 0,
+        0x18, 0xfc, 0x18, 0xfc, 0x90, 1, 0, 0,
+        0xe8, 3, 0x18, 0xfc, 0x90, 1, 0, 0,
+        0, 0, 0xe8, 3, 0x90, 1, 0, 0,
+        0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0,
+    ];
+    let mut r = common::renderer();
+    let mut render = |data: &'static [u8]| {
+        r.frame(Size::new(40., 40.), 1., &Output::Pixels, |comp| {
+            let bounds = Rect::new(0., 0., 40., 40.);
+            let spec = LayerSpec::new("faces", bounds).key(1).opacity(0.5);
+            comp.meshes().unwrap().mesh_layer(&spec, data, pt(20., 20.), 1., &mut |c| {
+                c.fill(&Path::rect(bounds), FillRule::NonZero, &Paint::Solid(Color::WHITE));
+            });
+            true
+        })
+    };
+    let Some(Presented::Pixels(img)) = render(FACES).unwrap() else { panic!("missing mesh frame") };
+    let alpha = centre(&img)[3];
+    let invalid = render(&FACES[..FACES.len() - 1]).is_err();
+    assert!((126..=129).contains(&alpha) && invalid, "alpha {alpha}, rejected truncated geometry {invalid}");
+}

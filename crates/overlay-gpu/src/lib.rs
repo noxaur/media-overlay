@@ -23,6 +23,7 @@ mod flatten;
 mod frame;
 mod irect;
 mod mem;
+mod mesh;
 mod perf;
 mod pipes;
 mod renderer;

@@ -193,8 +193,20 @@ impl LayerSpec {
     }
 }
 
+/// Indexed solids with an orthographic texture painted in scene coordinates.
+/// The first little-endian u32 counts vertices (i16 x, y, z, material), followed
+/// by u16 triangle indices. Coordinates are hundredths of a model unit.
+pub trait MeshCompositor: Compositor {
+    fn mesh_layer(&mut self, spec: &LayerSpec, geometry: &'static [u8], origin: Point, unit: f64, paint: &mut dyn FnMut(&mut dyn Canvas));
+}
+
 /// Receives a scene's layers, back to front, once per frame. Layers left out of a frame are hidden.
 pub trait Compositor {
+    /// Native layer hosts and flat canvases use the scene's planar fallback.
+    fn meshes(&mut self) -> Option<&mut dyn MeshCompositor> {
+        None
+    }
+
     /// `draw` paints the layer in scene coordinates (not relative to `bounds`).
     fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas));
 

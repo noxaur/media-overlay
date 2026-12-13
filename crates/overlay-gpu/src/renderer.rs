@@ -18,7 +18,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use overlay_core::geom::Size;
+use overlay_core::geom::{Point, Size};
+use overlay_draw::compose::MeshCompositor;
 use overlay_draw::{Affine, Canvas, Compositor, Image, LayerSpec};
 use crate::irect::IRect;
 
@@ -27,6 +28,7 @@ use crate::canvas::{mix, GpuCanvas};
 use crate::device::Gpu;
 use crate::frame::{Cmd, Encoder, Recording, Step};
 use crate::mem::{Buffer, Kind, Texture};
+use crate::mesh::Mesh;
 use crate::pipes::Pipes;
 
 /// Where finished frames go.
@@ -142,6 +144,9 @@ pub struct Renderer {
     /// When the submission in flight was made (for `MO_FRAME_STATS`).
     submitted_at: Option<std::time::Instant>,
     accum: Option<Rc<Texture>>,
+    depth: Option<Rc<Texture>>,
+    multisample: Option<Rc<Texture>>,
+    meshes: HashMap<(usize, usize), Rc<Mesh>>,
     slots: Vec<Slot>,
     slots_for: Option<(u32, u32, Output)>,
     /// Output images of an earlier size that the consumer still holds: kept (with their memory and file
@@ -181,6 +186,9 @@ impl Renderer {
             presented: None,
             submitted_at: None,
             accum: None,
+            depth: None,
+            multisample: None,
+            meshes: HashMap::new(),
             slots: Vec::new(),
             slots_for: None,
             retired: Vec::new(),
@@ -255,12 +263,14 @@ impl Renderer {
             l.seen = false;
         }
         let (mark, journal) = (rec.mark(), self.res.journal());
-        let mut comp = GpuCompositor { r: self, rec, scale, quads: Vec::new(), print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64 };
+        let mut comp = GpuCompositor { r: self, rec, scale, placements: Vec::new(), print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64 };
         if !scene(&mut comp) {
             self.res.rewind(rec, mark, journal);
+            self.layers.clear();
+            self.last_print = 0;
             return Ok(None);
         }
-        let GpuCompositor { quads, print, .. } = comp;
+        let GpuCompositor { placements, print, .. } = comp;
         self.layers.retain(|_, l| l.seen);
         let changed = print != self.last_print;
         if !changed && rec.steps.len() == mark.steps {
@@ -275,8 +285,28 @@ impl Renderer {
             }
         };
         rec.clear(&accum, (0, 0));
-        for (tex, words) in quads {
-            rec.pass(&accum, (0, 0)).cmds.push(Cmd::Composite { tex, words });
+        let pass = rec.pass(&accum, (0, 0));
+        if placements.iter().any(|p| p.geometry.is_some()) {
+            if self.depth.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
+                if self.gpu.mesh_samples != ash::vk::SampleCountFlags::TYPE_1 {
+                    self.multisample = Some(Texture::new(&self.gpu, w, h, Kind::Multisample, false)?);
+                }
+                self.depth = Some(Texture::new(&self.gpu, w, h, Kind::Depth, false)?);
+            }
+            pass.depth = self.depth.clone();
+            pass.multisample = self.multisample.clone();
+        }
+        for Placement { tex, words, geometry, translucent } in placements {
+            let mesh = if let Some(data) = geometry {
+                let id = (data.as_ptr() as usize, data.len());
+                if let std::collections::hash_map::Entry::Vacant(entry) = self.meshes.entry(id) {
+                    entry.insert(Rc::new(Mesh::upload(&self.gpu, data)?));
+                }
+                Some(self.meshes[&id].clone())
+            } else {
+                None
+            };
+            pass.cmds.push(Cmd::Composite { tex, words, mesh, translucent });
         }
         rec.resolve(accum, &out.tex, true);
         let readback = match output {
@@ -304,6 +334,14 @@ impl Renderer {
             s.record_ms += t0.elapsed().as_secs_f64() * 1000.0;
         }
         Ok(Some(PendingFrame { out, readback, w, h }))
+    }
+
+    // Layer keys are updated while recording, before their textures are painted.
+    fn abandon_recording(&mut self) {
+        self.res.abandon();
+        self.exported.clear();
+        self.layers.clear();
+        self.last_print = 0;
     }
 
     /// Makes the next frame come back as a picture even when it draws exactly what the last one did: for a
@@ -470,17 +508,43 @@ impl PendingFrame {
     }
 }
 
+struct Placement {
+    tex: Rc<Texture>,
+    words: u32,
+    geometry: Option<&'static [u8]>,
+    translucent: bool,
+}
+
 /// Receives one frame's layers.
 struct GpuCompositor<'a> {
     r: &'a mut Renderer,
     rec: &'a mut Recording,
     scale: f64,
     /// Each visible layer's texture and the words holding its placement, back to front.
-    quads: Vec<(Rc<Texture>, u32)>,
+    placements: Vec<Placement>,
     print: u64,
 }
 
+impl MeshCompositor for GpuCompositor<'_> {
+    fn mesh_layer(&mut self, spec: &LayerSpec, geometry: &'static [u8], origin: Point, unit: f64, paint: &mut dyn FnMut(&mut dyn Canvas)) {
+        let index = self.placements.len();
+        self.layer(spec, paint);
+        if let Some(placement) = self.placements.get_mut(index) {
+            placement.geometry = Some(geometry);
+            self.print = mix(mix(self.print, geometry.as_ptr() as u64), geometry.len() as u64);
+            for v in [origin.x, origin.y, unit] {
+                self.rec.data.words_f(&[v as f32]);
+                self.print = mix(self.print, v.to_bits());
+            }
+        }
+    }
+}
+
 impl Compositor for GpuCompositor<'_> {
+    fn meshes(&mut self) -> Option<&mut dyn MeshCompositor> {
+        Some(self)
+    }
+
     fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) {
         let b = spec.bounds;
         if spec.opacity <= 0.001 || b.width <= 0.0 || b.height <= 0.0 {
@@ -548,7 +612,7 @@ impl Compositor for GpuCompositor<'_> {
             h = mix(h, v.to_bits());
         }
         self.print = h;
-        self.quads.push((tex, words));
+        self.placements.push(Placement { tex, words, geometry: None, translucent: spec.opacity < 1.0 });
     }
 }
 
@@ -612,8 +676,7 @@ impl Batch<'_> {
         self.submitted = true;
         let r = &mut *self.r;
         if let Some(e) = self.failed.take() {
-            r.res.abandon();
-            r.exported.clear();
+            r.abandon_recording();
             return Err(e);
         }
         let now = r.batches;
@@ -623,8 +686,7 @@ impl Batch<'_> {
         let rec = std::mem::take(&mut self.rec);
         if shown {
             if let Err(e) = r.enc.submit(rec) {
-                r.exported.clear();
-                r.last_print = 0;
+                r.abandon_recording();
                 return Err(e);
             }
             r.pending = std::mem::take(&mut self.reads);
@@ -719,9 +781,7 @@ impl Drop for Batch<'_> {
     fn drop(&mut self) {
         // Dropped without being submitted: what it recorded never runs, so every layer is drawn afresh.
         if !self.submitted {
-            self.r.res.abandon();
-            self.r.exported.clear();
-            self.r.last_print = 0;
+            self.r.abandon_recording();
         }
     }
 }
