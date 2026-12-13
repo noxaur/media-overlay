@@ -51,6 +51,7 @@ pub struct Gpu {
     pub(crate) mem: vk::PhysicalDeviceMemoryProperties,
     pub(crate) rendering: Rendering,
     pub(crate) dual_source: bool,
+    pub(crate) depth_format: vk::Format,
     pub(crate) mesh_samples: vk::SampleCountFlags,
     /// Whether exported images can be handed to a foreign queue (another driver: the compositor's).
     pub(crate) foreign_queue: bool,
@@ -229,17 +230,15 @@ impl Gpu {
             }
         }
 
-        let supports_four = |format, usage| {
+        let samples = |format, usage| {
             instance.get_physical_device_image_format_properties(
                 phys, format, vk::ImageType::TYPE_2D, vk::ImageTiling::OPTIMAL, usage, vk::ImageCreateFlags::empty(),
-            ).is_ok_and(|p| p.sample_counts.contains(vk::SampleCountFlags::TYPE_4))
+            ).map_or(vk::SampleCountFlags::empty(), |p| p.sample_counts)
         };
-        let mesh_samples = if supports_four(vk::Format::D32_SFLOAT, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
-            && supports_four(vk::Format::R16G16B16A16_SFLOAT, vk::ImageUsageFlags::COLOR_ATTACHMENT)
-        {
-            vk::SampleCountFlags::TYPE_4
-        } else {
-            vk::SampleCountFlags::TYPE_1
+        let color = samples(vk::Format::R16G16B16A16_SFLOAT, vk::ImageUsageFlags::COLOR_ATTACHMENT);
+        let Some((depth_format, mesh_samples)) = mesh_attachments(color, |f| samples(f, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)) else {
+            instance.destroy_instance(None);
+            return Err("no compatible Vulkan depth attachment".into());
         };
         let supported = instance.get_physical_device_features(phys);
         let dual_source = supported.dual_src_blend == vk::TRUE;
@@ -350,6 +349,7 @@ impl Gpu {
             mem,
             rendering,
             dual_source,
+            depth_format,
             mesh_samples,
             foreign_queue,
             #[cfg(target_os = "linux")]
@@ -431,4 +431,24 @@ impl Drop for Gpu {
             self.instance.destroy_instance(None);
         }
     }
+}
+
+fn mesh_attachments(
+    color: vk::SampleCountFlags,
+    depth: impl Fn(vk::Format) -> vk::SampleCountFlags,
+) -> Option<(vk::Format, vk::SampleCountFlags)> {
+    use vk::SampleCountFlags as Samples;
+    [vk::Format::D32_SFLOAT, vk::Format::D16_UNORM].into_iter().find_map(|format| {
+        let common = color & depth(format);
+        [Samples::TYPE_4, Samples::TYPE_1].into_iter().find(|s| common.contains(*s)).map(|s| (format, s))
+    })
+}
+
+#[test]
+fn mesh_depth_falls_back_to_supported_format_and_sample_count() {
+    use vk::SampleCountFlags as Samples;
+    let color = Samples::TYPE_1 | Samples::TYPE_4;
+    let depth = |format| if format == vk::Format::D16_UNORM { Samples::TYPE_1 } else { Samples::empty() };
+    assert_eq!(mesh_attachments(color, depth), Some((vk::Format::D16_UNORM, Samples::TYPE_1)));
+    assert_eq!(mesh_attachments(color, |_| color), Some((vk::Format::D32_SFLOAT, Samples::TYPE_4)));
 }

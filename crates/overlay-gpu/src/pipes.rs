@@ -238,7 +238,7 @@ impl Pipes {
         let formats = [format];
         let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
         if surface != Surface::Flat {
-            rendering = rendering.depth_attachment_format(vk::Format::D32_SFLOAT);
+            rendering = rendering.depth_attachment_format(self.gpu.depth_format);
         }
         let info = vk::GraphicsPipelineCreateInfo::default()
             .depth_stencil_state(&z)

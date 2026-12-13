@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
 layout(set = 1, binding = 0) uniform sampler2D plate;
 layout(location = 0) in vec2 uv;
 layout(location = 1) in vec3 local;
@@ -32,4 +34,5 @@ void main() {
     } else {
         o = vec4(color, 1.0);
     }
+    o *= wf(pc.arg.x + 20u); // Layer opacity, premultiplied.
 }

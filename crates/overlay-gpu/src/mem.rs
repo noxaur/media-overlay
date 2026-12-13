@@ -112,7 +112,7 @@ impl Texture {
     pub fn new(gpu: &Rc<Gpu>, width: u32, height: u32, kind: Kind, mips: bool) -> Result<Rc<Texture>, String> {
         let (width, height) = (width.clamp(1, 8192), height.clamp(1, 8192));
         let format = match kind {
-            Kind::Depth => vk::Format::D32_SFLOAT,
+            Kind::Depth => gpu.depth_format,
             Kind::Target | Kind::Multisample => vk::Format::R16G16B16A16_SFLOAT,
             Kind::Picture | Kind::Output => vk::Format::R8G8B8A8_UNORM,
         };
@@ -173,7 +173,7 @@ impl Texture {
                         .image(image)
                         .view_type(vk::ImageViewType::TYPE_2D)
                         .format(format)
-                        .subresource_range(if format == vk::Format::D32_SFLOAT { range(0, levels).aspect_mask(vk::ImageAspectFlags::DEPTH) } else { range(0, levels) }),
+                        .subresource_range(if format == gpu.depth_format { range(0, levels).aspect_mask(vk::ImageAspectFlags::DEPTH) } else { range(0, levels) }),
                     None,
                 )
                 .map_err(|e| format!("image view: {e}"))

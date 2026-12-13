@@ -264,6 +264,8 @@ impl Renderer {
         let mut comp = GpuCompositor { r: self, rec, scale, placements: Vec::new(), print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64 };
         if !scene(&mut comp) {
             self.res.rewind(rec, mark, journal);
+            self.layers.clear();
+            self.last_print = 0;
             return Ok(None);
         }
         let GpuCompositor { placements, print, .. } = comp;
@@ -330,6 +332,14 @@ impl Renderer {
             s.record_ms += t0.elapsed().as_secs_f64() * 1000.0;
         }
         Ok(Some(PendingFrame { out, readback, w, h }))
+    }
+
+    // Layer keys are updated while recording, before their textures are painted.
+    fn abandon_recording(&mut self) {
+        self.res.abandon();
+        self.exported.clear();
+        self.layers.clear();
+        self.last_print = 0;
     }
 
     /// Makes the next frame come back as a picture even when it draws exactly what the last one did: for a
@@ -657,8 +667,7 @@ impl Batch<'_> {
         self.submitted = true;
         let r = &mut *self.r;
         if let Some(e) = self.failed.take() {
-            r.res.abandon();
-            r.exported.clear();
+            r.abandon_recording();
             return Err(e);
         }
         let now = r.batches;
@@ -668,8 +677,7 @@ impl Batch<'_> {
         let rec = std::mem::take(&mut self.rec);
         if shown {
             if let Err(e) = r.enc.submit(rec) {
-                r.exported.clear();
-                r.last_print = 0;
+                r.abandon_recording();
                 return Err(e);
             }
             r.pending = std::mem::take(&mut self.reads);
@@ -761,9 +769,7 @@ impl Drop for Batch<'_> {
     fn drop(&mut self) {
         // Dropped without being submitted: what it recorded never runs, so every layer is drawn afresh.
         if !self.submitted {
-            self.r.res.abandon();
-            self.r.exported.clear();
-            self.r.last_print = 0;
+            self.r.abandon_recording();
         }
     }
 }

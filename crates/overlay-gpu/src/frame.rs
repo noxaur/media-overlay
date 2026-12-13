@@ -384,7 +384,7 @@ impl Encoder {
             .src_queue_family_index(if dst_family == vk::QUEUE_FAMILY_IGNORED { vk::QUEUE_FAMILY_IGNORED } else { self.gpu.family })
             .dst_queue_family_index(dst_family)
             .image(tex.image)
-            .subresource_range(if tex.format == vk::Format::D32_SFLOAT { range(base, count).aspect_mask(vk::ImageAspectFlags::DEPTH) } else { range(base, count) });
+            .subresource_range(if tex.format == self.gpu.depth_format { range(base, count).aspect_mask(vk::ImageAspectFlags::DEPTH) } else { range(base, count) });
         self.gpu.device.cmd_pipeline_barrier(
             self.cb,
             vk::PipelineStageFlags::ALL_COMMANDS,
