@@ -14,6 +14,7 @@ pub struct Buffer {
     gpu: Rc<Gpu>,
     pub(crate) buf: vk::Buffer,
     mem: vk::DeviceMemory,
+    allocation: u64,
     pub(crate) size: u64,
     ptr: *mut u8,
 }
@@ -45,7 +46,8 @@ impl Buffer {
             };
             d.bind_buffer_memory(buf, mem, 0).map_err(|e| e.to_string())?;
             let ptr = d.map_memory(mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(|e| e.to_string())? as *mut u8;
-            Ok(Buffer { gpu: gpu.clone(), buf, mem, size, ptr })
+            gpu.allocations.add(req.size);
+            Ok(Buffer { allocation: req.size, gpu: gpu.clone(), buf, mem, size, ptr })
         }
     }
 
@@ -68,6 +70,7 @@ impl Drop for Buffer {
             self.gpu.device.unmap_memory(self.mem);
             self.gpu.device.destroy_buffer(self.buf, None);
             self.gpu.device.free_memory(self.mem, None);
+            self.gpu.allocations.remove(self.allocation);
         }
     }
 }
@@ -93,6 +96,7 @@ pub struct Texture {
     /// Level 0 alone, to draw into (an attachment has one level); None when there is only one level.
     level0: Option<vk::ImageView>,
     mem: vk::DeviceMemory,
+    allocation: u64,
     pub width: u32,
     pub height: u32,
     pub mips: u32,
@@ -152,7 +156,7 @@ impl Texture {
                 }
             };
             gpu.device.bind_image_memory(image, mem, 0).map_err(|e| e.to_string())?;
-            Texture::wrap(gpu, image, mem, width, height, mips, format)
+            Texture::wrap(gpu, image, (mem, req.size), width, height, mips, format)
         }
     }
 
@@ -160,7 +164,7 @@ impl Texture {
     pub(crate) unsafe fn wrap(
         gpu: &Rc<Gpu>,
         image: vk::Image,
-        mem: vk::DeviceMemory,
+        (mem, allocation): (vk::DeviceMemory, u64),
         width: u32,
         height: u32,
         mips: u32,
@@ -180,7 +184,9 @@ impl Texture {
         };
         let view = make(mips)?;
         let level0 = if mips > 1 { Some(make(1)?) } else { None };
+        gpu.allocations.add(allocation);
         Ok(Rc::new(Texture {
+            allocation,
             gpu: gpu.clone(),
             image,
             view,
@@ -224,6 +230,7 @@ impl Drop for Texture {
             }
             self.gpu.device.destroy_image(self.image, None);
             self.gpu.device.free_memory(self.mem, None);
+            self.gpu.allocations.remove(self.allocation);
         }
     }
 }

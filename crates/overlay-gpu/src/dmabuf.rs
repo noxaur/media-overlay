@@ -88,7 +88,7 @@ pub fn exportable(gpu: &Rc<Gpu>, width: u32, height: u32, allowed: &[u64]) -> Re
         let mut mp = vk::ImageDrmFormatModifierPropertiesEXT::default();
         fns.modifier.get_image_drm_format_modifier_properties(image, &mut mp).map_err(|e| fail("modifier of an exported image", e, Some(mem)))?;
         let layout = d.get_image_subresource_layout(image, vk::ImageSubresource::default().aspect_mask(vk::ImageAspectFlags::MEMORY_PLANE_0_EXT));
-        let mut tex = Texture::wrap(gpu, image, mem, width, height, 1, vk::Format::R8G8B8A8_UNORM).inspect_err(|_| {
+        let mut tex = Texture::wrap(gpu, image, (mem, req.size), width, height, 1, vk::Format::R8G8B8A8_UNORM).inspect_err(|_| {
             d.destroy_image(image, None);
             d.free_memory(mem, None);
         })?;

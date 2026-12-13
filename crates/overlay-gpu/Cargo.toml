@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+libc.workspace = true
+serde_json = "1"
 overlay-core.workspace = true
 overlay-draw.workspace = true
 overlay-text = { path = "../overlay-text" }

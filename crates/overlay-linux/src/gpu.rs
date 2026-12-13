@@ -106,7 +106,7 @@ pub fn active() -> bool {
 
 impl Gpu {
     fn start() -> Option<Gpu> {
-        let renderer = match Renderer::new() {
+        let mut renderer = match Renderer::new() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("media-overlay: no GPU renderer: {e}");
@@ -115,6 +115,9 @@ impl Gpu {
         };
         // Without GTK (drawing to files) there is no one to share frames with.
         let display = gtk4::is_initialized_main_thread().then(gdk::Display::default).flatten();
+        if display.is_some() {
+            renderer.record_dev_run();
+        }
         let output = display.map_or(Output::Pixels, |d| choose_output(&renderer, &d));
         if std::env::var_os("MO_DEBUG").is_some() || std::env::var_os("MO_FRAME_STATS").is_some() {
             let how = match &output {

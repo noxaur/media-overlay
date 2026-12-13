@@ -1328,9 +1328,11 @@ dependencies = [
  "ash",
  "bytemuck",
  "image",
+ "libc",
  "overlay-core",
  "overlay-draw",
  "overlay-text",
+ "serde_json",
 ]
 
 [[package]]

@@ -72,7 +72,10 @@ fn with<R>(f: impl FnOnce(&mut Renderer) -> Result<R, String>) -> Option<R> {
     GPU.with(|slot| {
         let mut slot = slot.try_borrow_mut().ok()?;
         if matches!(*slot, Slot::Untried) {
-            *slot = Renderer::new().map_or_else(Slot::Off, |r| Slot::Ready(Box::new(r)));
+            *slot = Renderer::new().map_or_else(Slot::Off, |mut r| {
+                r.record_dev_run();
+                Slot::Ready(Box::new(r))
+            });
         }
         let Slot::Ready(r) = &mut *slot else { return None };
         match f(r) {
