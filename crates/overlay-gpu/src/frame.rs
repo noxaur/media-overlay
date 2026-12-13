@@ -102,7 +102,7 @@ pub enum Cmd {
     /// at `words` (see `canvas::dream`).
     Dream { style: u32, src: Rc<Texture>, words: u32 },
     /// A scene layer's quad; its transform and the rest are at `words`.
-    Composite { tex: Rc<Texture>, words: u32, mesh: Option<Rc<crate::mesh::Mesh>> },
+    Composite { tex: Rc<Texture>, words: u32, mesh: Option<Rc<crate::mesh::Mesh>>, translucent: bool },
     /// The finished picture to 8 bits.
     Resolve { src: Rc<Texture>, dither: bool },
 }
@@ -477,7 +477,7 @@ impl Encoder {
                             push[4] = *words;
                             (pipe, src.set(SamplerKind::Clamp), 3, 1, 0)
                         }
-                        Cmd::Composite { tex, words, mesh } => {
+                        Cmd::Composite { tex, words, mesh, .. } => {
                             push[4] = *words;
                             let pipe = if mesh.is_some() { pipes.mesh } else if p.depth.is_some() { pipes.flat_with_depth } else { pipes.composite };
                             (pipe, tex.set(SamplerKind::Layer), 6, 1, 0)
@@ -496,9 +496,16 @@ impl Encoder {
                     bound = (pipe, set);
                     d.cmd_set_scissor(cb, 0, &[scissor]);
                     d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::cast_slice(&push));
-                    if let Cmd::Composite { mesh: Some(m), .. } = c {
+                    if let Cmd::Composite { mesh: Some(m), translucent, .. } = c {
                         d.cmd_bind_vertex_buffers(cb, 0, &[m.buffer.buf], &[0]);
                         d.cmd_bind_index_buffer(cb, m.buffer.buf, m.index_offset, vk::IndexType::UINT16);
+                        // Establish the nearest surface before blending a faded solid.
+                        // Opaque meshes can overwrite farther faces in a single draw.
+                        if *translucent {
+                            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipes.mesh_depth);
+                            d.cmd_draw_indexed(cb, m.count, 1, 0, 0, 0);
+                            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipe);
+                        }
                         d.cmd_draw_indexed(cb, m.count, 1, 0, 0, 0);
                     } else {
                         d.cmd_draw(cb, verts, count, 0, first);

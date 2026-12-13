@@ -353,3 +353,33 @@ fn failed_mesh_upload_repaints_on_retry_and_applies_opacity() {
     assert_eq!(paints, 2);
     assert!(centre(&img).iter().all(|v| (126..=129).contains(v)));
 }
+
+#[test]
+fn mesh_opacity_and_slice_length_survive_overlapping_faces() {
+    // Same footprint at z=0 and z=4, far face first.
+    static FACES: &[u8] = &[
+        6, 0, 0, 0,
+        0x18, 0xfc, 0x18, 0xfc, 0, 0, 0, 0,
+        0xe8, 3, 0x18, 0xfc, 0, 0, 0, 0,
+        0, 0, 0xe8, 3, 0, 0, 0, 0,
+        0x18, 0xfc, 0x18, 0xfc, 0x90, 1, 0, 0,
+        0xe8, 3, 0x18, 0xfc, 0x90, 1, 0, 0,
+        0, 0, 0xe8, 3, 0x90, 1, 0, 0,
+        0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0,
+    ];
+    let mut r = common::renderer();
+    let mut render = |data: &'static [u8]| {
+        r.frame(Size::new(40., 40.), 1., &Output::Pixels, |comp| {
+            let bounds = Rect::new(0., 0., 40., 40.);
+            let spec = LayerSpec::new("faces", bounds).key(1).opacity(0.5);
+            comp.meshes().unwrap().mesh_layer(&spec, data, pt(20., 20.), 1., &mut |c| {
+                c.fill(&Path::rect(bounds), FillRule::NonZero, &Paint::Solid(Color::WHITE));
+            });
+            true
+        })
+    };
+    let Some(Presented::Pixels(img)) = render(FACES).unwrap() else { panic!("missing mesh frame") };
+    let alpha = centre(&img)[3];
+    let invalid = render(&FACES[..FACES.len() - 1]).is_err();
+    assert!((126..=129).contains(&alpha) && invalid, "alpha {alpha}, rejected truncated geometry {invalid}");
+}

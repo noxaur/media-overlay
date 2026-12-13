@@ -93,6 +93,7 @@ enum Surface {
     Flat,
     Overlay,
     Solid,
+    DepthOnly,
 }
 
 pub struct Pipes {
@@ -103,6 +104,7 @@ pub struct Pipes {
     pub blur: vk::Pipeline,
     pub composite: vk::Pipeline,
     pub mesh: vk::Pipeline,
+    pub mesh_depth: vk::Pipeline,
     pub flat_with_depth: vk::Pipeline,
     pub resolve: vk::Pipeline,
     /// The vertex shader every dream pressing shares.
@@ -119,6 +121,7 @@ impl Pipes {
             blur: vk::Pipeline::null(),
             composite: vk::Pipeline::null(),
             mesh: vk::Pipeline::null(),
+            mesh_depth: vk::Pipeline::null(),
             flat_with_depth: vk::Pipeline::null(),
             resolve: vk::Pipeline::null(),
             full_v: vk::ShaderModule::null(),
@@ -160,6 +163,8 @@ impl Pipes {
         let mesh_v = module(self, spv!("mesh.vert.spv"))?;
         let mesh_f = module(self, spv!("mesh.frag.spv"))?;
         self.mesh = self.graphics(mesh_v, mesh_f, target, Some(FillBlend::Normal.state()), Surface::Solid)?;
+        // A zero write mask leaves only depth writes, including the same fragment discards.
+        self.mesh_depth = self.graphics(mesh_v, mesh_f, target, Some(vk::PipelineColorBlendAttachmentState::default()), Surface::DepthOnly)?;
         self.flat_with_depth = self.graphics(comp_v, comp_f, target, Some(FillBlend::Normal.state()), Surface::Overlay)?;
         self.resolve = self.pipeline(full_v, resolve_f, vk::Format::R8G8B8A8_UNORM, None)?;
         Ok(())
@@ -214,7 +219,7 @@ impl Pipes {
         let mut vertex = vk::PipelineVertexInputStateCreateInfo::default();
         let bindings = [vk::VertexInputBindingDescription::default().stride(8)];
         let attributes = [vk::VertexInputAttributeDescription::default().format(vk::Format::R16G16B16A16_SINT)];
-        let mesh = surface == Surface::Solid;
+        let mesh = matches!(surface, Surface::Solid | Surface::DepthOnly);
         if mesh {
             vertex = vertex.vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&attributes);
         }
@@ -267,7 +272,7 @@ impl Drop for Pipes {
         unsafe {
             let d = &self.gpu.device;
             let _ = d.device_wait_idle();
-            for p in self.fills.into_iter().chain([self.blur, self.composite, self.resolve, self.mesh, self.flat_with_depth]).chain(self.dreams.borrow().iter().flatten().copied()) {
+            for p in self.fills.into_iter().chain([self.blur, self.composite, self.resolve, self.mesh, self.mesh_depth, self.flat_with_depth]).chain(self.dreams.borrow().iter().flatten().copied()) {
                 d.destroy_pipeline(p, None);
             }
             d.destroy_shader_module(self.full_v, None);

@@ -51,7 +51,13 @@ for obj in bpy.context.scene.objects:
     for v in mesh.vertices:
         x, y, z = evaluated.matrix_world @ v.co / unit
         ids.append(group.vertex(-y, -x, z - 15.9, kind))
+    if kind == 6:
+        # The acrylic bake includes transmission through the entire bracket.
+        # Only its upper surface should contribute to the blended projection.
+        normal_matrix = evaluated.matrix_world.to_3x3().inverted().transposed()
     for tri in mesh.loop_triangles:
+        if kind == 6 and (normal_matrix @ tri.normal).normalized().z < 0.5:
+            continue
         indices = [ids[i] for i in tri.vertices]
         if len(set(indices)) == 3:
             group.indices.extend(indices)

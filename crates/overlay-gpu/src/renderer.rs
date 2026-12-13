@@ -145,7 +145,7 @@ pub struct Renderer {
     accum: Option<Rc<Texture>>,
     depth: Option<Rc<Texture>>,
     multisample: Option<Rc<Texture>>,
-    meshes: HashMap<usize, Rc<Mesh>>,
+    meshes: HashMap<(usize, usize), Rc<Mesh>>,
     slots: Vec<Slot>,
     slots_for: Option<(u32, u32, Output)>,
     /// Output images of an earlier size that the consumer still holds: kept (with their memory and file
@@ -294,9 +294,9 @@ impl Renderer {
             pass.depth = self.depth.clone();
             pass.multisample = self.multisample.clone();
         }
-        for Placement { tex, words, geometry } in placements {
+        for Placement { tex, words, geometry, translucent } in placements {
             let mesh = if let Some(data) = geometry {
-                let id = data.as_ptr() as usize;
+                let id = (data.as_ptr() as usize, data.len());
                 if let std::collections::hash_map::Entry::Vacant(entry) = self.meshes.entry(id) {
                     entry.insert(Rc::new(Mesh::upload(&self.gpu, data)?));
                 }
@@ -304,7 +304,7 @@ impl Renderer {
             } else {
                 None
             };
-            pass.cmds.push(Cmd::Composite { tex, words, mesh });
+            pass.cmds.push(Cmd::Composite { tex, words, mesh, translucent });
         }
         rec.resolve(accum, &out.tex, true);
         let readback = match output {
@@ -504,6 +504,7 @@ struct Placement {
     tex: Rc<Texture>,
     words: u32,
     geometry: Option<&'static [u8]>,
+    translucent: bool,
 }
 
 /// Receives one frame's layers.
@@ -522,7 +523,7 @@ impl MeshCompositor for GpuCompositor<'_> {
         self.layer(spec, paint);
         if let Some(placement) = self.placements.get_mut(index) {
             placement.geometry = Some(geometry);
-            self.print = mix(self.print, geometry.as_ptr() as u64);
+            self.print = mix(mix(self.print, geometry.as_ptr() as u64), geometry.len() as u64);
             for v in [origin.x, origin.y, unit] {
                 self.rec.data.words_f(&[v as f32]);
                 self.print = mix(self.print, v.to_bits());
@@ -603,7 +604,7 @@ impl Compositor for GpuCompositor<'_> {
             h = mix(h, v.to_bits());
         }
         self.print = h;
-        self.placements.push(Placement { tex, words, geometry: None });
+        self.placements.push(Placement { tex, words, geometry: None, translucent: spec.opacity < 1.0 });
     }
 }
 
