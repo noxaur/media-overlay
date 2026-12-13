@@ -119,6 +119,25 @@ MO_FRAME_STATS=1 build/MediaOverlay.app/Contents/MacOS/MediaOverlay   # frames p
 
 `MO_VULKAN=<path>` picks the Vulkan library (on a Mac the app looks in its own `Contents/Frameworks`, then Homebrew's).
 
+### Performance reports
+
+Run these from the checkout root. Debug builds automatically save local reports when the desktop renderer starts on Linux or macOS. Release builds opt in with `MO_PERF=1`. Set `MO_PERF=0` to disable app recording or `MO_PERF_DIR` to change the directory for both recording and inspection.
+
+```sh
+cargo run                          # use the app as usual
+scripts/perf.py                    # latest snapshot from each of the last ten runs
+scripts/perf.py --json --limit 2   # machine-readable summaries with paths to the raw samples
+scripts/perf.py bench              # run both release scenes and show their results
+MO_SCALE=1 MO_FRAMES=600 scripts/perf.py bench --json
+```
+
+Each renderer writes one ignored `target/perf/*.jsonl` file. Each line is cumulative since recording began. The app writes after the first batch completes or skips drawing, then roughly every two seconds during rendering and on renderer drop. An abrupt exit can lose the last interval. The Python 3 viewer skips partial lines. Delete old files whenever you like.
+
+- **Batches** counts renderer attempts, including unchanged and busy batches. **Done** counts completed GPU submissions. **Done/s** measures throughput over elapsed wall time. A submission can contain several views, so this differs from display FPS.
+- **Done ms** averages the time from submission until the renderer observes completion, including polling delay and any pixel read-back. It does not measure GPU utilization.
+- **CPU%** covers all process threads, with 100% per core. **RSS MiB** is peak process resident memory. **Vk MiB** is peak Vulkan buffer and image allocation size, including host-visible buffers and shared images. It excludes driver overhead and can overlap RSS. The raw reports also include live Vulkan bytes.
+- **p50/p95** are benchmark frame times in milliseconds. Each scene warms up for 20 frames, then measures 240 attempts at 2× by default. Spinning includes synchronous pixel read-back. Unchanged repeatedly draws the same scene to exercise reuse. Memory peaks include startup and warm-up. Compare runs on the same GPU with the same scale and scene settings. The benchmark script records the Git revision when available.
+
 ### Linux
 
 Every window on Linux is an `OwnedWindow`, which GTK destroys when its owner drops it: GTK keeps a toplevel alive (and on screen) until it is destroyed, whoever still holds it. A window keeps no picture while it is hidden, and a picture the GPU finishes after its window was hidden is thrown away, so nothing comes back on screen showing an old frame. If the compositor closes the overlay because its monitor went away, the overlay is mapped again on a monitor that is still there.

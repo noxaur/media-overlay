@@ -62,8 +62,8 @@ fn main() {
     let size = window_size();
     let mut r = Renderer::new().expect("a Vulkan GPU");
     eprintln!("GPU: {}", r.device_name());
-    if args.first().map(String::as_str) == Some("--bench") {
-        return bench(&mut r, size, scale);
+    if let Some(mode @ ("--bench" | "--bench-idle")) = args.first().map(String::as_str) {
+        return bench(&mut r, size, scale, mode == "--bench-idle");
     }
     let prefix = args.first().cloned().unwrap_or("/tmp/scene".into());
     let m = model();
@@ -74,18 +74,36 @@ fn main() {
     assert!(gpu_frame(&mut r, &m, size, scale).is_none(), "an unchanged frame should produce no picture");
 }
 
-fn bench(r: &mut Renderer, size: Size, scale: f64) {
+fn bench(r: &mut Renderer, size: Size, scale: f64, idle: bool) {
+    use std::time::Instant;
+
+    assert!(scale.is_finite() && scale > 0.0, "MO_SCALE must be positive");
     let mut m = model();
-    let n: usize = std::env::var("MO_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(240);
-    let t = std::time::Instant::now();
+    let n = std::env::var("MO_FRAMES").map_or(240, |v| v.parse::<usize>().expect("MO_FRAMES is a count"));
+    assert!(n > 0, "MO_FRAMES must be positive");
+    let mut draw = |r: &mut Renderer, i: usize| {
+        if !idle {
+            m.disc_angle += 0.05;
+            m.tilt_x.x = 6.0 * (i as f64 * 0.05).sin();
+            m.tilt_y.x = 4.0 * (i as f64 * 0.04).cos();
+        }
+        gpu_frame(r, &m, size, scale).is_some()
+    };
+    const WARMUP: usize = 20;
+    for i in 0..WARMUP {
+        draw(r, i);
+    }
+    let mut samples = Vec::with_capacity(n);
+    let name = if idle { "unchanged" } else { "spinning" };
+    r.start_benchmark(name).expect("open benchmark report");
     let mut shown = 0;
     for i in 0..n {
-        // Spinning, drifting and lit as it is while a song plays.
-        m.disc_angle += 0.05;
-        m.tilt_x.x = 6.0 * (i as f64 * 0.05).sin();
-        m.tilt_y.x = 4.0 * (i as f64 * 0.04).cos();
-        shown += gpu_frame(r, &m, size, scale).is_some() as u32;
+        let start = Instant::now();
+        shown += usize::from(draw(r, WARMUP + i));
+        samples.push(start.elapsed().as_secs_f64() * 1000.0);
     }
-    let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
-    println!("{n} frames at {}×{} @{scale}x: {ms:.2} ms a frame (with read-back), {shown} shown", size.width, size.height);
+    let report = r.finish_benchmark(&mut samples, scale).expect("write benchmark report");
+    let times = &report["frame_ms"];
+    println!("{name}: {n} frames at {}×{} @{scale}x: {:.3} ms mean, {:.3} ms p95 (with read-back), {shown} shown",
+        size.width, size.height, times["mean"].as_f64().unwrap(), times["p95"].as_f64().unwrap());
 }

@@ -124,6 +124,7 @@ fn pixels(width: f64, height: f64, scale: f64) -> (f64, u32, u32) {
 }
 
 pub struct Renderer {
+    pub(crate) perf: Option<crate::perf::Run>,
     pub(crate) gpu: Rc<Gpu>,
     enc: Encoder,
     res: Resources,
@@ -167,6 +168,7 @@ impl Renderer {
         let enc = Encoder::new(&gpu, &pipes)?;
         let res = Resources::new(&gpu, &pipes);
         Ok(Renderer {
+            perf: None,
             gpu,
             enc,
             res,
@@ -381,8 +383,14 @@ impl Renderer {
                     self.finished.push(DrawnLayer { spec, image: Some(buf.image(w, h)) });
                 }
                 self.res.end_frame();
-                if let (Some(at), Some(s)) = (self.submitted_at.take(), self.stats.as_mut()) {
-                    s.gpu_ms += at.elapsed().as_secs_f64() * 1000.0;
+                if let Some(at) = self.submitted_at.take() {
+                    let ms = at.elapsed().as_secs_f64() * 1000.0;
+                    if let Some(s) = self.stats.as_mut() {
+                        s.gpu_ms += ms;
+                    }
+                    if let Some(run) = &mut self.perf {
+                        run.completed(ms);
+                    }
                 }
                 Ok(true)
             }
@@ -628,6 +636,9 @@ impl Batch<'_> {
                 // Nothing to run (every recording was thrown away, or there was none): the caches move on.
                 r.res.end_frame();
             }
+        }
+        if let Some(run) = &mut r.perf {
+            run.batch(shown);
         }
         r.tick_stats(t0, shown);
         Ok(std::mem::take(&mut self.visible))
