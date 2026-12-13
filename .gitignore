@@ -7,3 +7,4 @@ build/
 /docs/error-textures/svg/
 /docs/error-textures/index.html
 /docs/error-textures/dream.html
+__pycache__/

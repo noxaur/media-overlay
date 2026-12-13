@@ -105,6 +105,16 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
         };
         let own = Rect::new(center.x - reach, center.y - reach, 2.0 * reach, 2.0 * reach);
         let spec = LayerSpec { id, bounds: own, transform, opacity, content_key: Some(record::part_key(m, n, part)) };
+        if part == record::Part::Base {
+            if let Some(renderer) = comp.meshes() {
+                let mesh = include_bytes!("../../../../../assets/solstice/platter.mesh");
+                // The rim is shaded entirely by the mesh shader. Keep only a tiny
+                // placeholder texture for the shared layer descriptor.
+                let base = LayerSpec::new(id, Rect::new(center.x, center.y, 1., 1.)).transform(transform).key(0);
+                renderer.mesh_layer(&base, mesh, center, overlay_core::turntable::UNIT, &mut |_| {});
+                continue;
+            }
+        }
         comp.layer(&spec, &mut |c| at_center(c, center, |c| record::draw_part(c, m, n, part)));
     }
     for &part in deck::ABOVE {

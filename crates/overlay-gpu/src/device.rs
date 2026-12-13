@@ -51,6 +51,7 @@ pub struct Gpu {
     pub(crate) mem: vk::PhysicalDeviceMemoryProperties,
     pub(crate) rendering: Rendering,
     pub(crate) dual_source: bool,
+    pub(crate) mesh_samples: vk::SampleCountFlags,
     /// Whether exported images can be handed to a foreign queue (another driver: the compositor's).
     pub(crate) foreign_queue: bool,
     #[cfg(target_os = "linux")]
@@ -228,6 +229,18 @@ impl Gpu {
             }
         }
 
+        let supports_four = |format, usage| {
+            instance.get_physical_device_image_format_properties(
+                phys, format, vk::ImageType::TYPE_2D, vk::ImageTiling::OPTIMAL, usage, vk::ImageCreateFlags::empty(),
+            ).is_ok_and(|p| p.sample_counts.contains(vk::SampleCountFlags::TYPE_4))
+        };
+        let mesh_samples = if supports_four(vk::Format::D32_SFLOAT, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+            && supports_four(vk::Format::R16G16B16A16_SFLOAT, vk::ImageUsageFlags::COLOR_ATTACHMENT)
+        {
+            vk::SampleCountFlags::TYPE_4
+        } else {
+            vk::SampleCountFlags::TYPE_1
+        };
         let supported = instance.get_physical_device_features(phys);
         let dual_source = supported.dual_src_blend == vk::TRUE;
         let anisotropy = supported.sampler_anisotropy == vk::TRUE;
@@ -337,6 +350,7 @@ impl Gpu {
             mem,
             rendering,
             dual_source,
+            mesh_samples,
             foreign_queue,
             #[cfg(target_os = "linux")]
             dmabuf,

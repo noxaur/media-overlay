@@ -1,0 +1,76 @@
+"""blender -b docs/vinyl-3d/Solstice.blend --python-exit-code 1 -P scripts/export_solstice.py"""
+import math
+from pathlib import Path
+import struct
+import sys
+
+import bpy
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "scripts"))
+from solstice_parts import part
+
+bpy.context.scene.frame_set(1)
+graph = bpy.context.evaluated_depsgraph_get()
+unit = 0.000762
+
+
+class Mesh:
+    def __init__(self):
+        self.vertices = {}
+        self.indices = []
+
+    def vertex(self, x, y, z, material):
+        # Signed hundredths of a drawing unit, relative to the record face.
+        key = (round(x * 100), round(y * 100), round(z * 100), material)
+        return self.vertices.setdefault(key, len(self.vertices))
+
+    def save(self, name):
+        path = root / "assets" / "solstice" / (name + ".mesh")
+        with path.open("wb") as f:
+            f.write(struct.pack("<I", len(self.vertices)))
+            for v in self.vertices:
+                f.write(struct.pack("<4h", *v))
+            f.write(struct.pack(f"<{len(self.indices)}H", *self.indices))
+
+
+groups = {}
+for obj in bpy.context.scene.objects:
+    name = part(obj) if obj.type in {"MESH", "CURVE", "FONT"} else None
+    if not name:
+        continue
+    group = groups.setdefault(name, Mesh())
+    evaluated = obj.evaluated_get(graph)
+    mesh = evaluated.to_mesh()
+    mesh.calc_loop_triangles()
+    material = obj.active_material.name if obj.active_material else ""
+    kind = 1 if "walnut" in material else 2 if material.startswith(("Stainless", "Anodised")) else 0
+    if material.startswith("Clear cast acrylic"):
+        kind = 6
+    ids = []
+    for v in mesh.vertices:
+        x, y, z = evaluated.matrix_world @ v.co / unit
+        ids.append(group.vertex(-y, -x, z - 15.9, kind))
+    for tri in mesh.loop_triangles:
+        indices = [ids[i] for i in tri.vertices]
+        if len(set(indices)) == 3:
+            group.indices.extend(indices)
+    evaluated.to_mesh_clear()
+
+# Match the procedural pressing's outer radius. The record, bright reveal and
+# turned aluminium rim share one wall so there are no gaps as the deck tilts.
+rim = groups["platter"] = Mesh()
+for top, bottom, material in [(0, -2.7, 3), (-2.7, -3.4, 4), (-3.4, -9.3, 5)]:
+    for i in range(192):
+        corners = []
+        for j in (i, i + 1):
+            a = math.tau * j / 192
+            for z in (top, bottom):
+                corners.append(rim.vertex(math.cos(a) * 202.857, math.sin(a) * 202.857, z, material))
+        a, b, c, d = corners
+        rim.indices.extend((a, b, c, c, b, d))
+        if top == 0:
+            rim.indices.extend((a, c, rim.vertex(0, 0, 0, 3)))
+
+for name, mesh in groups.items():
+    mesh.save(name)

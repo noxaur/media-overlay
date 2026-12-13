@@ -294,3 +294,40 @@ fn solstice_moves_rigid_parts_without_repainting_them() {
     let hardware: Vec<_> = wall.iter().map(|l| l.spec.id).filter(|id| id.starts_with("deck-")).collect();
     assert_eq!(hardware, ["deck-arm"]);
 }
+
+#[test]
+fn indexed_layers_project_height_and_occlude_by_depth() {
+    // A triangle at z=4. Translating along z changes visibility without
+    // changing the cached paint. The red triangle is submitted first.
+    static TRIANGLE: &[u8] = &[
+        3, 0, 0, 0,
+        0x18, 0xfc, 0x18, 0xfc, 0x90, 1, 0, 0,
+        0xe8, 3, 0x18, 0xfc, 0x90, 1, 0, 0,
+        0, 0, 0xe8, 3, 0x90, 1, 0, 0,
+        0, 0, 1, 0, 2, 0,
+    ];
+    let mut r = common::renderer();
+    let mut render = |z: f64, tilt: f64| {
+        let bounds = Rect::new(0., 0., 40., 40.);
+        let result = r.frame(Size::new(40., 40.), 1., &Output::Pixels, |comp| {
+            let meshes = comp.meshes().expect("GPU mesh compositor");
+            for (id, height, color) in [("near", z, Color::rgb(1., 0., 0.)), ("far", -4., Color::rgb(0., 0., 1.))] {
+                let transform = overlay_draw::Transform3D::translate(-20., -20., height)
+                    .then(&overlay_draw::Transform3D::rotate(tilt, 0., 1., 0.))
+                    .then(&overlay_draw::Transform3D::translate(20., 20., 0.));
+                let spec = LayerSpec::new(id, bounds).key(0).transform(transform);
+                meshes.mesh_layer(&spec, TRIANGLE, pt(20., 20.), 1., &mut |c| {
+                    c.fill(&Path::rect(bounds), FillRule::NonZero, &Paint::Solid(color));
+                });
+            }
+            true
+        }).unwrap();
+        let Some(Presented::Pixels(img)) = result else { panic!("expected changed frame") };
+        img
+    };
+    assert!(centre(&render(0., 0.))[0] > 250);
+    assert!(centre(&render(-8., 0.))[2] > 250);
+    let tilted = render(8., std::f64::consts::FRAC_PI_4);
+    assert!(centre(&tilted)[2] > 250);
+    assert!(tilted.pixels[(20 * 40 + 28) * 4] > 250);
+}

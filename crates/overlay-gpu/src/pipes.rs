@@ -1,6 +1,5 @@
 //! The pipelines: fills under each blend mode the GPU does in fixed function, blurs, the compositor's
-//! layer quads, the 8-bit resolve, and the dream pressings. All draw without vertex buffers; everything
-//! comes from set 0.
+//! layer quads, the 8-bit resolve, and the dream pressings. Only indexed solids use vertex buffers.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -89,6 +88,13 @@ impl FillBlend {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Surface {
+    Flat,
+    Overlay,
+    Solid,
+}
+
 pub struct Pipes {
     gpu: Rc<Gpu>,
     /// By `FillBlend`; null for the dual-source blends on a GPU without dual-source blending (the canvas
@@ -96,6 +102,8 @@ pub struct Pipes {
     fills: [vk::Pipeline; FillBlend::ALL.len()],
     pub blur: vk::Pipeline,
     pub composite: vk::Pipeline,
+    pub mesh: vk::Pipeline,
+    pub flat_with_depth: vk::Pipeline,
     pub resolve: vk::Pipeline,
     /// The vertex shader every dream pressing shares.
     full_v: vk::ShaderModule,
@@ -110,6 +118,8 @@ impl Pipes {
             fills: [vk::Pipeline::null(); FillBlend::ALL.len()],
             blur: vk::Pipeline::null(),
             composite: vk::Pipeline::null(),
+            mesh: vk::Pipeline::null(),
+            flat_with_depth: vk::Pipeline::null(),
             resolve: vk::Pipeline::null(),
             full_v: vk::ShaderModule::null(),
             dreams: RefCell::new(vec![None; DREAMS.len()]),
@@ -147,6 +157,10 @@ impl Pipes {
         }
         self.blur = self.pipeline(full_v, blur_f, target, None)?;
         self.composite = self.pipeline(comp_v, comp_f, target, Some(FillBlend::Normal.state()))?;
+        let mesh_v = module(self, spv!("mesh.vert.spv"))?;
+        let mesh_f = module(self, spv!("mesh.frag.spv"))?;
+        self.mesh = self.graphics(mesh_v, mesh_f, target, Some(FillBlend::Normal.state()), Surface::Solid)?;
+        self.flat_with_depth = self.graphics(comp_v, comp_f, target, Some(FillBlend::Normal.state()), Surface::Overlay)?;
         self.resolve = self.pipeline(full_v, resolve_f, vk::Format::R8G8B8A8_UNORM, None)?;
         Ok(())
     }
@@ -182,11 +196,30 @@ impl Pipes {
         format: vk::Format,
         blend: Option<vk::PipelineColorBlendAttachmentState>,
     ) -> Result<vk::Pipeline, String> {
+        self.graphics(vert, frag, format, blend, Surface::Flat)
+    }
+
+    fn graphics(
+        &self,
+        vert: vk::ShaderModule,
+        frag: vk::ShaderModule,
+        format: vk::Format,
+        blend: Option<vk::PipelineColorBlendAttachmentState>,
+        surface: Surface,
+    ) -> Result<vk::Pipeline, String> {
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(c"main"),
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(frag).name(c"main"),
         ];
-        let vertex = vk::PipelineVertexInputStateCreateInfo::default();
+        let mut vertex = vk::PipelineVertexInputStateCreateInfo::default();
+        let bindings = [vk::VertexInputBindingDescription::default().stride(8)];
+        let attributes = [vk::VertexInputAttributeDescription::default().format(vk::Format::R16G16B16A16_SINT)];
+        let mesh = surface == Surface::Solid;
+        if mesh {
+            vertex = vertex.vertex_binding_descriptions(&bindings).vertex_attribute_descriptions(&attributes);
+        }
+        let z = vk::PipelineDepthStencilStateCreateInfo::default()
+            .depth_test_enable(mesh).depth_write_enable(mesh).depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
         let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
         let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
@@ -194,7 +227,8 @@ impl Pipes {
             .cull_mode(vk::CullModeFlags::NONE)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
-        let ms = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        let samples = if surface == Surface::Flat { vk::SampleCountFlags::TYPE_1 } else { self.gpu.mesh_samples };
+        let ms = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
         let attach = [blend.unwrap_or(
             vk::PipelineColorBlendAttachmentState::default().blend_enable(false).color_write_mask(vk::ColorComponentFlags::RGBA),
         )];
@@ -203,7 +237,11 @@ impl Pipes {
         let dyn_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
         let formats = [format];
         let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
+        if surface != Surface::Flat {
+            rendering = rendering.depth_attachment_format(vk::Format::D32_SFLOAT);
+        }
         let info = vk::GraphicsPipelineCreateInfo::default()
+            .depth_stencil_state(&z)
             .stages(&stages)
             .vertex_input_state(&vertex)
             .input_assembly_state(&assembly)
@@ -229,7 +267,7 @@ impl Drop for Pipes {
         unsafe {
             let d = &self.gpu.device;
             let _ = d.device_wait_idle();
-            for p in self.fills.into_iter().chain([self.blur, self.composite, self.resolve]).chain(self.dreams.borrow().iter().flatten().copied()) {
+            for p in self.fills.into_iter().chain([self.blur, self.composite, self.resolve, self.mesh, self.flat_with_depth]).chain(self.dreams.borrow().iter().flatten().copied()) {
                 d.destroy_pipeline(p, None);
             }
             d.destroy_shader_module(self.full_v, None);

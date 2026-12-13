@@ -102,12 +102,14 @@ pub enum Cmd {
     /// at `words` (see `canvas::dream`).
     Dream { style: u32, src: Rc<Texture>, words: u32 },
     /// A scene layer's quad; its transform and the rest are at `words`.
-    Composite { tex: Rc<Texture>, words: u32 },
+    Composite { tex: Rc<Texture>, words: u32, mesh: Option<Rc<crate::mesh::Mesh>> },
     /// The finished picture to 8 bits.
     Resolve { src: Rc<Texture>, dither: bool },
 }
 
 pub struct Pass {
+    pub depth: Option<Rc<Texture>>,
+    pub multisample: Option<Rc<Texture>>,
     pub target: Rc<Texture>,
     /// The target's top-left in device pixels.
     pub origin: (i32, i32),
@@ -165,7 +167,7 @@ impl Recording {
     pub fn pass(&mut self, target: &Rc<Texture>, origin: (i32, i32)) -> &mut Pass {
         let reuse = matches!(self.steps.last(), Some(Step::Pass(p)) if Rc::ptr_eq(&p.target, target));
         if !reuse {
-            self.steps.push(Step::Pass(Pass { target: target.clone(), origin, clear: false, cmds: Vec::new() }));
+            self.steps.push(Step::Pass(Pass { depth: None, multisample: None, target: target.clone(), origin, clear: false, cmds: Vec::new() }));
         }
         match self.steps.last_mut() {
             Some(Step::Pass(p)) => p,
@@ -175,7 +177,7 @@ impl Recording {
 
     /// Starts `target` over: transparent, then whatever is drawn next.
     pub fn clear(&mut self, target: &Rc<Texture>, origin: (i32, i32)) {
-        self.steps.push(Step::Pass(Pass { target: target.clone(), origin, clear: true, cmds: Vec::new() }));
+        self.steps.push(Step::Pass(Pass { depth: None, multisample: None, target: target.clone(), origin, clear: true, cmds: Vec::new() }));
     }
 
     /// Finishes `src` into the 8-bit image `out`, dithered or not.
@@ -382,7 +384,7 @@ impl Encoder {
             .src_queue_family_index(if dst_family == vk::QUEUE_FAMILY_IGNORED { vk::QUEUE_FAMILY_IGNORED } else { self.gpu.family })
             .dst_queue_family_index(dst_family)
             .image(tex.image)
-            .subresource_range(range(base, count));
+            .subresource_range(if tex.format == vk::Format::D32_SFLOAT { range(base, count).aspect_mask(vk::ImageAspectFlags::DEPTH) } else { range(base, count) });
         self.gpu.device.cmd_pipeline_barrier(
             self.cb,
             vk::PipelineStageFlags::ALL_COMMANDS,
@@ -412,15 +414,35 @@ impl Encoder {
                 }
                 let t = &p.target;
                 self.transition(t, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, p.clear);
-                let attach = [vk::RenderingAttachmentInfo::default()
+                let mut attach = [vk::RenderingAttachmentInfo::default()
                     .image_view(t.attach_view())
                     .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                     .load_op(if p.clear { vk::AttachmentLoadOp::CLEAR } else { vk::AttachmentLoadOp::LOAD })
                     .store_op(vk::AttachmentStoreOp::STORE)
                     .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
+                if let Some(color) = &p.multisample {
+                    self.transition(color, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, true);
+                    attach[0] = attach[0].image_view(color.view)
+                        .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                        .resolve_mode(vk::ResolveModeFlags::AVERAGE)
+                        .resolve_image_view(t.attach_view())
+                        .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+                }
                 let area = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: vk::Extent2D { width: t.width, height: t.height } };
                 // A view of level 0 only: targets with mips are drawn at full size and their mips built after.
-                let info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&attach);
+                let mut info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&attach);
+                let depth;
+                if let Some(z) = &p.depth {
+                    let layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                    self.transition(z, layout, true);
+                    depth = vk::RenderingAttachmentInfo::default()
+                        .image_view(z.view)
+                        .image_layout(layout)
+                        .load_op(vk::AttachmentLoadOp::CLEAR)
+                        .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                        .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } });
+                    info = info.depth_attachment(&depth);
+                }
                 self.gpu.begin_rendering(cb, &info);
                 let vp = vk::Viewport { x: 0.0, y: 0.0, width: t.width as f32, height: t.height as f32, min_depth: 0.0, max_depth: 1.0 };
                 d.cmd_set_viewport(cb, 0, &[vp]);
@@ -455,9 +477,10 @@ impl Encoder {
                             push[4] = *words;
                             (pipe, src.set(SamplerKind::Clamp), 3, 1, 0)
                         }
-                        Cmd::Composite { tex, words } => {
+                        Cmd::Composite { tex, words, mesh } => {
                             push[4] = *words;
-                            (pipes.composite, tex.set(SamplerKind::Layer), 6, 1, 0)
+                            let pipe = if mesh.is_some() { pipes.mesh } else if p.depth.is_some() { pipes.flat_with_depth } else { pipes.composite };
+                            (pipe, tex.set(SamplerKind::Layer), 6, 1, 0)
                         }
                         Cmd::Resolve { src, dither } => {
                             push[4] = *dither as u32;
@@ -473,7 +496,13 @@ impl Encoder {
                     bound = (pipe, set);
                     d.cmd_set_scissor(cb, 0, &[scissor]);
                     d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::cast_slice(&push));
-                    d.cmd_draw(cb, verts, count, 0, first);
+                    if let Cmd::Composite { mesh: Some(m), .. } = c {
+                        d.cmd_bind_vertex_buffers(cb, 0, &[m.buffer.buf], &[0]);
+                        d.cmd_bind_index_buffer(cb, m.buffer.buf, m.index_offset, vk::IndexType::UINT16);
+                        d.cmd_draw_indexed(cb, m.count, 1, 0, 0, 0);
+                    } else {
+                        d.cmd_draw(cb, verts, count, 0, first);
+                    }
                 }
                 self.gpu.end_rendering(cb);
             }

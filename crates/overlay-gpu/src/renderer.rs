@@ -18,7 +18,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use overlay_core::geom::Size;
+use overlay_core::geom::{Point, Size};
+use overlay_draw::compose::MeshCompositor;
 use overlay_draw::{Affine, Canvas, Compositor, Image, LayerSpec};
 use crate::irect::IRect;
 
@@ -27,6 +28,7 @@ use crate::canvas::{mix, GpuCanvas};
 use crate::device::Gpu;
 use crate::frame::{Cmd, Encoder, Recording, Step};
 use crate::mem::{Buffer, Kind, Texture};
+use crate::mesh::Mesh;
 use crate::pipes::Pipes;
 
 /// Where finished frames go.
@@ -141,6 +143,9 @@ pub struct Renderer {
     /// When the submission in flight was made (for `MO_FRAME_STATS`).
     submitted_at: Option<std::time::Instant>,
     accum: Option<Rc<Texture>>,
+    depth: Option<Rc<Texture>>,
+    multisample: Option<Rc<Texture>>,
+    meshes: HashMap<usize, Rc<Mesh>>,
     slots: Vec<Slot>,
     slots_for: Option<(u32, u32, Output)>,
     /// Output images of an earlier size that the consumer still holds: kept (with their memory and file
@@ -179,6 +184,9 @@ impl Renderer {
             presented: None,
             submitted_at: None,
             accum: None,
+            depth: None,
+            multisample: None,
+            meshes: HashMap::new(),
             slots: Vec::new(),
             slots_for: None,
             retired: Vec::new(),
@@ -253,12 +261,12 @@ impl Renderer {
             l.seen = false;
         }
         let (mark, journal) = (rec.mark(), self.res.journal());
-        let mut comp = GpuCompositor { r: self, rec, scale, quads: Vec::new(), print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64 };
+        let mut comp = GpuCompositor { r: self, rec, scale, placements: Vec::new(), print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64 };
         if !scene(&mut comp) {
             self.res.rewind(rec, mark, journal);
             return Ok(None);
         }
-        let GpuCompositor { quads, print, .. } = comp;
+        let GpuCompositor { placements, print, .. } = comp;
         self.layers.retain(|_, l| l.seen);
         let changed = print != self.last_print;
         if !changed && rec.steps.len() == mark.steps {
@@ -273,8 +281,28 @@ impl Renderer {
             }
         };
         rec.clear(&accum, (0, 0));
-        for (tex, words) in quads {
-            rec.pass(&accum, (0, 0)).cmds.push(Cmd::Composite { tex, words });
+        let pass = rec.pass(&accum, (0, 0));
+        if placements.iter().any(|p| p.geometry.is_some()) {
+            if self.depth.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
+                if self.gpu.mesh_samples != ash::vk::SampleCountFlags::TYPE_1 {
+                    self.multisample = Some(Texture::new(&self.gpu, w, h, Kind::Multisample, false)?);
+                }
+                self.depth = Some(Texture::new(&self.gpu, w, h, Kind::Depth, false)?);
+            }
+            pass.depth = self.depth.clone();
+            pass.multisample = self.multisample.clone();
+        }
+        for Placement { tex, words, geometry } in placements {
+            let mesh = if let Some(data) = geometry {
+                let id = data.as_ptr() as usize;
+                if let std::collections::hash_map::Entry::Vacant(entry) = self.meshes.entry(id) {
+                    entry.insert(Rc::new(Mesh::upload(&self.gpu, data)?));
+                }
+                Some(self.meshes[&id].clone())
+            } else {
+                None
+            };
+            pass.cmds.push(Cmd::Composite { tex, words, mesh });
         }
         rec.resolve(accum, &out.tex, true);
         let readback = match output {
@@ -462,17 +490,42 @@ impl PendingFrame {
     }
 }
 
+struct Placement {
+    tex: Rc<Texture>,
+    words: u32,
+    geometry: Option<&'static [u8]>,
+}
+
 /// Receives one frame's layers.
 struct GpuCompositor<'a> {
     r: &'a mut Renderer,
     rec: &'a mut Recording,
     scale: f64,
     /// Each visible layer's texture and the words holding its placement, back to front.
-    quads: Vec<(Rc<Texture>, u32)>,
+    placements: Vec<Placement>,
     print: u64,
 }
 
+impl MeshCompositor for GpuCompositor<'_> {
+    fn mesh_layer(&mut self, spec: &LayerSpec, geometry: &'static [u8], origin: Point, unit: f64, paint: &mut dyn FnMut(&mut dyn Canvas)) {
+        let index = self.placements.len();
+        self.layer(spec, paint);
+        if let Some(placement) = self.placements.get_mut(index) {
+            placement.geometry = Some(geometry);
+            self.print = mix(self.print, geometry.as_ptr() as u64);
+            for v in [origin.x, origin.y, unit] {
+                self.rec.data.words_f(&[v as f32]);
+                self.print = mix(self.print, v.to_bits());
+            }
+        }
+    }
+}
+
 impl Compositor for GpuCompositor<'_> {
+    fn meshes(&mut self) -> Option<&mut dyn MeshCompositor> {
+        Some(self)
+    }
+
     fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) {
         let b = spec.bounds;
         if spec.opacity <= 0.001 || b.width <= 0.0 || b.height <= 0.0 {
@@ -540,7 +593,7 @@ impl Compositor for GpuCompositor<'_> {
             h = mix(h, v.to_bits());
         }
         self.print = h;
-        self.quads.push((tex, words));
+        self.placements.push(Placement { tex, words, geometry: None });
     }
 }
 

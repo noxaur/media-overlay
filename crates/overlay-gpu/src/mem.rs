@@ -75,6 +75,8 @@ impl Drop for Buffer {
 /// How an image is made.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
+    Depth,
+    Multisample,
     /// Drawn into and read from: canvas targets, scene layers, blur scratch. RGBA16F.
     Target,
     /// Pixels from the CPU (cover art, emoji): RGBA8, premultiplied.
@@ -110,21 +112,27 @@ impl Texture {
     pub fn new(gpu: &Rc<Gpu>, width: u32, height: u32, kind: Kind, mips: bool) -> Result<Rc<Texture>, String> {
         let (width, height) = (width.clamp(1, 8192), height.clamp(1, 8192));
         let format = match kind {
-            Kind::Target => vk::Format::R16G16B16A16_SFLOAT,
+            Kind::Depth => vk::Format::D32_SFLOAT,
+            Kind::Target | Kind::Multisample => vk::Format::R16G16B16A16_SFLOAT,
             Kind::Picture | Kind::Output => vk::Format::R8G8B8A8_UNORM,
         };
         let mips = if mips { mip_levels(width, height) } else { 1 };
-        let usage = vk::ImageUsageFlags::SAMPLED
-            | vk::ImageUsageFlags::TRANSFER_SRC
-            | vk::ImageUsageFlags::TRANSFER_DST
-            | if kind == Kind::Picture { vk::ImageUsageFlags::empty() } else { vk::ImageUsageFlags::COLOR_ATTACHMENT };
+        let samples = if matches!(kind, Kind::Depth | Kind::Multisample) { gpu.mesh_samples } else { vk::SampleCountFlags::TYPE_1 };
+        let usage = match kind {
+            Kind::Depth => vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            Kind::Multisample => vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            _ => vk::ImageUsageFlags::SAMPLED
+                | vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST
+                | if kind == Kind::Picture { vk::ImageUsageFlags::empty() } else { vk::ImageUsageFlags::COLOR_ATTACHMENT },
+        };
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(format)
             .extent(vk::Extent3D { width, height, depth: 1 })
             .mip_levels(mips)
             .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
+            .samples(samples)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
@@ -165,7 +173,7 @@ impl Texture {
                         .image(image)
                         .view_type(vk::ImageViewType::TYPE_2D)
                         .format(format)
-                        .subresource_range(range(0, levels)),
+                        .subresource_range(if format == vk::Format::D32_SFLOAT { range(0, levels).aspect_mask(vk::ImageAspectFlags::DEPTH) } else { range(0, levels) }),
                     None,
                 )
                 .map_err(|e| format!("image view: {e}"))

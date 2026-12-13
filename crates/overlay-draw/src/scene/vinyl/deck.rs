@@ -1,4 +1,4 @@
-//! Orthographic hardware from Blender. A part owns its local pixels and bounds.
+//! Blender hardware. Each rigid mesh shares its top projection with the flat fallback.
 //! Pose lives outside the pixel cache, so a moving arm reuses the same texture.
 use std::f64::consts::FRAC_PI_2;
 use std::sync::LazyLock;
@@ -71,18 +71,19 @@ impl Part {
         }
     }
 
+    fn shadow(c: &mut dyn Canvas, m: &Model) {
+        let lift = m.arm_lift.x.clamp(0., 1.);
+        let a = pt(t::PIVOT.along, -t::PIVOT.out);
+        let b = pt(a.x + t::REACH, a.y);
+        c.save();
+        c.translate(0.5, 0.9 + 1.8 * lift);
+        c.fill_blurred(&line_outline(a, b, 3.7, true), black(0.66 - 0.25 * lift), 0.65 + lift);
+        c.fill_blurred(&circle(b.x, b.y, 4.5), black(0.6), 0.75 + lift);
+        c.restore();
+    }
+
     fn paint(self, c: &mut dyn Canvas, m: &Model) {
         let plate = self.plate();
-        if matches!(self, Self::Arm) {
-            let lift = m.arm_lift.x.clamp(0., 1.);
-            let a = pt(t::PIVOT.along, -t::PIVOT.out);
-            let b = pt(a.x + t::REACH, a.y);
-            c.save();
-            c.translate(0.5, 0.9 + 1.8 * lift);
-            c.fill_blurred(&line_outline(a, b, 3.7, true), black(0.66 - 0.25 * lift), 0.65 + lift);
-            c.fill_blurred(&circle(b.x, b.y, 4.5), black(0.6), 0.75 + lift);
-            c.restore();
-        }
         c.draw_image(&plate.image, plate.rect);
         if matches!(self, Self::Cabinet) {
             if m.output_level.is_some() {
@@ -107,6 +108,9 @@ impl Part {
         c.translate(pivot.x, pivot.y);
         c.rotate(angle);
         c.translate(-pivot.x, -pivot.y);
+        if matches!(self, Self::Arm) {
+            Self::shadow(c, m);
+        }
         self.paint(c, m);
         c.restore();
     }
@@ -132,6 +136,35 @@ impl Part {
         let pad = if matches!(self, Self::Arm) { 6. } else { 0. };
         let bounds = Rect::new(center.x + r.x - pad, center.y + r.y - pad, r.width + pad * 2., r.height + pad * 2.);
         let spec = LayerSpec { id, bounds, transform, opacity, content_key: Some(key) };
-        comp.layer(&spec, &mut |c| super::at_center(c, center, |c| self.paint(c, m)));
+        let Some(renderer) = comp.meshes() else {
+            comp.layer(&spec, &mut |c| super::at_center(c, center, |c| {
+                if matches!(self, Self::Arm) {
+                    Self::shadow(c, m);
+                }
+                self.paint(c, m);
+            }));
+            return;
+        };
+        let mut solid = spec;
+        let geometry: &[u8] = match self {
+            Self::Drive => include_bytes!("../../../../../assets/solstice/drive.mesh"),
+            Self::Hub => include_bytes!("../../../../../assets/solstice/hub.mesh"),
+            Self::Cradle => include_bytes!("../../../../../assets/solstice/cradle.mesh"),
+            Self::Cabinet => include_bytes!("../../../../../assets/solstice/cabinet.mesh"),
+            Self::Arm => {
+                let shadow = LayerSpec { id: "pickup-shadow", ..solid.clone() };
+                renderer.layer(&shadow, &mut |c| super::at_center(c, center, |c| Self::shadow(c, m)));
+                // Raise the cartridge about the bearing, leaving its shadow on the record.
+                let x = center.x + pivot.x;
+                let pitch = -2.5 * m.arm_lift.x.clamp(0., 1.) / t::REACH;
+                solid.transform = Transform3D::translate(-x, 0., -3.)
+                    .then(&Transform3D::rotate(pitch, 0., 1., 0.))
+                    .then(&Transform3D::translate(x, 0., 3.))
+                    .then(&transform);
+                solid.content_key = Some(0);
+                include_bytes!("../../../../../assets/solstice/arm.mesh")
+            }
+        };
+        renderer.mesh_layer(&solid, geometry, center, U, &mut |c| super::at_center(c, center, |c| self.paint(c, m)));
     }
 }
