@@ -76,6 +76,11 @@ jobs:
         run: brew install molten-vk vulkan-loader
 
       - name: Test
+        # Avoid concurrent MoltenVK devices on the hosted Mac. Even a single
+        # frame can exceed the interactive renderer's two-second fence timeout.
+        env:
+          RUST_TEST_THREADS: "1"
+          MO_SLOW_GPU: "1"
         run: cargo test --workspace
 
       - name: Build
