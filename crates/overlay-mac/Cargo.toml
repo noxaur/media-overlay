@@ -8,6 +8,7 @@ license.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 overlay-core.workspace = true
+overlay-spotify = { path = "../overlay-spotify" }
 overlay-draw.workspace = true
 overlay-gpu = { path = "../overlay-gpu" }
 libc.workspace = true

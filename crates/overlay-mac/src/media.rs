@@ -15,9 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use base64::Engine;
 use dispatch2::DispatchQueue;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-use objc2_core_foundation::CFRetained;
-use objc2_core_graphics::{CGEvent, CGEventFlags, CGPreflightPostEventAccess, CGRequestPostEventAccess};
-use overlay_core::media::NOTHING_PLAYING;
+use overlay_core::media::{LikeState, NOTHING_PLAYING};
 use overlay_core::{MediaController, PlaybackClock, TrackInfo, Trouble};
 use serde_json::Value;
 
@@ -56,6 +54,7 @@ struct Inner {
 
 pub struct MediaRemoteMedia {
     inner: Rc<Inner>,
+    library: overlay_spotify::Library,
 }
 
 impl MediaRemoteMedia {
@@ -77,7 +76,7 @@ impl MediaRemoteMedia {
         });
         LIVE.with(|l| l.borrow_mut().insert(id, Rc::downgrade(&inner)));
         inner.launch();
-        MediaRemoteMedia { inner }
+        MediaRemoteMedia { inner, library: Default::default() }
     }
 }
 
@@ -281,22 +280,15 @@ impl MediaController for MediaRemoteMedia {
         self.inner.spotify.get() && self.inner.pid.get() > 0 && self.has_track() && self.trouble().is_none()
     }
 
+    fn like_state(&self) -> LikeState {
+        let info = self.inner.info.borrow();
+        self.library.state(&info.title, &info.artist)
+    }
+
     fn toggle_like(&self) {
-        if !self.can_toggle_like() {
-            return;
-        }
-        let pid = self.inner.pid.get();
-        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return };
-        if !app.bundleIdentifier().is_some_and(|id| id.to_string() == "com.spotify.client") {
-            return;
-        }
-        if !CGPreflightPostEventAccess() && !CGRequestPostEventAccess() {
-            return;
-        }
-        if let Some(events) = spotify_like_shortcut() {
-            for key in events {
-                CGEvent::post_to_pid(pid, Some(&key));
-            }
+        if self.can_toggle_like() {
+            let info = self.inner.info.borrow();
+            self.library.toggle(&info.title, &info.artist);
         }
     }
 
@@ -322,29 +314,5 @@ impl MediaController for MediaRemoteMedia {
         if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
             app.activateWithOptions(NSApplicationActivationOptions::empty());
         }
-    }
-}
-
-/// Spotify's desktop Like/Dislike shortcut, Option-Shift-B.
-fn spotify_like_shortcut() -> Option<[CFRetained<CGEvent>; 2]> {
-    const ANSI_B: u16 = 0x0b;
-    let down = CGEvent::new_keyboard_event(None, ANSI_B, true)?;
-    let up = CGEvent::new_keyboard_event(None, ANSI_B, false)?;
-    for key in [&down, &up] {
-        CGEvent::set_flags(Some(key), CGEventFlags::MaskAlternate | CGEventFlags::MaskShift);
-    }
-    Some([down, up])
-}
-
-#[test]
-fn spotify_shortcut_pairs_option_shift_b_without_posting_it() {
-    use objc2_core_graphics::{CGEventField, CGEventType};
-
-    let [down, up] = spotify_like_shortcut().unwrap();
-    assert_eq!(CGEvent::r#type(Some(&down)), CGEventType::KeyDown);
-    assert_eq!(CGEvent::r#type(Some(&up)), CGEventType::KeyUp);
-    for key in [&down, &up] {
-        assert_eq!(CGEvent::integer_value_field(Some(key), CGEventField::KeyboardEventKeycode), 11);
-        assert_eq!(CGEvent::flags(Some(key)), CGEventFlags::MaskAlternate | CGEventFlags::MaskShift);
     }
 }

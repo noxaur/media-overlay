@@ -57,6 +57,15 @@ impl TrackInfo {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LikeState {
+    Ready,
+    Pending,
+    Saved,
+    Removed,
+    Failed,
+}
+
 /// Whatever the computer is playing, and a remote control for it.
 /// macOS: the system Now Playing service. Linux: MPRIS.
 pub trait MediaController {
@@ -75,6 +84,9 @@ pub trait MediaController {
     /// Whether the current player can toggle the track in its library.
     fn can_toggle_like(&self) -> bool {
         false
+    }
+    fn like_state(&self) -> LikeState {
+        LikeState::Ready
     }
     fn toggle_like(&self) {}
     /// Bring the player to the front.

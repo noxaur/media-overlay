@@ -1,0 +1,18 @@
+[package]
+name = "overlay-spotify"
+description = "Spotify library control shared by the desktop adapters."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+overlay-core.workspace = true
+base64 = "0.22"
+form_urlencoded = "1"
+getrandom = "0.4"
+serde_json = "1"
+sha2 = "0.11"
+tiny_http = "0.12"
+ureq = { version = "3", features = ["json"] }
+tempfile = "3"

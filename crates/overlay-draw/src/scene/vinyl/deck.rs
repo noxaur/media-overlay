@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::turntable::{self as t, UNIT as U};
+use overlay_core::media::LikeState;
 use overlay_core::Model;
 
 use super::util::*;
@@ -78,7 +79,18 @@ fn keys(c: &mut dyn Canvas, m: &Model) {
                 .curve_to(pt(-11., -2.), pt(-4., -8.), pt(0., -3.))
                 .curve_to(pt(4., -8.), pt(11., -2.), pt(0., 5.))
                 .close();
-            fill(c, &p, Color::rgb(0.68, 0.09, 0.13));
+            let red = Color::rgb(0.68, 0.09, 0.13);
+            match m.deck.media.like_state() {
+                LikeState::Ready => stroke(c, &p, 1.6, red),
+                LikeState::Pending => fill(c, &p, gray(0.45)),
+                LikeState::Saved => fill(c, &p, red),
+                LikeState::Removed => stroke(c, &p, 1.6, gray(0.2)),
+                LikeState::Failed => {
+                    fill(c, &p, Color::rgb(0.76, 0.28, 0.02));
+                    fill(c, &Path::rect(Rect::new(-0.7, -3., 1.4, 3.5)), white(1.));
+                    fill(c, &circle(0., 2., 0.8), white(1.));
+                }
+            }
         } else {
             // Point away from the seam. The controller maps the leading key to previous.
             if i == 0 {
@@ -167,7 +179,8 @@ impl Part {
             Self::Cabinet => {
                 let level = if m.output_level.is_some() { snap(m.knob.x, 1024.) + 1 } else { 0 };
                 let pressed = m.pressed_deck_button.map_or(0, |i| i as u64 + 1);
-                ("deck-body", mix(mix(level, pressed), heart_turn(m).map_or(0, |turn| turn + 1)))
+                let heart = heart_turn(m).map_or(0, |turn| 1 + turn + 4 * m.deck.media.like_state() as u64);
+                ("deck-body", mix(mix(level, pressed), heart))
             }
             Self::Arm => ("deck-arm", snap(m.arm_lift.x, 64.)),
         };

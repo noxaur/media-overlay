@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use futures_lite::StreamExt;
-use overlay_core::media::epoch_now;
+use overlay_core::media::{epoch_now, LikeState};
 use overlay_core::{Artwork, MediaController, PlaybackClock, TrackInfo, Trouble};
 use zbus::fdo::{DBusProxy, PropertiesProxy};
 use zbus::proxy::CacheProperties;
@@ -136,6 +136,7 @@ pub struct MprisMedia {
     bus: RefCell<Option<Connection>>,
     /// The session bus couldn't be reached.
     no_bus: Cell<bool>,
+    library: overlay_spotify::Library,
 }
 
 /// Whether there is a session bus to find players on.
@@ -152,7 +153,13 @@ impl MprisMedia {
 
     /// Follows the players on the bus that `bus` connects to (one that never connects, in tests, follows nothing).
     pub fn following(bus: impl Future<Output = zbus::Result<Connection>> + 'static) -> Rc<MprisMedia> {
-        let media = Rc::new_cyclic(|me| MprisMedia { me: me.clone(), state: RefCell::default(), bus: RefCell::new(None), no_bus: Cell::new(false) });
+        let media = Rc::new_cyclic(|me| MprisMedia {
+            me: me.clone(),
+            state: RefCell::default(),
+            bus: RefCell::new(None),
+            no_bus: Cell::new(false),
+            library: Default::default(),
+        });
         let me = media.me.clone();
         spawn(async move {
             let bus = bus.await;
@@ -364,6 +371,20 @@ impl MediaController for MprisMedia {
         self.call(PLAYER, "Previous", ());
     }
 
+    fn can_toggle_like(&self) -> bool {
+        self.state.borrow().track().is_some_and(|p| p.name.eq_ignore_ascii_case("spotify"))
+    }
+
+    fn like_state(&self) -> LikeState {
+        self.state.borrow().track().map_or(LikeState::Ready, |p| self.library.state(&p.title, &p.artist))
+    }
+
+    fn toggle_like(&self) {
+        if let Some(p) = self.state.borrow().track().filter(|p| p.name.eq_ignore_ascii_case("spotify")) {
+            self.library.toggle(&p.title, &p.artist);
+        }
+    }
+
     fn seek(&self, seconds: f64) {
         let (target, from, track) = {
             let s = &mut *self.state.borrow_mut();
@@ -444,6 +465,19 @@ mod tests {
         assert_eq!((got.duration, got.position, got.rate, got.playing), (200.0, 61.5, 2.0, true));
         assert_eq!((got.art_url.as_str(), got.track_id.as_str()), ("https://i.scdn.co/x", "/track/1"));
         assert_eq!(Player::read("x", &HashMap::new()), Player { name: "x".into(), ..Player::default() });
+    }
+
+    #[test]
+    fn heart_follows_only_the_selected_spotify_track() {
+        offline(|m| {
+            m.update("spotify", Some(Player { name: "spotify".into(), ..p(true, "Track") }));
+            assert!(m.can_toggle_like());
+            m.update("mpv", Some(p(true, "Other")));
+            m.update("spotify", None);
+            assert!(!m.can_toggle_like());
+            m.update("mpv", None);
+            assert!(!m.can_toggle_like());
+        });
     }
 
     #[test]
