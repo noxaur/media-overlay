@@ -19,7 +19,7 @@ use objc2_core_graphics::{CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CG
 use objc2_quartz_core::CALayer;
 use overlay_core::geom::Rect;
 use overlay_draw::{Compositor, Image, LayerSpec};
-use overlay_gpu::{DrawnLayer, Renderer};
+use overlay_gpu::{DrawnLayer, Output, Presented, Renderer};
 
 use crate::canvas_view::CanvasView;
 use crate::layers::LayerCompositor;
@@ -173,11 +173,14 @@ fn pump(overlay: Option<(f64, Scene<'_>)>) -> Option<(Vec<LayerSpec>, Vec<DrawnL
     let views = waiting_views();
     let framed = overlay.is_some();
     let result = with(|r| {
-        let mut done = r.collect(false)?;
+        let mut done = collect(r)?;
         let mut batch = r.batch();
         if let Some((scale, scene)) = overlay {
-            batch.set_scale(scale);
-            scene(&mut batch);
+            // Compose in Vulkan so the deck and platter use their meshes and share a depth buffer.
+            batch.frame(overlay_core::platform::window_size(), scale, &Output::Pixels, |comp| {
+                scene(comp);
+                true
+            })?;
         }
         let drew_views = batch.drawing();
         for v in &views {
@@ -185,11 +188,11 @@ fn pump(overlay: Option<(f64, Scene<'_>)>) -> Option<(Vec<LayerSpec>, Vec<DrawnL
             let content = v.view.content();
             batch.layer(&v.spec, &mut |c| content.draw(c, v.dark));
         }
-        let visible = batch.submit()?;
-        done.extend(r.collect(false)?);
-        Ok((visible, done, drew_views, r.busy()))
+        batch.submit()?;
+        done.extend(collect(r)?);
+        Ok((done, drew_views, r.busy()))
     });
-    let Some((visible, done, drew_views, busy)) = result else {
+    let Some((done, drew_views, busy)) = result else {
         if LOST.with(|l| l.replace(false)) {
             // A new renderer: every view is drawn again.
             VIEWS.with(|v| {
@@ -214,11 +217,28 @@ fn pump(overlay: Option<(f64, Scene<'_>)>) -> Option<(Vec<LayerSpec>, Vec<DrawnL
         });
     }
     if framed {
-        Some((visible, overlay))
+        Some((vec![overlay_spec()], overlay))
     } else {
         show_overlay(overlay);
         None
     }
+}
+
+fn overlay_spec() -> LayerSpec {
+    let size = overlay_core::platform::window_size();
+    LayerSpec::new("overlay", Rect::new(0.0, 0.0, size.width, size.height))
+}
+
+fn collect(r: &mut Renderer) -> Result<Vec<DrawnLayer>, String> {
+    let mut done = r.collect(false)?;
+    // Only take a frame completed by collect, so its view readbacks arrive in the same poll.
+    if r.busy() {
+        return Ok(done);
+    }
+    if let Some(Presented::Pixels(image)) = r.presented(false)? {
+        done.push(DrawnLayer { spec: overlay_spec(), image: Some(image) });
+    }
+    Ok(done)
 }
 
 /// Hands the views their pictures, and returns the overlay's.
@@ -262,7 +282,7 @@ fn schedule_poll() {
 fn poll() {
     POLL_QUEUED.with(|q| q.set(false));
     let Some((done, busy)) = with(|r| {
-        let done = r.collect(false)?;
+        let done = collect(r)?;
         Ok((done, r.busy()))
     }) else {
         return;

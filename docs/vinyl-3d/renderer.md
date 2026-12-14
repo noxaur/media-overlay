@@ -1,6 +1,6 @@
 # Solstice in Rust
 
-Vulkan draws the deck and platter as 3D meshes. The [shader](../../crates/overlay-gpu/shaders/mesh.frag) uses baked textures on top and lights the sides. Grouped fades, flat canvases and native Core Animation layers use 2D artwork.
+Vulkan draws the deck and platter as 3D meshes. The [shader](../../crates/overlay-gpu/shaders/mesh.frag) uses baked textures on top and lights the sides. On macOS, Core Animation displays the composited Vulkan frame. Grouped fades and flat canvases use 2D artwork.
 
 ## Preview and test
 
