@@ -15,5 +15,11 @@
 - See what’s playing on your desktop as a spinning record or CD.
 - Switch between black vinyl and a picture disc with the album cover.
 - Drag the tonearm to cue a song, or park it to pause.
-- Turn the volume knob and skip tracks right from the player.
+- Turn the volume knob and skip tracks. The left or upper button goes back, and the right or lower button skips ahead.
 - Resize the player or tuck it into the edge of your screen.
+
+## Spotify heart on macOS
+
+With the vinyl turntable on, enable **Settings → Desktop → Spotify heart**. It’s off by default. When you enable it, macOS asks for Accessibility access so Media Overlay can send [Option–Shift–B](https://support.spotify.com/us/article/keyboard-shortcuts/) directly to Spotify desktop. If you previously declined, allow Media Overlay in **System Settings → Privacy & Security → Accessibility**.
+
+The heart appears while Spotify is the active player and permission is granted. Keep the Spotify window open. Click the heart to toggle the current song in Liked Songs. Its color doesn’t indicate saved status. Turning the setting off hides the button and stops sending the shortcut.

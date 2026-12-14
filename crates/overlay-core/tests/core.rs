@@ -12,6 +12,9 @@ struct FakeMedia {
     elapsed: Cell<f64>,
     seeks: RefCell<Vec<f64>>,
     toggles: Cell<usize>,
+    likes_enabled: Cell<bool>,
+    access_requests: Cell<usize>,
+    actions: RefCell<Vec<&'static str>>,
 }
 
 impl FakeMedia {
@@ -23,6 +26,9 @@ impl FakeMedia {
             elapsed: Cell::new(50.0),
             seeks: RefCell::new(vec![]),
             toggles: Cell::new(0),
+            likes_enabled: Cell::new(false),
+            access_requests: Cell::new(0),
+            actions: RefCell::new(vec![]),
         })
     }
 }
@@ -46,8 +52,21 @@ impl MediaController for FakeMedia {
     fn toggle(&self) {
         self.toggles.set(self.toggles.get() + 1)
     }
-    fn next(&self) {}
-    fn previous(&self) {}
+    fn next(&self) {
+        self.actions.borrow_mut().push("next")
+    }
+    fn previous(&self) {
+        self.actions.borrow_mut().push("previous")
+    }
+    fn request_like_access(&self) {
+        self.access_requests.set(self.access_requests.get() + 1);
+    }
+    fn can_toggle_like(&self) -> bool {
+        self.likes_enabled.get()
+    }
+    fn toggle_like(&self) {
+        self.actions.borrow_mut().push("like")
+    }
     fn seek(&self, seconds: f64) {
         self.seeks.borrow_mut().push(seconds)
     }
@@ -167,11 +186,11 @@ fn front_buttons_are_separate_targets() {
     use turntable::*;
     for i in 0..2 {
         let v = screen(button_along(i), DIAL_OUT, PI / 2.0);
-        assert_eq!(button(v, PI / 2.0), Some(i));
+        assert_eq!(button(v, PI / 2.0, true), Some(i));
     }
-    assert_eq!(button(screen(0.0, DIAL_OUT, PI / 2.0), PI / 2.0), None);
+    assert_eq!(button(screen(0.0, DIAL_OUT, PI / 2.0), PI / 2.0, false), None);
     // The parked headshell must remain draggable beside Next.
-    assert_eq!(button(screen(PIVOT.along + REACH, PIVOT.out, PI / 2.0), PI / 2.0), None);
+    assert_eq!(button(screen(PIVOT.along + REACH, PIVOT.out, PI / 2.0), PI / 2.0, false), None);
 }
 
 #[test]
@@ -523,6 +542,71 @@ fn shift_scroll_resizes_without_seeking_and_remembers_the_scale() {
     c.borrow_mut().scrolled(ScrollEvent { shift_held: false, ..wheel });
     assert!(c.borrow().model.hand_on);
     assert_eq!(flags.scale_percent(), 100);
+}
+
+#[test]
+fn spotify_heart_requests_access_only_when_enabled() {
+    let (controller, platform, _, media) = rig();
+    let flags = controller.borrow().model.flags.clone();
+    let shown = || controller.borrow().model.show_spotify_heart();
+    media.likes_enabled.set(true);
+    let mut time = run_frames(&platform, 0., 2);
+    assert!(!shown());
+    assert_eq!(media.access_requests.get(), 0);
+    media.likes_enabled.set(false);
+    flags.set(FeatureFlag::SPOTIFY_HEART, true);
+    time = run_frames(&platform, time, 2);
+    assert_eq!(media.access_requests.get(), 1);
+    assert!(!shown());
+    media.likes_enabled.set(true);
+    assert!(shown());
+    flags.set(FeatureFlag::VINYL, false);
+    time = run_frames(&platform, time, 2);
+    assert!(!shown());
+    flags.set(FeatureFlag::VINYL, true);
+    time = run_frames(&platform, time, 2);
+    assert!(shown());
+    flags.reset_all();
+    time = run_frames(&platform, time, 2);
+    assert!(!shown());
+    assert_eq!(media.access_requests.get(), 1);
+    flags.toggle(FeatureFlag::SPOTIFY_HEART);
+    run_frames(&platform, time, 2);
+    assert_eq!(media.access_requests.get(), 2);
+}
+
+#[test]
+fn vinyl_keys_follow_reading_order_and_only_like_on_a_matching_release() {
+    let (controller, platform, _, media) = rig();
+    controller.borrow().model.flags.set(FeatureFlag::SPOTIFY_HEART, true);
+    let time = run_frames(&platform, 0., 90);
+    let mut c = controller.borrow_mut();
+    let center = c.center();
+    for (quarter, first) in [(0, 0), (1, 0), (2, 1), (3, 1)] {
+        let angle = quarter as f64 * PI / 2.;
+        c.model.deck_angle.x = angle;
+        let key = |i| PointerEvent {
+            location: center + turntable::screen(turntable::button_along(i), turntable::DIAL_OUT, angle),
+            timestamp: time,
+            alt_held: false,
+        };
+        let heart = key(turntable::HEART);
+        assert_eq!(turntable::button(heart.location - center, angle, false), None);
+        media.likes_enabled.set(true);
+        for i in [first, 1 - first, turntable::HEART] {
+            c.pointer_down(key(i));
+            assert_eq!(c.model.pressed_deck_button, Some(i));
+            c.pointer_up(key(i));
+        }
+        c.pointer_down(heart);
+        c.pointer_dragged(key(first));
+        assert_eq!(c.model.pressed_deck_button, None);
+        c.pointer_up(key(first));
+        c.pointer_down(heart);
+        media.likes_enabled.set(false);
+        c.pointer_up(heart);
+        assert_eq!(media.actions.take(), ["previous", "next", "like"]);
+    }
 }
 
 #[test]

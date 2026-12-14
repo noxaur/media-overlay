@@ -29,8 +29,16 @@ pub const KEY_WIDTH: f64 = 32.0 * UNIT;
 pub const KEY_HEIGHT: f64 = 16.0 * UNIT;
 pub const PULLEY_RADIUS: f64 = 22.0 * UNIT;
 
+pub const HEART: usize = 2;
+
+/// The first key in reading order is previous, even when the cabinet is inverted.
+pub fn previous_key(angle: f64) -> usize {
+    let (x, down) = angle.sin_cos();
+    usize::from(if x.abs() > down.abs() { x < 0. } else { down < 0. })
+}
+
 pub fn button_along(i: usize) -> f64 {
-    KEYS[i]
+    if i == HEART { 3.5 * UNIT } else { KEYS[i] }
 }
 
 /// A point in the deck frame.
@@ -84,10 +92,13 @@ pub fn cue_radius(start: f64, delta: Vector, deck_angle: f64) -> f64 {
     point.along.hypot(point.out).clamp(GROOVE_INNER, REST)
 }
 
-pub fn button(rel: Vector, angle: f64) -> Option<usize> {
+pub fn button(rel: Vector, angle: f64, heart: bool) -> Option<usize> {
     let p = local(rel, angle);
     if (p.out - DIAL_OUT).abs() > KEY_HEIGHT / 2.0 + 3.0 {
         return None;
+    }
+    if heart && (p.along - button_along(HEART)).abs() <= 18.0 * UNIT {
+        return Some(HEART);
     }
     let i = usize::from(p.along >= (button_along(0) + button_along(1)) / 2.0);
     ((p.along - button_along(i)).abs() <= KEY_WIDTH / 2.0 + 2.0).then_some(i)
