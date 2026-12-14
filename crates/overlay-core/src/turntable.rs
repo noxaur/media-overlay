@@ -31,10 +31,14 @@ pub const PULLEY_RADIUS: f64 = 22.0 * UNIT;
 
 pub const HEART: usize = 2;
 
+/// Quarter turns needed to keep the legends upright at the nearest mounting position.
+pub fn legend_turn(angle: f64) -> u8 {
+    ((angle / std::f64::consts::FRAC_PI_2).round() as i64).rem_euclid(4) as u8
+}
+
 /// The first key in reading order is previous, even when the cabinet is inverted.
 pub fn previous_key(angle: f64) -> usize {
-    let (x, down) = angle.sin_cos();
-    usize::from(if x.abs() > down.abs() { x < 0. } else { down < 0. })
+    usize::from(legend_turn(angle) >= 2)
 }
 
 pub fn button_along(i: usize) -> f64 {

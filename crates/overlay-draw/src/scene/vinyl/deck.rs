@@ -48,17 +48,9 @@ pub const BELOW: &[Part] = &[Part::Drive, Part::Hub];
 // The beam rides above the felt but passes underneath the walnut shoulder.
 pub const ABOVE: &[Part] = &[Part::Cradle, Part::Arm, Part::Cabinet];
 
-/// Counter-rotate the heart at each mounting position without invalidating
-/// the cabinet texture on every frame of a spring animation.
-fn heart_turn(m: &Model) -> Option<u64> {
-    m.show_spotify_heart().then(|| {
-        ((m.deck_angle.x / FRAC_PI_2).round() as i64 - 1).rem_euclid(4) as u64
-    })
-}
-
 fn keys(c: &mut dyn Canvas, m: &Model) {
-    let heart = heart_turn(m);
-    for i in 0..if heart.is_some() { 3 } else { 2 } {
+    let turn = (f64::from(t::legend_turn(m.deck_angle.x)) - 1.) * FRAC_PI_2;
+    for i in 0..if m.show_spotify_heart() { 3 } else { 2 } {
         c.save();
         c.translate(t::button_along(i), -t::DIAL_OUT);
         c.scale(U, U);
@@ -71,8 +63,8 @@ fn keys(c: &mut dyn Canvas, m: &Model) {
         if m.pressed_deck_button == Some(i) {
             fill(c, &face, black(0.34));
         }
+        c.rotate(turn);
         if i == t::HEART {
-            c.rotate(heart.unwrap_or_default() as f64 * FRAC_PI_2);
             let mut p = Path::new();
             p.move_to(pt(0., 5.))
                 .curve_to(pt(-11., -2.), pt(-4., -8.), pt(0., -3.))
@@ -80,8 +72,7 @@ fn keys(c: &mut dyn Canvas, m: &Model) {
                 .close();
             fill(c, &p, Color::rgb(0.68, 0.09, 0.13));
         } else {
-            // Point away from the seam. The controller maps the leading key to previous.
-            if i == 0 {
+            if i == t::previous_key(m.deck_angle.x) {
                 c.scale(-1., 1.);
             }
             let mut p = Path::new();
@@ -167,7 +158,8 @@ impl Part {
             Self::Cabinet => {
                 let level = if m.output_level.is_some() { snap(m.knob.x, 1024.) + 1 } else { 0 };
                 let pressed = m.pressed_deck_button.map_or(0, |i| i as u64 + 1);
-                ("deck-body", mix(mix(level, pressed), heart_turn(m).map_or(0, |turn| turn + 1)))
+                let turn = u64::from(t::legend_turn(m.deck_angle.x));
+                ("deck-body", mix(mix(mix(level, pressed), turn), u64::from(m.show_spotify_heart())))
             }
             Self::Arm => ("deck-arm", snap(m.arm_lift.x, 64.)),
         };

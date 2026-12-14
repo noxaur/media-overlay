@@ -151,7 +151,7 @@ impl PlaybackClock {
     /// Clamp a seek target to the track.
     pub fn clamp_seek(&self, seconds: f64) -> f64 {
         if self.duration > 0.0 {
-            seconds.max(0.0).min(self.duration - 0.5)
+            seconds.max(0.0).min((self.duration - 0.5).max(0.0))
         } else {
             seconds.max(0.0)
         }
