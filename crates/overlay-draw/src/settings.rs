@@ -591,7 +591,11 @@ mod tests {
     fn child_options_follow_their_parent_without_resizing_the_window() {
         let v = view(&[]);
         let size = v.size();
-        for (parent, child) in [(FeatureFlag::VINYL, FeatureFlag::PICTURE_DISC), (FeatureFlag::MENUBAR_CARD, FeatureFlag::LIQUID_GLASS)] {
+        for (parent, child) in [
+            (FeatureFlag::VINYL, FeatureFlag::PICTURE_DISC),
+            (FeatureFlag::VINYL, FeatureFlag::SPOTIFY_HEART),
+            (FeatureFlag::MENUBAR_CARD, FeatureFlag::LIQUID_GLASS),
+        ] {
             v.flags.set(parent, false);
             assert!(!v.layout().rows.iter().any(|r| r.flag == child));
             assert_eq!(v.size(), size);

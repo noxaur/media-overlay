@@ -47,6 +47,7 @@ impl FeatureFlag {
     pub const MENUBAR_CARD: FeatureFlag = FeatureFlag::new("menubarCard", "Menu bar popover", &[PlatformKind::MacOS, PlatformKind::Linux], true);
     /// Liquid Glass behind the menu bar card (macOS 26+); off draws the older frosted popover.
     pub const LIQUID_GLASS: FeatureFlag = FeatureFlag::new("liquidGlass", "Liquid Glass", &[PlatformKind::MacOS], true);
+    pub const SPOTIFY_HEART: FeatureFlag = FeatureFlag::new("spotifyHeart", "Spotify heart", &[PlatformKind::MacOS], false);
     /// A runtime Hyprland layer rule so the compositor doesn't animate the overlay as it moves.
     pub const HYPRLAND_RULES: FeatureFlag =
         FeatureFlag::new("hyprlandRules", "Hyprland layer rules", &[PlatformKind::Linux], true);
@@ -65,6 +66,7 @@ impl FeatureFlag {
         Self::BUILTIN_TEXTURES,
         Self::MENUBAR_CARD,
         Self::LIQUID_GLASS,
+        Self::SPOTIFY_HEART,
         Self::HYPRLAND_RULES,
     ];
 }
@@ -160,7 +162,7 @@ impl FeatureFlags {
     /// A child preference stays saved while its parent is off.
     pub fn visible(&self, f: FeatureFlag) -> bool {
         self.supports(f) && !self.is_locked(f) && match f {
-            FeatureFlag::PICTURE_DISC => self.is_on(FeatureFlag::VINYL),
+            FeatureFlag::PICTURE_DISC | FeatureFlag::SPOTIFY_HEART => self.is_on(FeatureFlag::VINYL),
             FeatureFlag::LIQUID_GLASS => self.is_on(FeatureFlag::MENUBAR_CARD),
             _ => true,
         }
@@ -270,6 +272,7 @@ mod tests {
         let (f, _) = flags(&[], PlatformKind::Linux);
         assert!(f.is_on(FeatureFlag::SCRIBBLE));
         assert!(!f.is_on(FeatureFlag::LIQUID_GLASS));
+        assert!(!f.settings().any(|f| f == FeatureFlag::SPOTIFY_HEART));
         assert!(f.is_on(FeatureFlag::HYPRLAND_RULES));
         assert!(!f.settings().any(|f| f == FeatureFlag::HYPRLAND_RULES));
         assert!(f.is_on(FeatureFlag::PICTURE_DISC));

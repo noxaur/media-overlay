@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use base64::Engine;
 use dispatch2::DispatchQueue;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-use overlay_core::media::{LikeState, NOTHING_PLAYING};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{CGEvent, CGEventFlags, CGPreflightPostEventAccess, CGRequestPostEventAccess};
+use overlay_core::media::NOTHING_PLAYING;
 use overlay_core::{MediaController, PlaybackClock, TrackInfo, Trouble};
 use serde_json::Value;
 
@@ -54,7 +56,7 @@ struct Inner {
 
 pub struct MediaRemoteMedia {
     inner: Rc<Inner>,
-    library: overlay_spotify::Library,
+    post_access: Cell<Option<(std::time::Instant, bool)>>,
 }
 
 impl MediaRemoteMedia {
@@ -76,7 +78,7 @@ impl MediaRemoteMedia {
         });
         LIVE.with(|l| l.borrow_mut().insert(id, Rc::downgrade(&inner)));
         inner.launch();
-        MediaRemoteMedia { inner, library: Default::default() }
+        MediaRemoteMedia { inner, post_access: Cell::new(None) }
     }
 }
 
@@ -276,19 +278,45 @@ impl MediaController for MediaRemoteMedia {
         self.inner.send("previous");
     }
 
-    fn can_toggle_like(&self) -> bool {
-        self.inner.spotify.get() && self.inner.pid.get() > 0 && self.has_track() && self.trouble().is_none()
+    fn request_like_access(&self) {
+        self.post_access.set(None);
+        if !CGPreflightPostEventAccess() {
+            CGRequestPostEventAccess();
+        }
     }
 
-    fn like_state(&self) -> LikeState {
-        let info = self.inner.info.borrow();
-        self.library.state(&info.title, &info.artist)
+    fn can_toggle_like(&self) -> bool {
+        if !self.inner.spotify.get() || self.inner.pid.get() <= 0 || !self.has_track() || self.trouble().is_some() {
+            return false;
+        }
+        // Recheck after the user visits System Settings without querying macOS on every draw.
+        if let Some((checked, allowed)) = self.post_access.get() {
+            if checked.elapsed() < std::time::Duration::from_secs(1) {
+                return allowed;
+            }
+        }
+        let allowed = CGPreflightPostEventAccess();
+        self.post_access.set(Some((std::time::Instant::now(), allowed)));
+        allowed
     }
 
     fn toggle_like(&self) {
-        if self.can_toggle_like() {
-            let info = self.inner.info.borrow();
-            self.library.toggle(&info.title, &info.artist);
+        if !self.can_toggle_like() {
+            return;
+        }
+        let pid = self.inner.pid.get();
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return };
+        if !app.bundleIdentifier().is_some_and(|id| id.to_string() == "com.spotify.client") {
+            return;
+        }
+        if !CGPreflightPostEventAccess() {
+            self.post_access.set(None);
+            return;
+        }
+        if let Some(events) = spotify_like_shortcut() {
+            for key in events {
+                CGEvent::post_to_pid(pid, Some(&key));
+            }
         }
     }
 
@@ -314,5 +342,29 @@ impl MediaController for MediaRemoteMedia {
         if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
             app.activateWithOptions(NSApplicationActivationOptions::empty());
         }
+    }
+}
+
+/// Spotify's desktop Like/Dislike shortcut, Option-Shift-B.
+fn spotify_like_shortcut() -> Option<[CFRetained<CGEvent>; 2]> {
+    const ANSI_B: u16 = 0x0b;
+    let down = CGEvent::new_keyboard_event(None, ANSI_B, true)?;
+    let up = CGEvent::new_keyboard_event(None, ANSI_B, false)?;
+    for key in [&down, &up] {
+        CGEvent::set_flags(Some(key), CGEventFlags::MaskAlternate | CGEventFlags::MaskShift);
+    }
+    Some([down, up])
+}
+
+#[test]
+fn spotify_shortcut_pairs_option_shift_b_without_posting_it() {
+    use objc2_core_graphics::{CGEventField, CGEventType};
+
+    let [down, up] = spotify_like_shortcut().unwrap();
+    assert_eq!(CGEvent::r#type(Some(&down)), CGEventType::KeyDown);
+    assert_eq!(CGEvent::r#type(Some(&up)), CGEventType::KeyUp);
+    for key in [&down, &up] {
+        assert_eq!(CGEvent::integer_value_field(Some(key), CGEventField::KeyboardEventKeycode), 11);
+        assert_eq!(CGEvent::flags(Some(key)), CGEventFlags::MaskAlternate | CGEventFlags::MaskShift);
     }
 }

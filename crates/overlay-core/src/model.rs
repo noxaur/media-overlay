@@ -164,6 +164,7 @@ pub struct Model {
     /// Flags the frame reads, cached by `apply_style_flags` so a frame never goes to the preference store.
     scribble_on: bool,
     builtin_art: bool,
+    pub(crate) spotify_heart: bool,
 
     /// Stash tab control being held (`tab_layout::Item` raw values).
     pub pressed_button: Option<i32>,
@@ -248,6 +249,7 @@ impl Model {
             has_track: false,
             scribble_on: true,
             builtin_art: false,
+            spotify_heart: false,
             pressed_button: None,
             vinyl: true,
             picture_disc: FeatureFlag::PICTURE_DISC.default_value,
@@ -480,8 +482,13 @@ impl Model {
         self.arm_lift.step1(lift, dt, omega);
     }
 
+    pub fn show_spotify_heart(&self) -> bool {
+        self.spotify_heart && self.vinyl && self.deck.media.can_toggle_like()
+    }
+
     /// Reads the flags the frame depends on. Call after any change to `flags`.
     pub fn apply_style_flags(&mut self) {
+        self.spotify_heart = self.flags.is_on(FeatureFlag::SPOTIFY_HEART);
         self.scribble_on = self.flags.is_on(FeatureFlag::SCRIBBLE);
         self.builtin_art = self.flags.is_on(FeatureFlag::BUILTIN_TEXTURES);
         self.vinyl = self.flags.is_on(FeatureFlag::VINYL);

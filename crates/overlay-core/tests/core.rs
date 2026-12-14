@@ -13,6 +13,7 @@ struct FakeMedia {
     seeks: RefCell<Vec<f64>>,
     toggles: Cell<usize>,
     likes_enabled: Cell<bool>,
+    access_requests: Cell<usize>,
     actions: RefCell<Vec<&'static str>>,
 }
 
@@ -26,6 +27,7 @@ impl FakeMedia {
             seeks: RefCell::new(vec![]),
             toggles: Cell::new(0),
             likes_enabled: Cell::new(false),
+            access_requests: Cell::new(0),
             actions: RefCell::new(vec![]),
         })
     }
@@ -55,6 +57,9 @@ impl MediaController for FakeMedia {
     }
     fn previous(&self) {
         self.actions.borrow_mut().push("previous")
+    }
+    fn request_like_access(&self) {
+        self.access_requests.set(self.access_requests.get() + 1);
     }
     fn can_toggle_like(&self) -> bool {
         self.likes_enabled.get()
@@ -540,8 +545,40 @@ fn shift_scroll_resizes_without_seeking_and_remembers_the_scale() {
 }
 
 #[test]
+fn spotify_heart_requests_access_only_when_enabled() {
+    let (controller, platform, _, media) = rig();
+    let flags = controller.borrow().model.flags.clone();
+    let shown = || controller.borrow().model.show_spotify_heart();
+    media.likes_enabled.set(true);
+    let mut time = run_frames(&platform, 0., 2);
+    assert!(!shown());
+    assert_eq!(media.access_requests.get(), 0);
+    media.likes_enabled.set(false);
+    flags.set(FeatureFlag::SPOTIFY_HEART, true);
+    time = run_frames(&platform, time, 2);
+    assert_eq!(media.access_requests.get(), 1);
+    assert!(!shown());
+    media.likes_enabled.set(true);
+    assert!(shown());
+    flags.set(FeatureFlag::VINYL, false);
+    time = run_frames(&platform, time, 2);
+    assert!(!shown());
+    flags.set(FeatureFlag::VINYL, true);
+    time = run_frames(&platform, time, 2);
+    assert!(shown());
+    flags.reset_all();
+    time = run_frames(&platform, time, 2);
+    assert!(!shown());
+    assert_eq!(media.access_requests.get(), 1);
+    flags.toggle(FeatureFlag::SPOTIFY_HEART);
+    run_frames(&platform, time, 2);
+    assert_eq!(media.access_requests.get(), 2);
+}
+
+#[test]
 fn vinyl_keys_follow_reading_order_and_only_like_on_a_matching_release() {
     let (controller, platform, _, media) = rig();
+    controller.borrow().model.flags.set(FeatureFlag::SPOTIFY_HEART, true);
     let time = run_frames(&platform, 0., 90);
     let mut c = controller.borrow_mut();
     let center = c.center();

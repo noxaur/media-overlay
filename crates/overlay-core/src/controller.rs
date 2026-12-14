@@ -386,7 +386,7 @@ impl OverlayController {
     }
 
     fn deck_button(&self, rel: Vector) -> Option<usize> {
-        turntable::button(rel, self.model.deck_angle.x, self.model.deck.media.can_toggle_like())
+        turntable::button(rel, self.model.deck_angle.x, self.model.show_spotify_heart())
     }
 
     fn tab_item(&self, p: Point) -> Option<tab_layout::Item> {
@@ -660,7 +660,11 @@ impl OverlayController {
 
     fn flags_changed(&mut self) {
         let vinyl = self.model.vinyl;
+        let heart_was_on = self.model.spotify_heart;
         self.model.apply_style_flags();
+        if !heart_was_on && self.model.spotify_heart {
+            self.model.deck.media.request_like_access();
+        }
         self.sync_scale();
         if self.model.vinyl != vinyl && self.model.dock == Dock::Compact {
             // The CD hangs past the edge and vinyl swaps in place: move to the new skin's home.
