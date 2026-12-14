@@ -39,9 +39,8 @@ struct MediaRemote {
 }
 
 static MR: OnceLock<MediaRemote> = OnceLock::new();
-/// Artwork is sent once per track: the key says which track the last one was for.
 static REFRESH_QUEUED: AtomicBool = AtomicBool::new(false);
-static LAST_ARTWORK_KEY: Mutex<Option<String>> = Mutex::new(None);
+static LAST_ARTWORK: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 fn emit(obj: &Value) {
     let mut out = std::io::stdout().lock();
@@ -181,22 +180,40 @@ fn finish(snap: &Snapshot, pid: i32, playing: bool) {
         app.as_ref().and_then(|a| a.bundleIdentifier()).map(|n| json!(n.to_string())).unwrap_or(Value::Null),
     );
 
-    let key = format!(
-        "{}|{}|{}|{}",
-        out["title"].as_str().unwrap_or(""),
-        out["artist"].as_str().unwrap_or(""),
-        out["album"].as_str().unwrap_or(""),
-        snap.artwork.len()
-    );
-    let mut last = LAST_ARTWORK_KEY.lock().unwrap();
-    if !snap.artwork.is_empty() && last.as_deref() != Some(key.as_str()) {
-        out.insert("artwork".into(), json!(base64::engine::general_purpose::STANDARD.encode(&snap.artwork)));
-        *last = Some(key);
-    } else if snap.artwork.is_empty() {
-        *last = None;
-        out.insert("artwork".into(), json!(""));
-    }
+    update_artwork(&mut out, &snap.artwork, &mut LAST_ARTWORK.lock().unwrap());
     emit(&Value::Object(out));
+}
+
+/// Omission keeps the previous cover in the app. An empty string clears it.
+fn update_artwork(out: &mut Map<String, Value>, bytes: &[u8], last: &mut Vec<u8>) {
+    if bytes.is_empty() || !out.get("title").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+        last.clear();
+        out.insert("artwork".into(), json!(""));
+    } else if bytes != last.as_slice() {
+        out.insert("artwork".into(), json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
+        last.clear();
+        last.extend_from_slice(bytes);
+    }
+}
+
+#[test]
+fn cover_updates_follow_the_bytes_and_survive_empty_now_playing() {
+    let mut last = Vec::new();
+    let mut update = |title: Option<&str>, bytes: &[u8]| {
+        let mut out = Map::new();
+        if let Some(title) = title {
+            out.insert("title".into(), json!(title));
+        }
+        update_artwork(&mut out, bytes, &mut last);
+        out.remove("artwork")
+    };
+    assert_eq!(update(Some("First"), b"abc"), Some(json!("YWJj")));
+    assert_eq!(update(Some("First"), b"abc"), None);
+    assert_eq!(update(Some("First"), b"def"), Some(json!("ZGVm")));
+    assert_eq!(update(Some("Second"), b""), Some(json!("")));
+    assert_eq!(update(Some("Second"), b"def"), Some(json!("ZGVm")));
+    assert_eq!(update(None, b""), Some(json!("")));
+    assert_eq!(update(Some("Second"), b"def"), Some(json!("ZGVm")));
 }
 
 fn handle(line: &str) {

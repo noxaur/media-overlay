@@ -24,7 +24,7 @@ enum Grab {
     Arm { start: f64 },
     DeckBody { offset: f64 },
     Pulley,
-    DeckButton(usize),
+    DeckButton { key: usize, previous: bool },
     Volume { last_y: f64 },
 }
 
@@ -767,7 +767,7 @@ impl OverlayInputHandler for OverlayController {
             let a = self.model.deck_angle.x;
             if self.model.dock.has_cabinet() {
                 if let Some(b) = self.deck_button(rel) {
-                    self.grab = Grab::DeckButton(b);
+                    self.grab = Grab::DeckButton { key: b, previous: b == turntable::previous_key(a) };
                     self.model.pressed_deck_button = Some(b);
                     return;
                 }
@@ -887,7 +887,7 @@ impl OverlayInputHandler for OverlayController {
                     self.grab = Grab::Volume { last_y: p.y };
                 }
             }
-            Grab::DeckButton(b) => {
+            Grab::DeckButton { key: b, .. } => {
                 self.model.pressed_deck_button = self.deck_button(rel).filter(|&i| i == b);
             }
             Grab::Tab { side, start, start_center, .. } if self.moved => {
@@ -968,12 +968,12 @@ impl OverlayInputHandler for OverlayController {
                 self.model.deck_angle_goal = (self.model.deck_angle_goal / q).round() * q;
             }
             Grab::Pulley | Grab::Volume { .. } => {}
-            Grab::DeckButton(b) => {
+            Grab::DeckButton { key: b, previous } => {
                 self.model.pressed_deck_button = None;
                 if self.deck_button(self.local(p - self.center())) == Some(b) {
                     if b == turntable::HEART {
                         self.model.deck.media.toggle_like()
-                    } else if b == turntable::previous_key(self.model.deck_angle.x) {
+                    } else if previous {
                         self.model.deck.previous()
                     } else {
                         self.model.deck.next()

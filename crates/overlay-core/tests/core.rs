@@ -884,3 +884,58 @@ fn mounted_slide_at_corner_keeps_the_wall_and_a_quick_pull_stays_free() {
     assert_eq!(controller.borrow().model.dock, Dock::Free);
     assert!(controller.borrow().center().distance(pt(910., 450.)) < 0.1);
 }
+
+#[test]
+fn randomized_vinyl_presses_follow_screen_order() {
+    let mut rng = SplitMix::new(0xcab1_4e7);
+    for percent in [50, 75, 100, 125, 150, 200] {
+        let (controller, platform, _, media) = rig();
+        let flags = controller.borrow().model.flags.clone();
+        flags.set_scale_percent(percent);
+        flags.set(FeatureFlag::SPOTIFY_HEART, true);
+        let time = run_frames(&platform, 0., 90);
+        let mut c = controller.borrow_mut();
+        for _ in 0..2000 {
+            let angle = (rng.next() - 0.5) * 8.0 * PI;
+            c.model.deck_angle.x = angle;
+            media.likes_enabled.set(rng.next() < 0.5);
+            let i = usize::from(rng.next() < 0.5);
+            let along = turntable::button_along(i) + (rng.next() - 0.5) * turntable::KEY_WIDTH;
+            let out = turntable::DIAL_OUT + (rng.next() - 0.5) * turntable::KEY_HEIGHT;
+            let location = c.center() + turntable::screen(along, out, angle) * (percent as f64 / 100.);
+            let event = PointerEvent { location, timestamp: time, alt_held: false };
+            let other = turntable::screen(turntable::button_along(1 - i) - turntable::button_along(i), 0., angle);
+            let first = if other.dx.abs() > other.dy.abs() { other.dx > 0. } else { other.dy < 0. };
+            assert!(c.hit(location));
+            c.pointer_down(event);
+            c.pointer_up(event);
+            assert_eq!(media.actions.take(), [if first { "previous" } else { "next" }]);
+        }
+    }
+}
+
+#[test]
+fn randomized_seek_targets_stay_inside_even_short_tracks() {
+    let mut rng = SplitMix::new(0x5ee4);
+    let mut clock = PlaybackClock::new();
+    for _ in 0..10000 {
+        clock.duration = 10_f64.powf(7. * rng.next() - 3.);
+        let target = clock.clamp_seek((rng.next() * 3. - 1.) * clock.duration);
+        assert!((0.0..=clock.duration).contains(&target), "duration {} target {target}", clock.duration);
+    }
+}
+
+#[test]
+fn a_rotating_skip_key_cannot_reverse_an_in_flight_click() {
+    let (controller, platform, _, media) = rig();
+    let time = run_frames(&platform, 0., 90);
+    let mut c = controller.borrow_mut();
+    let angle = 3. * PI / 4. - 0.01;
+    c.model.deck_angle.x = angle;
+    let location = c.center() + turntable::screen(turntable::button_along(0), turntable::DIAL_OUT, angle);
+    let press = PointerEvent { location, timestamp: time, alt_held: false };
+    c.pointer_down(press);
+    c.model.deck_angle.x += 0.02;
+    c.pointer_up(press);
+    assert_eq!(media.actions.take(), ["previous"]);
+}

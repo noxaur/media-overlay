@@ -61,6 +61,12 @@ pub struct MediaRemoteMedia {
 
 impl MediaRemoteMedia {
     pub fn new() -> MediaRemoteMedia {
+        let media = Self::disconnected();
+        media.inner.launch();
+        media
+    }
+
+    fn disconnected() -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let inner = Rc::new(Inner {
             id,
@@ -77,7 +83,6 @@ impl MediaRemoteMedia {
             spoke: Cell::new(false),
         });
         LIVE.with(|l| l.borrow_mut().insert(id, Rc::downgrade(&inner)));
-        inner.launch();
         MediaRemoteMedia { inner, post_access: Cell::new(None) }
     }
 }
@@ -179,17 +184,25 @@ impl Inner {
             next.artwork = None;
         }
 
+        let pid = o.get("pid").and_then(Value::as_i64).unwrap_or(0) as i32;
         {
             let mut clock = self.clock.borrow_mut();
+            let elapsed = o.get("elapsed").and_then(Value::as_f64);
+            // A track change may arrive before the first position report.
+            if title.is_none() || next.title != prev.title || next.artist != prev.artist || pid != self.pid.get() {
+                *clock = PlaybackClock::new();
+            } else if elapsed.is_none() {
+                clock.rebase();
+            }
             clock.playing = o.get("playing").is_some_and(|v| v.as_bool().unwrap_or_else(|| v.as_i64() == Some(1)));
             clock.duration = o.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
             clock.set_rate(o.get("rate").and_then(Value::as_f64).unwrap_or(0.0));
-            if let Some(e) = o.get("elapsed").and_then(Value::as_f64) {
+            if let Some(e) = elapsed {
                 clock.report(e, o.get("timestamp").and_then(Value::as_f64));
             }
         }
         self.spotify.set(o.get("bundle").and_then(Value::as_str) == Some("com.spotify.client"));
-        self.pid.set(o.get("pid").and_then(Value::as_i64).unwrap_or(0) as i32);
+        self.pid.set(pid);
         *self.app_name.borrow_mut() = o.get("app").and_then(Value::as_str).map(str::to_string);
         *self.info.borrow_mut() = next;
     }
@@ -367,4 +380,75 @@ fn spotify_shortcut_pairs_option_shift_b_without_posting_it() {
         assert_eq!(CGEvent::integer_value_field(Some(key), CGEventField::KeyboardEventKeycode), 11);
         assert_eq!(CGEvent::flags(Some(key)), CGEventFlags::MaskAlternate | CGEventFlags::MaskShift);
     }
+}
+
+#[test]
+fn spotify_updates_the_vinyl_across_track_changes_and_pause() {
+    use overlay_core::{Model, SilentAudio, Vector};
+    use overlay_draw::{Canvas, Compositor, LayerSpec};
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct RecordKeys(HashMap<&'static str, u64>);
+    impl Compositor for RecordKeys {
+        fn layer(&mut self, spec: &LayerSpec, _: &mut dyn FnMut(&mut dyn Canvas)) {
+            if let Some(key) = spec.content_key {
+                self.0.insert(spec.id, key);
+            }
+        }
+    }
+    let keys = |model: &Model| {
+        let mut keys = RecordKeys::default();
+        overlay_draw::scene::draw_overlay(model, &mut keys, overlay_core::platform::window_size());
+        [keys.0["record-print"], keys.0["record-label"]]
+    };
+    let media = Rc::new(MediaRemoteMedia::disconnected());
+    let mut model = Model::new(media.clone(), Rc::new(SilentAudio));
+    model.vinyl = true;
+    model.picture_disc = true;
+    let update = |model: &mut Model, message: &Value| {
+        deliver(media.inner.id, message.to_string());
+        for _ in 0..360 {
+            model.tick(1.0 / 60.0, Vector::ZERO, None, None);
+        }
+    };
+    let mut song = json!({
+        "type": "info", "app": "Spotify", "bundle": "com.spotify.client", "pid": 42,
+        "title": "First", "artist": "Artist", "duration": 200, "elapsed": 150, "playing": true,
+        "artwork": base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../../assets/icon.png"))
+    });
+    update(&mut model, &song);
+    assert!(media.inner.spotify.get());
+    assert!(model.disc_angle > 0.0);
+    assert_eq!(model.info.artist, "Artist");
+    let first = keys(&model);
+    let inner_groove = model.arm_travel.x;
+    let cover = model.info.artwork.clone().unwrap();
+    song.as_object_mut().unwrap().remove("artwork");
+    update(&mut model, &song);
+    assert!(Rc::ptr_eq(&cover, model.info.artwork.as_ref().unwrap()));
+    assert_eq!(first, keys(&model));
+
+    song["title"] = json!("Second");
+    song["elapsed"] = Value::Null;
+    song["playing"] = json!(false);
+    update(&mut model, &song);
+    assert_eq!(model.info.title, "Second");
+    assert_eq!(model.deck.position(), 0.0);
+    assert!(model.arm_travel.x > inner_groove);
+    let second = keys(&model);
+    assert_ne!(first[1], second[1]);
+    let stopped = model.disc_angle;
+    song["artwork"] = json!("");
+    update(&mut model, &song);
+    assert!((model.disc_angle - stopped).abs() < 0.001);
+    assert!(model.info.artwork.is_none());
+    let cleared = keys(&model);
+    assert_ne!(second[0], cleared[0]);
+    assert_ne!(second[1], cleared[1]);
+
+    update(&mut model, &json!({"type": "info", "pid": 0, "playing": false}));
+    assert!(!media.has_track());
+    assert!(!media.can_toggle_like());
+    assert_eq!(model.info.title, NOTHING_PLAYING);
 }

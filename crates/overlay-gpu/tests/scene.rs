@@ -410,3 +410,20 @@ fn mesh_opacity_and_slice_length_survive_overlapping_faces() {
     let invalid = render(&FACES[..FACES.len() - 1]).is_err();
     assert!((126..=129).contains(&alpha) && invalid, "alpha {alpha}, rejected truncated geometry {invalid}");
 }
+
+#[test]
+fn rotating_the_cabinet_repaints_skip_symbols_even_without_the_heart() {
+    let mut r = common::renderer();
+    let mut m = model(true);
+    assert!(!m.show_spotify_heart());
+    let mut previous = None;
+    for quarter in [1, 0, 3, 2, 1] {
+        m.deck_angle.x = quarter as f64 * std::f64::consts::FRAC_PI_2;
+        let body = layers(&mut r, &m, window_size()).into_iter().find(|l| l.spec.id == "deck-body").unwrap();
+        let image = body.image.expect("skip symbols must repaint on rotation");
+        if let Some(old) = previous {
+            assert!(image.pixels != old, "stale skip symbols at quarter {quarter}");
+        }
+        previous = Some(image.pixels);
+    }
+}
