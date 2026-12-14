@@ -15,5 +15,6 @@
 - See what’s playing on your desktop as a spinning record or CD.
 - Switch between black vinyl and a picture disc with the album cover.
 - Drag the tonearm to cue a song, or park it to pause.
-- Turn the volume knob and skip tracks right from the player.
+- Turn the volume knob and skip tracks. The left or upper button goes back, and the right or lower button skips ahead.
+- On macOS, click the heart to toggle the current song in Spotify’s Liked Songs. Keep the Spotify desktop window open and allow Media Overlay in System Settings → Privacy & Security → Accessibility when prompted. The heart sends [Spotify’s Like/Dislike shortcut](https://support.spotify.com/us/article/keyboard-shortcuts/) and doesn’t show saved status.
 - Resize the player or tuck it into the edge of your screen.

@@ -184,7 +184,7 @@ pub struct Model {
     pub arm_held: Option<f64>,
     /// Put back on its rest by hand; stays there until the music plays again.
     pub arm_parked: bool,
-    /// The front button being held down (0 previous, 1 next).
+    /// The front button being held down (two transport keys and the optional heart).
     pub pressed_deck_button: Option<usize>,
     /// The system output volume (0…1), or None when there's no volume to turn.
     pub output_level: Option<f64>,

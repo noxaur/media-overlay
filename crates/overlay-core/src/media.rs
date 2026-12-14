@@ -72,6 +72,11 @@ pub trait MediaController {
     fn next(&self);
     fn previous(&self);
     fn seek(&self, seconds: f64);
+    /// Whether the current player can toggle the track in its library.
+    fn can_toggle_like(&self) -> bool {
+        false
+    }
+    fn toggle_like(&self) {}
     /// Bring the player to the front.
     fn show_app(&self);
 

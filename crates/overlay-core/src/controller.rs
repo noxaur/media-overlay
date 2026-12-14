@@ -382,7 +382,11 @@ impl OverlayController {
         turntable::hits_body(rel, a)
             || turntable::hits_dial(rel, a)
             || turntable::hits_pulley(rel, a)
-            || turntable::button(rel, a).is_some()
+            || self.deck_button(rel).is_some()
+    }
+
+    fn deck_button(&self, rel: Vector) -> Option<usize> {
+        turntable::button(rel, self.model.deck_angle.x, self.model.deck.media.can_toggle_like())
     }
 
     fn tab_item(&self, p: Point) -> Option<tab_layout::Item> {
@@ -758,7 +762,7 @@ impl OverlayInputHandler for OverlayController {
         if self.deck_shown() && !e.alt_held {
             let a = self.model.deck_angle.x;
             if self.model.dock.has_cabinet() {
-                if let Some(b) = turntable::button(rel, a) {
+                if let Some(b) = self.deck_button(rel) {
                     self.grab = Grab::DeckButton(b);
                     self.model.pressed_deck_button = Some(b);
                     return;
@@ -880,7 +884,7 @@ impl OverlayInputHandler for OverlayController {
                 }
             }
             Grab::DeckButton(b) => {
-                self.model.pressed_deck_button = turntable::button(rel, self.model.deck_angle.x).filter(|&i| i == b);
+                self.model.pressed_deck_button = self.deck_button(rel).filter(|&i| i == b);
             }
             Grab::Tab { side, start, start_center, .. } if self.moved => {
                 self.model.pressed_button = None;
@@ -962,8 +966,10 @@ impl OverlayInputHandler for OverlayController {
             Grab::Pulley | Grab::Volume { .. } => {}
             Grab::DeckButton(b) => {
                 self.model.pressed_deck_button = None;
-                if turntable::button(self.local(p - self.center()), self.model.deck_angle.x) == Some(b) {
-                    if b == 0 {
+                if self.deck_button(self.local(p - self.center())) == Some(b) {
+                    if b == turntable::HEART {
+                        self.model.deck.media.toggle_like()
+                    } else if b == turntable::previous_key(self.model.deck_angle.x) {
                         self.model.deck.previous()
                     } else {
                         self.model.deck.next()

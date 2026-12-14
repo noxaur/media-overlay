@@ -10,7 +10,7 @@ use overlay_core::Model;
 use super::util::*;
 use crate::canvas::{Canvas, Image};
 use crate::compose::{Compositor, LayerSpec, Transform3D};
-use crate::paint::Path;
+use crate::paint::{Color, Path};
 use crate::scene::{mix, snap};
 
 struct Plate {
@@ -47,6 +47,51 @@ pub enum Part {
 pub const BELOW: &[Part] = &[Part::Drive, Part::Hub];
 // The beam rides above the felt but passes underneath the walnut shoulder.
 pub const ABOVE: &[Part] = &[Part::Cradle, Part::Arm, Part::Cabinet];
+
+/// Counter-rotate the heart at each mounting position without invalidating
+/// the cabinet texture on every frame of a spring animation.
+fn heart_turn(m: &Model) -> Option<u64> {
+    m.deck.media.can_toggle_like().then(|| {
+        ((m.deck_angle.x / FRAC_PI_2).round() as i64 - 1).rem_euclid(4) as u64
+    })
+}
+
+fn keys(c: &mut dyn Canvas, m: &Model) {
+    let heart = heart_turn(m);
+    for i in 0..if heart.is_some() { 3 } else { 2 } {
+        c.save();
+        c.translate(t::button_along(i), -t::DIAL_OUT);
+        c.scale(U, U);
+        let face = Path::rounded_rect(Rect::new(-16., -8., 32., 16.), 2., false);
+        if i == t::HEART {
+            fill(c, &Path::rounded_rect(Rect::new(-17.5, -9.5, 35., 19.), 3.5, false), black(0.91));
+        }
+        // Replace the fixed legends on the baked keycaps, preserving their bezels.
+        fill(c, &face, lin(pt(-12., -8.), pt(12., 8.), &[gray(0.81), gray(0.67)]));
+        if m.pressed_deck_button == Some(i) {
+            fill(c, &face, black(0.34));
+        }
+        if i == t::HEART {
+            c.rotate(heart.unwrap_or_default() as f64 * FRAC_PI_2);
+            let mut p = Path::new();
+            p.move_to(pt(0., 5.))
+                .curve_to(pt(-11., -2.), pt(-4., -8.), pt(0., -3.))
+                .curve_to(pt(4., -8.), pt(11., -2.), pt(0., 5.))
+                .close();
+            fill(c, &p, Color::rgb(0.68, 0.09, 0.13));
+        } else {
+            // Point away from the seam. The controller maps the leading key to previous.
+            if i == 0 {
+                c.scale(-1., 1.);
+            }
+            let mut p = Path::new();
+            p.move_to(pt(-4.5, -4.5)).line_to(pt(2., 0.)).line_to(pt(-4.5, 4.5)).close();
+            fill(c, &p, gray(0.08));
+            fill(c, &Path::rect(Rect::new(2.7, -4.5, 1.8, 9.)), gray(0.08));
+        }
+        c.restore();
+    }
+}
 
 impl Part {
     pub fn opacity(self, m: &Model) -> f64 {
@@ -96,11 +141,7 @@ impl Part {
                 fill(c, &Path::rounded_rect(Rect::new(-0.47, -4.9, 0.94, 2.6), 0.4, false), white(0.95));
                 c.restore();
             }
-            if let Some(i) = m.pressed_deck_button {
-                let rect =
-                    Rect::new(t::button_along(i) - t::KEY_WIDTH / 2., -t::DIAL_OUT - t::KEY_HEIGHT / 2., t::KEY_WIDTH, t::KEY_HEIGHT);
-                fill(c, &Path::rounded_rect(rect, 1., false), black(0.34));
-            }
+            keys(c, m);
         }
     }
 
@@ -125,7 +166,8 @@ impl Part {
             Self::Cradle => ("deck-cradle", 0),
             Self::Cabinet => {
                 let level = if m.output_level.is_some() { snap(m.knob.x, 1024.) + 1 } else { 0 };
-                ("deck-body", mix(level, m.pressed_deck_button.map_or(0, |i| i as u64 + 1)))
+                let pressed = m.pressed_deck_button.map_or(0, |i| i as u64 + 1);
+                ("deck-body", mix(mix(level, pressed), heart_turn(m).map_or(0, |turn| turn + 1)))
             }
             Self::Arm => ("deck-arm", snap(m.arm_lift.x, 64.)),
         };
