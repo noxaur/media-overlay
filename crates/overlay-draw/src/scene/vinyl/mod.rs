@@ -114,7 +114,12 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
                 continue;
             }
         }
-        comp.layer(&spec, &mut |c| at_center(c, center, |c| record::draw_part(c, m, n, part)));
+        let mut draw = |c: &mut dyn Canvas| at_center(c, center, |c| record::draw_part(c, m, n, part));
+        if part.spins() && m.deck.steady_spin() {
+            comp.spinning_layer(&spec, *pose, m.disc_angle, overlay_core::Deck::OMEGA, &mut draw);
+        } else {
+            comp.layer(&spec, &mut draw);
+        }
     }
     for &part in deck::ABOVE {
         let alpha = opacity * part.opacity(m);

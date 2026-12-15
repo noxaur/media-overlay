@@ -54,6 +54,14 @@ define_class!(
             self.redraw();
         }
 
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn moved_to_window(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
+            if self.window().is_some() {
+                self.redraw();
+            }
+        }
+
         #[unsafe(method(viewDidChangeBackingProperties))]
         fn backing_changed(&self) {
             self.redraw();
@@ -158,14 +166,14 @@ impl CanvasView {
         let view: Retained<CanvasView> = unsafe { msg_send![super(this), initWithFrame: frame] };
         view.setWantsLayer(true);
         view.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay);
-        view.ivars().id.set(crate::draw::register(&view));
+        view.ivars().id.set(crate::views::register(&view));
         view.redraw();
         view
     }
 
     /// Draws the view again, with the GPU's next batch.
     pub fn redraw(&self) {
-        crate::draw::request(self.ivars().id.get());
+        crate::views::request(self.ivars().id.get());
     }
 
     pub(crate) fn content(&self) -> ContentRef {

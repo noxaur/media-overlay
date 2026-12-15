@@ -6,11 +6,14 @@ cd "$(dirname "$0")/../crates/overlay-gpu/shaders"
 c() { glslc -O --target-env=vulkan1.2 "$@"; }
 c fill.vert -o spv/fill.vert.spv
 c fill.frag -o spv/fill.frag.spv
+c -DINK fill.frag -o spv/ink.frag.spv
+c -DINK composite.frag -o spv/ink_composite.frag.spv
 c -DDUAL fill.frag -o spv/fill_dual.frag.spv
 c full.vert -o spv/full.vert.spv
 c blur.frag -o spv/blur.frag.spv
 c mesh.vert -o spv/mesh.vert.spv
 c mesh.frag -o spv/mesh.frag.spv
+c -DSOLID mesh.frag -o spv/solid.frag.spv
 c composite.vert -o spv/composite.vert.spv
 c composite.frag -o spv/composite.frag.spv
 c resolve.frag -o spv/resolve.frag.spv

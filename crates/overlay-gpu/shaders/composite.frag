@@ -5,5 +5,9 @@ layout(location = 1) flat in float v_opacity;
 layout(location = 0) out vec4 o;
 
 void main() {
+#ifdef INK
+    o = texture(layer, v_uv).rrrg * v_opacity;
+#else
     o = texture(layer, v_uv) * v_opacity;
+#endif
 }

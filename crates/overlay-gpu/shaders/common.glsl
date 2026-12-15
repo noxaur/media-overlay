@@ -31,7 +31,7 @@ struct Cell {
     uint seg_off;
     uint seg_count;
     uint backdrop;
-    uint pad;
+    uint rows; // Optional scanline masks for monochrome paths.
 };
 
 struct Draw {

@@ -1,0 +1,12 @@
+[package]
+name = "overlay-raster"
+description = "Media Overlay's renderer: overlay-draw's Canvas on a pixel buffer, in plain Rust (paths, strokes, gradients, blurs, layers, text)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+overlay-core.workspace = true
+overlay-draw.workspace = true
+overlay-text = { path = "../overlay-text" }

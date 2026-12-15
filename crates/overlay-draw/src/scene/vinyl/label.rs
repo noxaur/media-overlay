@@ -15,26 +15,32 @@ use crate::paint::{BlendMode, Color, FillRule, Path};
 use crate::scene::Lru;
 use crate::scene::cover::{adjusted, cover_image, default_cover, draw_image_fill};
 
-/// The cover with `.saturation(s)` applied and multiplied by `tint` (the light's colour on a printed picture
-/// disc), scaled to fill `rect` (the caller clips it). The adjusted pixels are kept per source image, so a
-/// frame doesn't redo them; baking the tint in costs nothing per frame, where a multiply over the drawn cover
-/// is a second pass.
+pub(super) fn tint_bytes(tint: Color) -> [u32; 3] {
+    [tint.r, tint.g, tint.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32)
+}
+
+/// The print and the label share a saturation pass. Only the outer print needs
+/// another pixel buffer when the room light changes.
+fn cover_pixels(src: &Image, crop: bool, saturation: f64, tint: Color) -> Image {
+    static ADJUSTED: Lru<(u64, bool, u64), Image> = Lru::new(1);
+    static TINTED: Lru<(u64, [u32; 3]), Image> = Lru::new(1);
+    let base = ADJUSTED.get_or((src.id, crop, saturation.to_bits()), || {
+        let src = if crop { square(src) } else { src.clone() };
+        adjusted(&src, saturation, 1.0)
+    });
+    let rgb = tint_bytes(tint);
+    if rgb == [255; 3] {
+        return base;
+    }
+    TINTED.get_or((base.id, rgb), || tinted(base, rgb))
+}
+
 pub fn draw_cover_tinted(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, saturation: f64, tint: Color) {
-    /// Tinted covers by (source, saturation, tint).
-    static CACHE: Lru<(u64, u32, u32), Image> = Lru::new(6);
     let (src, fill_rect) = match cover_image(info) {
         Some(img) => (img, true),
         None => (default_cover().clone(), false),
     };
-    // The light's colour drifts slowly: kept to the nearest 1/256, so it only rebuilds when that shows.
-    let q = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-    let tint_key = (q(tint.r) << 16) | (q(tint.g) << 8) | q(tint.b);
-    let key = (src.id, (saturation * 1000.0) as u32, tint_key);
-    let img = CACHE.get_or(key, || {
-        // Cropped square once here, so a spinning cover needs no clip (a turning clip is a new mask every frame).
-        let src = if fill_rect && rect.width == rect.height { square(&src) } else { src.clone() };
-        tinted(&adjusted(&src, saturation, 1.0), [q(tint.r), q(tint.g), q(tint.b)])
-    });
+    let img = cover_pixels(&src, fill_rect && rect.width == rect.height, saturation, tint);
     if fill_rect {
         draw_image_fill(c, &img, rect);
     } else {
@@ -58,11 +64,11 @@ fn square(img: &Image) -> Image {
 }
 
 /// `img` with its colour multiplied by `tint` (0...255 per channel); white leaves it as it is.
-fn tinted(img: &Image, tint: [u32; 3]) -> Image {
+fn tinted(img: Image, tint: [u32; 3]) -> Image {
     if tint == [255, 255, 255] {
-        return img.clone();
+        return img;
     }
-    let mut px = img.pixels.as_ref().clone();
+    let mut px = Arc::unwrap_or_clone(img.pixels).into_owned();
     for p in px.as_chunks_mut::<4>().0.iter_mut() {
         for i in 0..3 {
             p[i] = ((p[i] as u32 * tint[i] + 127) / 255) as u8;
@@ -163,15 +169,14 @@ pub fn draw_printed_label(c: &mut dyn Canvas, info: &TrackInfo, d: f64, picture_
     let art = crate::scene::cover::art_id(info);
     // The light's tint is baked in (to the nearest 1/256, so it only redraws when that shows), where a
     // multiply over the turning label would be a second pass every frame.
-    let q = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-    let tint_q = [q(tint.r), q(tint.g), q(tint.b)];
+    let tint_q = tint_bytes(tint);
     let key = format!("{}:{}|{}|{art}|{d}|{picture_diameter:?}|{}|{tint_q:?}", info.title.len(), info.title, info.artist, c.pixel_scale());
     let image = CACHE.get(&key).or_else(|| {
         let img = c.snapshot(d, d, &mut |o: &mut dyn Canvas| {
             o.translate(d / 2.0, d / 2.0);
             draw_print(o, info, d, picture_diameter);
         })?;
-        let img = tinted(&img, tint_q);
+        let img = tinted(img, tint_q);
         CACHE.put(key, img.clone());
         Some(img)
     });
@@ -240,4 +245,15 @@ pub fn draw_dust(c: &mut dyn Canvas, r: f64) {
     for (p, a) in specks {
         fill(c, p, white(*a));
     }
+}
+
+#[test]
+fn tint_does_not_change_the_shared_label_or_reuse_its_gpu_id() {
+    let src = Image::from_premultiplied(2, 1, vec![175, 12, 33, 225, 25, 68, 82, 90]);
+    let label = cover_pixels(&src, false, 1.05, Color::WHITE);
+    let print = cover_pixels(&src, false, 1.05, Color::rgb(0.25, 0.5, 1.));
+    assert_ne!(label.id, print.id);
+    let original = adjusted(&src, 1.05, 1.);
+    assert_eq!(label.pixels, original.pixels);
+    assert_eq!(print.pixels, tinted(original, [64, 128, 255]).pixels);
 }

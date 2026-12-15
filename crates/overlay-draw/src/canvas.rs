@@ -1,6 +1,7 @@
 //! The one drawing interface every scene is written against, implemented by `overlay-gpu` on Vulkan
 //! (platform free: on macOS through MoltenVK).
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -60,7 +61,7 @@ pub struct TextMetrics {
 pub struct Image {
     pub width: u32,
     pub height: u32,
-    pub pixels: Arc<Vec<u8>>,
+    pub pixels: Arc<Cow<'static, [u8]>>,
     /// Unique per distinct pixel buffer.
     pub id: u64,
 }
@@ -69,33 +70,30 @@ static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Image {
     pub fn from_premultiplied(width: u32, height: u32, pixels: Vec<u8>) -> Image {
+        Self::with_pixels(width, height, Cow::Owned(pixels))
+    }
+
+    pub(crate) fn with_pixels(width: u32, height: u32, pixels: Cow<'static, [u8]>) -> Image {
         assert_eq!(pixels.len(), (width * height * 4) as usize);
         Image { width, height, pixels: Arc::new(pixels), id: NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed) }
     }
 
     /// From straight (non-premultiplied) RGBA.
     pub fn from_straight(width: u32, height: u32, mut pixels: Vec<u8>) -> Image {
-        for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
-            let a = px[3] as u32;
-            if a < 255 {
-                for c in &mut px[..3] {
-                    *c = ((*c as u32 * a + 127) / 255) as u8;
-                }
-            }
-        }
+        crate::premultiply::rgba(&mut pixels);
         Image::from_premultiplied(width, height, pixels)
     }
 
     /// Decodes PNG, JPEG, GIF, WebP, BMP or TIFF bytes (cover art).
     pub fn decode(bytes: &[u8]) -> Option<Image> {
-        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let img = image::load_from_memory(bytes).ok()?.into_rgba8();
         let (w, h) = img.dimensions();
         Some(Image::from_straight(w, h, img.into_raw()))
     }
 
     /// Straight RGBA, for writing PNGs.
     pub fn to_straight(&self) -> Vec<u8> {
-        let mut out = self.pixels.as_ref().clone();
+        let mut out = self.pixels.to_vec();
         for px in out.as_chunks_mut::<4>().0.iter_mut() {
             let a = px[3] as u32;
             if a > 0 && a < 255 {

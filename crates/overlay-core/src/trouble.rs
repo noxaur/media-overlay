@@ -293,6 +293,31 @@ mod tests {
     }
 
     #[test]
+    fn only_steady_playback_can_delegate_disc_rotation() {
+        let (p, _, mut m) = setup();
+        p.playing.set(true);
+        run(&mut m, 0.1);
+        assert!(!m.deck.steady_spin());
+        run(&mut m, 5.);
+        assert!(m.deck.steady_spin());
+        let angle = m.deck.angle();
+        m.deck.grab();
+        m.deck.turn(-0.4);
+        run(&mut m, 0.5);
+        assert!(!m.deck.steady_spin());
+        assert_eq!(m.disc_angle, angle - 0.4);
+        m.deck.release();
+        assert!(!m.deck.steady_spin());
+        run(&mut m, 5.);
+        assert!(m.deck.steady_spin());
+        p.playing.set(false);
+        assert!(!m.deck.steady_spin());
+        let before = m.deck.angle();
+        run(&mut m, 0.1);
+        assert!(m.deck.angle() > before);
+    }
+
+    #[test]
     fn the_idle_record_holds_still() {
         let (_, _, mut m) = setup();
         run(&mut m, 4.0);

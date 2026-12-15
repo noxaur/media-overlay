@@ -78,6 +78,23 @@ fn mix_path(mut h: u64, p: &Path) -> u64 {
     h
 }
 
+// Animated ribbons are single closed polygons. Transform and fingerprint
+// them in one walk, keeping exactly the tags and coordinate bits of mix_path.
+fn polygon_print(mut h: u64, path: &Path, t: &Affine, poly: &mut Poly) -> Option<u64> {
+    let [PathEl::MoveTo(start), lines @ .., PathEl::Close] = path.els.as_slice() else { return None };
+    poly.closed = true;
+    poly.pts.clear();
+    poly.pts.reserve(lines.len() + 1);
+    poly.pts.push(t.apply(*start));
+    h = mix(mix(mix(h, 1), start.x.to_bits()), start.y.to_bits());
+    for el in lines {
+        let PathEl::LineTo(p) = el else { return None };
+        poly.pts.push(t.apply(*p));
+        h = mix(mix(mix(h, 2), p.x.to_bits()), p.y.to_bits());
+    }
+    Some(mix(h, 5))
+}
+
 fn path_print(p: &Path, t: &Affine, rule: FillRule) -> u64 {
     let h = [t.a, t.b, t.c, t.d, t.tx, t.ty].iter().fold(mix(0x51A9_u64, rule as u64), |h, v| mix(h, v.to_bits()));
     mix_path(h, p)
@@ -388,13 +405,26 @@ impl<'a> GpuCanvas<'a> {
         let first = self.rec.data.insts.len() as u32;
         let all = blend == FillBlend::DestIn;
         if let Some(g) = grid {
+            let ink = self.target().tex.format == ash::vk::Format::R16G16_SFLOAT;
+            // Fill instances address cells explicitly. Pack just the cells they
+            // reference into the tail reserved by bin(). Earlier clip grids
+            // stay dense because the shader indexes them by pixel position.
+            let data = &mut self.rec.data;
+            let mut cell = g.first;
+            debug_assert_eq!(data.cells.len(), (g.first + g.cols * g.rows) as usize);
             for i in 0..g.cols * g.rows {
-                let c = self.rec.data.cells[(g.first + i) as usize];
+                let c = data.cells[(g.first + i) as usize];
                 if all || c.seg_count > 0 || c.backdrop != NONE {
                     let (x, y) = g.cell_origin(i);
-                    self.rec.data.insts.push(Inst { x, y, cell: g.first + i, draw });
+                    data.cells[cell as usize] = c;
+                    if ink {
+                        cells::index_rows(data, cell, y);
+                    }
+                    data.insts.push(Inst { x, y, cell, draw });
+                    cell += 1;
                 }
             }
+            data.cells.truncate(cell as usize);
         }
         if let Some(r) = full {
             let mut y = r.y0;
@@ -613,7 +643,12 @@ impl<'a> GpuCanvas<'a> {
 
     /// Blurs `a` (covering `area`) by `sigma` pixels in place, through a second scratch target.
     fn blur(&mut self, a: &Rc<Texture>, area: IRect, sigma: f64) -> Option<Rc<Texture>> {
-        let b = self.res.scratch(area.width() as u32, area.height() as u32).ok()?;
+        let (w, h) = (area.width() as u32, area.height() as u32);
+        let b = if a.format == ash::vk::Format::R16_SFLOAT {
+            self.res.mask(w, h, true)
+        } else {
+            self.res.scratch(w, h)
+        }.ok()?;
         let words = self.gauss(sigma);
         let origin = (area.x0, area.y0);
         self.rec.clear(&b, origin);
@@ -740,6 +775,23 @@ impl Canvas for GpuCanvas<'_> {
 
     fn fill(&mut self, path: &Path, rule: FillRule, paint: &Paint) {
         self.note_call(1);
+        if path.els.len() >= 64 && self.state.shadow.is_none() && matches!(paint, Paint::Solid(_)) {
+            let mut poly = std::mem::take(&mut self.rec.data.polygon);
+            let hash = polygon_print(self.print, path, &self.state.ctm, &mut poly);
+            if let Some(h) = hash {
+                self.print = h;
+                self.note(rule as u64);
+                self.note_paint(paint);
+                // bin already computes the clipped bounds. Only shadows and
+                // custom paints need the earlier bounds pass in paint_polys.
+                let (ctm, alpha) = (self.state.ctm, self.state.alpha);
+                if let Some(spec) = self.paint_spec(paint, &ctm, alpha) {
+                    self.fill_blended(std::slice::from_ref(&poly), rule, spec);
+                }
+            }
+            self.rec.data.polygon = poly;
+            if hash.is_some() { return }
+        }
         self.note_path(path);
         self.note(rule as u64);
         self.note_paint(paint);
@@ -879,7 +931,7 @@ impl Canvas for GpuCanvas<'_> {
                 if area.is_empty() || area.width() > 8192 || area.height() > 8192 {
                     None
                 } else {
-                    let tex = if keep { self.res.target(area.width() as u32, area.height() as u32) } else { self.res.scratch(area.width() as u32, area.height() as u32) };
+                    let tex = self.res.mask(area.width() as u32, area.height() as u32, !keep);
                     tex.ok().and_then(|tex| {
                         self.rec.clear(&tex, (area.x0, area.y0));
                         let spec = PaintSpec { rec: DrawRec { color: [1.0; 4], ..DrawRec::default() }, tex: None };
@@ -897,6 +949,7 @@ impl Canvas for GpuCanvas<'_> {
         let area = mask.rect.offset(ix, iy);
         let mut spec = GpuCanvas::texture_spec(&mask.tex, area.x0 as f64, area.y0 as f64, 1.0, SamplerKind::Border);
         spec.rec.k[0] = PaintKind::Mask as u32;
+        spec.rec.k[2] = (mask.tex.format == ash::vk::Format::R16_SFLOAT) as u32;
         spec.rec.color = premul(color, self.state.alpha);
         let blend = self.fill_blend(self.state.blend);
         self.fill_rect(area, spec, blend);
@@ -995,11 +1048,34 @@ impl Canvas for GpuCanvas<'_> {
         self.res.nested = false;
         self.res.tables = tables;
         let buf = rec.read_back(&self.res.gpu, target).ok()?;
-        self.res.side()?.run(rec).ok()?;
-        Some(buf.image(w, h))
+        let side = self.res.side()?;
+        side.run(rec).ok()?;
+        buf.image(side).ok()
     }
 
     fn pixel_scale(&self) -> f64 {
         self.scale
+    }
+}
+
+#[test]
+fn pooled_polygon_matches_general_path_and_rejects_curves_and_subpaths() {
+    let t = Affine::translate(-0.25, 13.).then(Affine::scale(1.375, 2.));
+    let mut poly = Poly::default();
+    for n in [562, 91] {
+        let mut p = Path::new();
+        p.move_to(pt(0., -0.));
+        for i in 1..n {
+            p.line_to(pt((i as f64).sin(), i as f64 / 5.));
+        }
+        p.close();
+        assert_eq!(polygon_print(42, &p, &t, &mut poly), Some(mix_path(42, &p)));
+        let expected = flatten(&p, &t, TOLERANCE);
+        assert_eq!(poly.pts, expected[0].pts);
+        assert_eq!(poly.closed, expected[0].closed);
+        p.els[12] = PathEl::QuadTo(pt(0., 0.), pt(1., 1.));
+        assert!(polygon_print(42, &p, &t, &mut poly).is_none());
+        p.els[12] = PathEl::MoveTo(pt(0., 0.));
+        assert!(polygon_print(42, &p, &t, &mut poly).is_none());
     }
 }

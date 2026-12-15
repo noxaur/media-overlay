@@ -45,6 +45,12 @@ impl Deck {
         self.angle
     }
 
+    /// The compositor may take over only once the motor has reached cruising speed.
+    /// Grabbing the disc or pausing returns authority to the model immediately.
+    pub fn steady_spin(&self) -> bool {
+        !self.scrubbing && self.is_playing() && (self.spin.x - 1.).abs() < 1e-5 && self.spin.v.abs() < 1e-4
+    }
+
     pub fn advance(&mut self, dt: f64) {
         if self.scrubbing {
             return;

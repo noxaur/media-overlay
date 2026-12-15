@@ -169,6 +169,19 @@ fn fetch() {
     unsafe { (mr.get_info)(q, &*info_block) };
 }
 
+// A null Now Playing dictionary is normal when the last player exits.
+fn artwork_key(snap: &Snapshot) -> String {
+    let field = |name: &str| snap.fields.get(name).and_then(Value::as_str).unwrap_or("");
+    format!("{}|{}|{}|{}", field("title"), field("artist"), field("album"), snap.artwork.len())
+}
+
+#[test]
+fn empty_now_playing_dictionary_clears_artwork() {
+    let empty = unsafe { snapshot(std::ptr::null()) };
+    assert_eq!(artwork_key(&empty), "|||0");
+    assert!(empty.artwork.is_empty());
+}
+
 fn finish(snap: &Snapshot, pid: i32, playing: bool) {
     let mut out = snap.fields.clone();
     out.insert("type".into(), json!("info"));
@@ -181,13 +194,7 @@ fn finish(snap: &Snapshot, pid: i32, playing: bool) {
         app.as_ref().and_then(|a| a.bundleIdentifier()).map(|n| json!(n.to_string())).unwrap_or(Value::Null),
     );
 
-    let key = format!(
-        "{}|{}|{}|{}",
-        out["title"].as_str().unwrap_or(""),
-        out["artist"].as_str().unwrap_or(""),
-        out["album"].as_str().unwrap_or(""),
-        snap.artwork.len()
-    );
+    let key = artwork_key(snap);
     let mut last = LAST_ARTWORK_KEY.lock().unwrap();
     if !snap.artwork.is_empty() && last.as_deref() != Some(key.as_str()) {
         out.insert("artwork".into(), json!(base64::engine::general_purpose::STANDARD.encode(&snap.artwork)));

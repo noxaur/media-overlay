@@ -248,14 +248,37 @@ fn a_batch_carries_a_frame_and_views_together() {
     let view = LayerSpec::new("view", Rect::new(0.0, 0.0, 30.0, 20.0));
     batch.layer(&view, &mut |c| c.fill(&Path::rect(Rect::new(0.0, 0.0, 30.0, 20.0)), FillRule::NonZero, &Paint::Solid(Color::rgb(0.0, 0.0, 1.0))));
     batch.submit().unwrap();
-    let views = r.collect(true).unwrap();
+    let (views, scene) = r.collect_batch(true).unwrap();
     assert_eq!(views.len(), 1);
     let img = views[0].image.as_ref().unwrap();
     assert_eq!((img.width, img.height), (60, 40));
     assert_eq!(&img.pixels[..4], &[0, 0, 255, 255]);
-    let Some(Presented::Pixels(got)) = r.presented(false).unwrap() else { panic!("no frame") };
+    let Some(Presented::Pixels(got)) = scene else { panic!("no frame") };
+    let (again, scene) = r.collect_batch(false).unwrap();
+    assert!(again.is_empty() && scene.is_none());
     let (mean, max, _) = common::compare(&got, &want, 24);
     assert!(mean == 0.0 && max == 0, "mean {mean:.3}, max {max}");
+}
+
+#[test]
+fn a_view_only_batch_keeps_an_undelivered_scene() {
+    let mut r = common::renderer();
+    let size = window_size();
+    let m = model(true);
+    assert!(r.submit_frame(size, 2.0, &Output::Pixels, |c| {
+        draw_overlay(&m, c, size);
+        true
+    }).unwrap());
+    // Finish the scene without taking its picture, as batch() can do on entry.
+    assert!(r.collect(true).unwrap().is_empty());
+    let view = LayerSpec::new("view", Rect::new(0.0, 0.0, 40.0, 40.0));
+    assert!(send(&mut r, &[(&view, Color::rgb(1.0, 0.0, 0.0))]).0);
+    let (views, scene) = r.collect_batch(true).unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(centre(views[0].image.as_ref().unwrap()), [255, 0, 0, 255]);
+    assert!(matches!(scene, Some(Presented::Pixels(_))));
+    let (views, scene) = r.collect_batch(false).unwrap();
+    assert!(views.is_empty() && scene.is_none());
 }
 
 #[test]
@@ -409,4 +432,204 @@ fn mesh_opacity_and_slice_length_survive_overlapping_faces() {
     let alpha = centre(&img)[3];
     let invalid = render(&FACES[..FACES.len() - 1]).is_err();
     assert!((126..=129).contains(&alpha) && invalid, "alpha {alpha}, rejected truncated geometry {invalid}");
+}
+
+#[cfg(target_os = "macos")]
+fn moving_deck(frame: usize) -> Model {
+    let mut drift = model(true);
+    drift.record = overlay_core::RecordState::MUSIC;
+    drift.light = Lighting::default();
+    drift.picture_disc = true;
+    drift.arm_travel.x = overlay_core::turntable::stylus(0.38);
+    drift.arm_lift.x = 0.;
+    drift.knob.x = 0.66;
+    drift.deck_angle.x = std::f64::consts::FRAC_PI_2;
+    drift.t = frame as f64 / 60.;
+    drift.disc_angle = overlay_core::Deck::OMEGA * drift.t;
+    drift.tilt_x.x = 5. + 1.6 * (drift.t * 0.31).sin() + 0.9 * (drift.t * 0.73 + 1.3).sin();
+    drift.tilt_y.x = 7. + 1.6 * (drift.t * 0.27 + 2.1).sin() + 0.9 * (drift.t * 0.61 + 0.4).sin();
+    drift
+}
+
+#[cfg(target_os = "macos")]
+fn surface_differences(first: &overlay_gpu::SurfaceFrame, expected: &Image) -> usize {
+    use objc2_io_surface::IOSurfaceLockOptions;
+
+    let s = first.surface();
+    let mut pixels = vec![0; expected.pixels.len()];
+    let region = first.region;
+    // SAFETY: both submissions have finished and the surface remains locked for reading.
+    unsafe {
+        let flags = IOSurfaceLockOptions::ReadOnly;
+        assert_eq!(s.lock(flags, std::ptr::null_mut()), 0);
+        let ptr = s.base_address().as_ptr().cast::<u8>();
+        for y in 0..s.height() {
+            let row = std::slice::from_raw_parts(ptr.add(y * s.bytes_per_row()), s.width() * 4);
+            let start = ((y + region.y as usize) * expected.width as usize + region.x as usize) * 4;
+            for (out, &[b, g, r, a]) in pixels[start..].chunks_exact_mut(4).zip(row.as_chunks::<4>().0) {
+                out.copy_from_slice(&[r, g, b, a]);
+            }
+        }
+        assert_eq!(s.unlock(flags, std::ptr::null_mut()), 0);
+    }
+    pixels.iter().zip(expected.pixels.iter()).filter(|(a, b)| a != b).count()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "offscreen comparison of 900 frames over three complete turns"]
+fn shared_surfaces_match_a_full_turn_at_each_scale() {
+    let mut renderer = common::renderer();
+    let size = window_size();
+    for scale in [1.375, 2., 3.1] {
+        for frame in 0..300 {
+            let m = moving_deck(frame);
+            let mut draw = |output| {
+                renderer.frame(size, scale, &output, |c| {
+                    draw_overlay(&m, c, size);
+                    true
+                }).unwrap()
+            };
+            let Some(Presented::Pixels(expected)) = draw(Output::Pixels) else { panic!("missing reference") };
+            let Some(Presented::Surface(actual)) = draw(Output::Surface) else { panic!("missing shared surface") };
+            assert_eq!(surface_differences(&actual, &expected), 0, "frame {frame} at {scale}x");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn shared_surfaces_match_pixel_readback_and_are_not_reused_while_held() {
+    let mut renderer = common::renderer();
+    let size = window_size();
+    let mut tilted = model(true);
+    tilted.tilt_x.x = 35.;
+    tilted.tilt_y.x = -17.;
+    tilted.deck_angle.x = 0.;
+    let mut reactive = model(true);
+    reactive.scribble.x = 1.;
+    reactive.hover_amount.x = 1.;
+    reactive.lift.x = 0.75;
+    reactive.analyzer.level = 0.84;
+    reactive.analyzer.bass = 0.95;
+    reactive.analyzer.onset = 1.;
+    reactive.analyzer.wave = std::array::from_fn(|i| (i as f32 * 0.33).sin());
+    reactive.analyzer.bands = std::array::from_fn(|i| (i as f32 * 0.7).cos().abs());
+    let mut picture = model(true);
+    picture.picture_disc = true;
+    picture.scribble.x = 1.;
+    picture.disc_angle = 1.72;
+    picture.tilt_x.x = 6.3;
+    picture.tilt_y.x = -4.2;
+    picture.analyzer.level = 0.42;
+    picture.analyzer.wave = std::array::from_fn(|i| (i as f32 * 0.71).cos());
+    // Frame 229 of a 12 rpm turn. A separately compiled solid shader
+    // rounded the green channel at (1230, 353) down by one on Apple M4.
+    let drift = moving_deck(229);
+    let mut tab = model(true);
+    tab.dock = overlay_core::Dock::Compact;
+    tab.stash.x = 1.;
+    tab.tab_offset = 105.;
+    for (mut m, scale) in [(model(true), 2.), (model(false), 2.), (reactive, 2.), (picture, 3.1), (drift, 3.1), (tilted, 1.375), (tab, 1.5)] {
+        let draw = |r: &mut Renderer, m: &Model, output| {
+            r.frame(size, scale, &output, |c| {
+                draw_overlay(m, c, size);
+                true
+            }).unwrap()
+        };
+        let Some(Presented::Pixels(expected)) = draw(&mut renderer, &m, Output::Pixels) else { panic!("missing reference") };
+        let Some(Presented::Surface(first)) = draw(&mut renderer, &m, Output::Surface) else { panic!("missing shared surface") };
+        let s = first.surface();
+        assert!(s.is_in_use());
+        assert!(s.width() < expected.width as usize);
+        assert!(draw(&mut renderer, &m, Output::Surface).is_none());
+        m.disc_angle += 0.1;
+        m.tilt_x.x += 0.1;
+        let Some(Presented::Surface(next)) = draw(&mut renderer, &m, Output::Surface) else { panic!("missing second frame") };
+        assert_ne!(s.id(), next.surface().id());
+
+        // Read the first frame after drawing its replacement. The lease protects the
+        // IOSurface even after the renderer has released the hidden window's targets.
+        renderer.release_scene();
+        assert_eq!(surface_differences(&first, &expected), 0, "vinyl {} at {scale}x, {:?}", m.vinyl, first.region);
+        assert!(draw(&mut renderer, &m, Output::Surface).is_some());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hiding_discards_an_in_flight_scene_and_reopening_redraws_it() {
+    let mut renderer = common::renderer();
+    let size = window_size();
+    let m = model(true);
+    let scene = |c: &mut dyn Compositor| {
+        draw_overlay(&m, c, size);
+        true
+    };
+    assert!(renderer.submit_frame(size, 2., &Output::Surface, scene).unwrap());
+    renderer.release_scene();
+    assert!(renderer.presented(true).unwrap().is_none());
+    assert!(matches!(renderer.frame(size, 2., &Output::Surface, scene).unwrap(), Some(Presented::Surface(_))));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn fence_notification_allows_blocking_and_nonblocking_collection_and_reuse() {
+    use std::sync::OnceLock;
+    use std::sync::mpsc::{channel, Sender};
+    use std::time::Duration;
+
+    static READY: OnceLock<Sender<()>> = OnceLock::new();
+    let (tx, rx) = channel();
+    READY.set(tx).unwrap();
+    let wake = || READY.get().unwrap().send(()).unwrap();
+    let mut renderer = common::renderer();
+    let size = window_size();
+    let mut m = model(true);
+    assert!(!renderer.notify_when_ready(wake));
+    for wait in [false, true, false] {
+        m.disc_angle += 0.1;
+        assert!(renderer.submit_frame(size, 2., &Output::Surface, |c| {
+            draw_overlay(&m, c, size);
+            true
+        }).unwrap());
+        assert!(renderer.notify_when_ready(wake));
+        assert!(renderer.notify_when_ready(wake));
+        if !wait {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert!(matches!(renderer.presented(wait).unwrap(), Some(Presented::Surface(_))));
+        if wait {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert!(!renderer.busy());
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn nested_snapshot_can_sample_a_pending_upload_before_the_outer_frame() {
+    let mut renderer = common::renderer();
+    // Odd dimensions exercise tightly packed rows. Minification needs the mip
+    // chain both inside the snapshot and later in the original submission.
+    let pixels = (0..67 * 53).flat_map(|i| {
+        let x = (i % 67) as u8;
+        let y = (i / 67) as u8;
+        [x * 3, y * 4, if (x ^ y) & 1 == 0 { 255 } else { 0 }, 255]
+    }).collect();
+    let src = Image::from_premultiplied(67, 53, pixels);
+    let rect = Rect::new(0., 0., 13., 9.);
+    let mut nested = None;
+    let outer = renderer.render_image(13., 9., 1., |canvas| {
+        canvas.draw_image(&src, rect);
+        nested = canvas.snapshot(13., 9., &mut |inner| inner.draw_image(&src, rect));
+    }).unwrap();
+    let nested = nested.expect("nested snapshot");
+    assert_eq!(nested.pixels, outer.pixels);
+    // Odd mip extents need not filter a checkerboard to exactly half grey.
+    // Compare with an independent upload without any nested submission.
+    let reference = common::renderer().render_image(13., 9., 1., |canvas| canvas.draw_image(&src, rect)).unwrap();
+    assert_eq!(outer.pixels, reference.pixels);
+    let [r, g, _, a] = centre(&reference);
+    assert!(r.abs_diff(99) <= 3 && g.abs_diff(104) <= 4 && a == 255);
 }

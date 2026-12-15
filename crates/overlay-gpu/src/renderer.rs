@@ -26,7 +26,7 @@ use crate::irect::IRect;
 use crate::cache::Resources;
 use crate::canvas::{mix, GpuCanvas};
 use crate::device::Gpu;
-use crate::frame::{Cmd, Encoder, Recording, Step};
+use crate::frame::{Cmd, Encoder, MeshDraw, Readback, Recording, Step};
 use crate::mem::{Buffer, Kind, Texture};
 use crate::mesh::Mesh;
 use crate::pipes::Pipes;
@@ -36,6 +36,9 @@ use crate::pipes::Pipes;
 pub enum Output {
     /// Copied back to the CPU (works everywhere).
     Pixels,
+    /// Request a shared Core Animation surface, falling back to pixels on unsupported devices.
+    #[cfg(target_os = "macos")]
+    Surface,
     /// Left in GPU memory and exported as a DMA-BUF with one of these modifiers (Linux).
     #[cfg(target_os = "linux")]
     Dmabuf(Vec<u64>),
@@ -45,12 +48,15 @@ pub enum Output {
 pub enum Presented {
     /// Premultiplied RGBA, rows top to bottom.
     Pixels(Image),
+    #[cfg(target_os = "macos")]
+    Surface(crate::SurfaceFrame),
     #[cfg(target_os = "linux")]
     Dmabuf(crate::dmabuf::DmabufFrame),
 }
 
 /// A kept layer.
 struct Layer {
+    painted: Option<IRect>,
     tex: Rc<Texture>,
     key: Option<u64>,
     /// The hash of what was drawn.
@@ -74,17 +80,13 @@ pub struct DrawnLayer {
 /// A layer drawn by a `Batch`: where it is drawn, its 8-bit copy, and where that is read back to.
 struct Exported {
     target: Rc<Texture>,
-    out: Rc<Texture>,
-    buf: Rc<Buffer>,
+    readback: Readback,
     key: Option<u64>,
     print: u64,
     drawn_for: (f64, f64, f64),
     /// The batch it was last part of.
     seen: u64,
 }
-
-/// Where a layer's new pixels are read from, and their width and height.
-type Readback = (Rc<Buffer>, u32, u32);
 
 /// A kept layer is let go after this many batches without it (two seconds at 60 frames a second), so a
 /// batch of only some layers (a panel redrawn between frames) doesn't throw away the others.
@@ -143,10 +145,15 @@ pub struct Renderer {
     presented: Option<Presented>,
     /// When the submission in flight was made (for `MO_FRAME_STATS`).
     submitted_at: Option<std::time::Instant>,
+    scene_scale: Option<f64>,
     accum: Option<Rc<Texture>>,
     depth: Option<Rc<Texture>>,
     multisample: Option<Rc<Texture>>,
     meshes: HashMap<(usize, usize), Rc<Mesh>>,
+    #[cfg(target_os = "macos")]
+    surface_failed: bool,
+    #[cfg(target_os = "macos")]
+    last_crop: Option<IRect>,
     slots: Vec<Slot>,
     slots_for: Option<(u32, u32, Output)>,
     /// Output images of an earlier size that the consumer still holds: kept (with their memory and file
@@ -185,10 +192,15 @@ impl Renderer {
             pending_frame: None,
             presented: None,
             submitted_at: None,
+            scene_scale: None,
             accum: None,
             depth: None,
             multisample: None,
             meshes: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            surface_failed: false,
+            #[cfg(target_os = "macos")]
+            last_crop: None,
             slots: Vec::new(),
             slots_for: None,
             retired: Vec::new(),
@@ -252,18 +264,35 @@ impl Renderer {
     ) -> Result<Option<PendingFrame>, String> {
         let t0 = std::time::Instant::now();
         let (scale, w, h) = pixels(size.width, size.height, if scale.is_finite() && scale > 0.0 { scale } else { 1.0 });
-        // An image to finish into first: recording layers and then not running them would leave their
-        // kept textures out of step with what the cache says they hold.
+        // DMA-BUF consumers can hold the entire output pool. Avoid recording a scene
+        // that cannot be submitted. macOS needs the projected bounds before acquisition.
+        #[cfg(not(target_os = "macos"))]
         let Some(out) = self.slot(w, h, output)? else {
-            // Every output image is still being shown: try again next frame.
             self.last_print = 0;
             return Ok(None);
         };
+        if self.scene_scale.replace(scale).is_some_and(|old| old != scale) {
+            // Let go before allocating at the new scale. Holding both sets through
+            // recording can double the attachment cost during a continuous resize.
+            self.res.discard_previous_scale();
+            self.accum = None;
+            self.depth = None;
+            self.multisample = None;
+            self.readback = None;
+            // macOS acquires its output after recording. Linux already has its slot.
+            #[cfg(target_os = "macos")]
+            self.slots.clear();
+            self.last_print = 0;
+        }
         for l in self.layers.values_mut() {
             l.seen = false;
         }
         let (mark, journal) = (rec.mark(), self.res.journal());
-        let mut comp = GpuCompositor { r: self, rec, scale, placements: Vec::new(), print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64 };
+        let mut comp = GpuCompositor {
+            r: self, rec, scale, placements: Vec::new(),
+            live: *output != Output::Pixels,
+            print: 0xCBF2_9CE4_8422_2325 ^ (w as u64) << 32 ^ h as u64,
+        };
         if !scene(&mut comp) {
             self.res.rewind(rec, mark, journal);
             self.layers.clear();
@@ -272,31 +301,13 @@ impl Renderer {
         }
         let GpuCompositor { placements, print, .. } = comp;
         self.layers.retain(|_, l| l.seen);
-        let changed = print != self.last_print;
+        let changed = print != self.last_print || self.slots_for.as_ref().is_none_or(|(_, _, kind)| kind != output);
         if !changed && rec.steps.len() == mark.steps {
             return Ok(None);
         }
-        let accum = match &self.accum {
-            Some(a) if a.width == w && a.height == h => a.clone(),
-            _ => {
-                let a = Texture::new(&self.gpu, w, h, Kind::Target, false)?;
-                self.accum = Some(a.clone());
-                a
-            }
-        };
-        rec.clear(&accum, (0, 0));
-        let pass = rec.pass(&accum, (0, 0));
-        if placements.iter().any(|p| p.geometry.is_some()) {
-            if self.depth.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
-                if self.gpu.mesh_samples != ash::vk::SampleCountFlags::TYPE_1 {
-                    self.multisample = Some(Texture::new(&self.gpu, w, h, Kind::Multisample, false)?);
-                }
-                self.depth = Some(Texture::new(&self.gpu, w, h, Kind::Depth, false)?);
-            }
-            pass.depth = self.depth.clone();
-            pass.multisample = self.multisample.clone();
-        }
-        for Placement { tex, words, geometry, translucent } in placements {
+        let has_mesh = placements.iter().any(|p| p.geometry.is_some());
+        let mut commands = Vec::with_capacity(placements.len());
+        for Placement { tex, words, geometry, mode, clip } in placements {
             let mesh = if let Some(data) = geometry {
                 let id = (data.as_ptr() as usize, data.len());
                 if let std::collections::hash_map::Entry::Vacant(entry) = self.meshes.entry(id) {
@@ -306,11 +317,91 @@ impl Renderer {
             } else {
                 None
             };
-            pass.cmds.push(Cmd::Composite { tex, words, mesh, translucent });
+            commands.push(Cmd::Composite { tex, words, mesh, mode, clip });
+        }
+        // Keep the original viewport and fragment coordinates. Moving the viewport even
+        // by whole pixels changes floating point interpolation along the mesh edges.
+        let (scene_w, scene_h) = (w, h);
+        #[cfg(target_os = "macos")]
+        let crop = if *output == Output::Surface && self.gpu.metal_objects && !self.surface_failed {
+            crate::iosurface::crop(&commands, &rec.data.words, w, h, self.last_crop)
+        } else {
+            IRect::new(0, 0, w as i32, h as i32)
+        };
+        #[cfg(target_os = "macos")]
+        let region = crate::iosurface::Region { x: crop.x0 as u32, y: crop.y0 as u32, width: w, height: h };
+        #[cfg(target_os = "macos")]
+        let slot = match self.slot(crop.width() as u32, crop.height() as u32, output) {
+            Err(e) if *output == Output::Surface && !self.surface_failed => {
+                self.surface_failed = true;
+                eprintln!("media-overlay: IOSurface unavailable ({e}), using pixel readback");
+                self.slot(w, h, output)?
+            }
+            result => result?,
+        };
+        #[cfg(target_os = "macos")]
+        let Some(out) = slot else {
+            // Changes recorded above have not actually been painted.
+            self.res.rewind(rec, mark, journal);
+            self.layers.clear();
+            self.last_print = 0;
+            return Ok(None);
+        };
+        // Leave the viewport anchored at zero. Trim only the unused right and bottom
+        // strips of the attachments, in coarse steps to avoid reallocating on small tilts.
+        #[cfg(target_os = "macos")]
+        let (scene_w, scene_h) = if out.tex.surface.is_some() {
+            ((crop.x1 as u32).next_multiple_of(128).min(w), (crop.y1 as u32).next_multiple_of(128).min(h))
+        } else {
+            (scene_w, scene_h)
+        };
+        let (w, h) = (out.tex.width, out.tex.height);
+        let accum = match &self.accum {
+            Some(a) if a.width == scene_w && a.height == scene_h => a.clone(),
+            _ => {
+                let a = Texture::new(&self.gpu, scene_w, scene_h, Kind::Target, false)?;
+                self.accum = Some(a.clone());
+                a
+            }
+        };
+        rec.clear(&accum, (0, 0));
+        let pass = rec.pass(&accum, (0, 0));
+        if has_mesh {
+            if self.depth.as_ref().is_none_or(|t| (t.width, t.height) != (scene_w, scene_h)) {
+                if self.gpu.mesh_samples != ash::vk::SampleCountFlags::TYPE_1 {
+                    self.multisample = Some(Texture::new(&self.gpu, scene_w, scene_h, Kind::Multisample, false)?);
+                }
+                self.depth = Some(Texture::new(&self.gpu, scene_w, scene_h, Kind::Depth, false)?);
+            }
+            pass.depth = self.depth.clone();
+            pass.multisample = self.multisample.clone();
+        } else {
+            self.depth = None;
+            self.multisample = None;
+        }
+        pass.cmds = commands;
+        #[cfg(target_os = "macos")]
+        if out.tex.surface.is_some() {
+            self.last_crop = Some(crop);
+            pass.crop = Some((ash::vk::Rect2D {
+                offset: ash::vk::Offset2D { x: region.x as i32, y: region.y as i32 },
+                extent: ash::vk::Extent2D { width: w, height: h },
+            }, ash::vk::Extent2D { width: region.width, height: region.height }));
         }
         rec.resolve(accum, &out.tex, true);
+        #[cfg(target_os = "macos")]
+        if out.tex.surface.is_some() {
+            rec.pass(&out.tex, (0, 0)).origin = (region.x as i32, region.y as i32);
+        }
         let readback = match output {
-            Output::Pixels => {
+            #[cfg(target_os = "macos")]
+            Output::Surface if out.tex.surface.is_some() => None,
+            #[cfg(target_os = "linux")]
+            Output::Dmabuf(_) => {
+                rec.steps.push(Step::Release(out.tex.clone()));
+                None
+            }
+            _ => {
                 let need = w as u64 * h as u64 * 4;
                 let buf = match &self.readback {
                     Some(b) if b.size >= need => b.clone(),
@@ -323,17 +414,16 @@ impl Renderer {
                 rec.steps.push(Step::Readback(out.tex.clone(), buf.clone()));
                 Some(buf)
             }
-            #[cfg(target_os = "linux")]
-            Output::Dmabuf(_) => {
-                rec.steps.push(Step::Release(out.tex.clone()));
-                None
-            }
         };
         self.last_print = print;
         if let Some(s) = self.stats.as_mut() {
             s.record_ms += t0.elapsed().as_secs_f64() * 1000.0;
         }
-        Ok(Some(PendingFrame { out, readback, w, h }))
+        Ok(Some(PendingFrame {
+            out, readback, w, h,
+            #[cfg(target_os = "macos")]
+            region,
+        }))
     }
 
     // Layer keys are updated while recording, before their textures are painted.
@@ -341,6 +431,24 @@ impl Renderer {
         self.res.abandon();
         self.exported.clear();
         self.layers.clear();
+        self.last_print = 0;
+    }
+
+    /// The window is hidden. Keep the device and any independent panel or icon alive.
+    /// In-flight commands own their textures until their fence signals.
+    #[cfg(target_os = "macos")]
+    pub fn release_scene(&mut self) {
+        self.layers.clear();
+        self.pending_frame = None;
+        self.presented = None;
+        self.meshes.clear();
+        self.slots.clear();
+        self.slots_for = None;
+        self.last_crop = None;
+        self.accum = None;
+        self.multisample = None;
+        self.depth = None;
+        self.readback = None;
         self.last_print = 0;
     }
 
@@ -367,13 +475,25 @@ impl Renderer {
             // A new kind of output shows the next frame whatever it is.
             self.last_print = 0;
         }
-        if let Some(s) = self.slots.iter().find(|s| !s.busy.load(Ordering::Acquire)) {
+        if let Some(s) = self.slots.iter().find(|s| {
+            #[cfg(target_os = "macos")]
+            if let Some(surface) = &s.tex.surface {
+                return !surface.is_in_use();
+            }
+            !s.busy.load(Ordering::Acquire)
+        }) {
             return Ok(Some(s.clone()));
         }
         if self.slots.len() >= 6 {
             return Ok(None);
         }
         let tex = match output {
+            #[cfg(target_os = "macos")]
+            Output::Surface if self.gpu.metal_objects && !self.surface_failed => {
+                Texture::new(&self.gpu, w, h, Kind::Surface, false)?
+            }
+            #[cfg(target_os = "macos")]
+            Output::Surface => Texture::new(&self.gpu, w, h, Kind::Output, false)?,
             Output::Pixels => Texture::new(&self.gpu, w, h, Kind::Output, false)?,
             #[cfg(target_os = "linux")]
             Output::Dmabuf(mods) => crate::dmabuf::exportable(&self.gpu, w, h, mods).map_err(|e| format!("DMA-BUF export: {e}"))?,
@@ -392,6 +512,12 @@ impl Renderer {
         Batch { rec: self.enc.recording(), r: self, scale: 1.0, visible: Vec::new(), reads: Vec::new(), scene: None, busy, failed, submitted: false }
     }
 
+    /// Arrange a wakeup off the main thread when the current submission finishes.
+    #[cfg(target_os = "macos")]
+    pub fn notify_when_ready(&mut self, wake: fn()) -> bool {
+        self.enc.notify(wake)
+    }
+
     /// Whether a batch is still on the GPU. While one is, a new batch draws nothing: its changed layers
     /// are drawn by the first batch after it finishes.
     pub fn busy(&self) -> bool {
@@ -403,6 +529,13 @@ impl Renderer {
     pub fn collect(&mut self, wait: bool) -> Result<Vec<DrawnLayer>, String> {
         self.complete(wait)?;
         Ok(std::mem::take(&mut self.finished))
+    }
+
+    /// Drain finished view images and the newest scene together. An earlier
+    /// scene can be ready even while the next batch is already in flight.
+    pub fn collect_batch(&mut self, wait: bool) -> Result<(Vec<DrawnLayer>, Option<Presented>), String> {
+        self.complete(wait)?;
+        Ok((std::mem::take(&mut self.finished), self.presented.take()))
     }
 
     /// Finishes the submission in flight, if the GPU is done with it (or once it is, with `wait`): reads its
@@ -417,8 +550,8 @@ impl Renderer {
                 if let Some(f) = self.pending_frame.take() {
                     self.presented = f.finish();
                 }
-                for (spec, (buf, w, h)) in self.pending.drain(..) {
-                    self.finished.push(DrawnLayer { spec, image: Some(buf.image(w, h)) });
+                for (spec, readback) in self.pending.drain(..) {
+                    self.finished.push(DrawnLayer { spec, image: Some(readback.image(&mut self.enc)?) });
                 }
                 self.res.end_frame();
                 if let Some(at) = self.submitted_at.take() {
@@ -457,7 +590,7 @@ impl Renderer {
         let buf = rec.read_back(&self.gpu, target)?;
         self.enc.run(rec)?;
         self.res.end_frame();
-        Ok(buf.image(w, h))
+        buf.image(&mut self.enc)
     }
 
     fn tick_stats(&mut self, t0: std::time::Instant, shown: bool) {
@@ -489,7 +622,8 @@ impl Renderer {
 /// A frame on the GPU: the output image it finishes into, and where it is read back to (or None when it is
 /// handed over as a DMA-BUF).
 struct PendingFrame {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg(target_os = "macos")]
+    region: crate::iosurface::Region,
     out: Slot,
     readback: Option<Rc<Buffer>>,
     w: u32,
@@ -504,15 +638,20 @@ impl PendingFrame {
             self.out.busy.store(true, Ordering::Release);
             return crate::dmabuf::DmabufFrame::of(&self.out.tex, self.out.busy.clone()).map(Presented::Dmabuf);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(surface) = &self.out.tex.surface {
+            return Some(Presented::Surface(crate::SurfaceFrame::new(surface, self.region)));
+        }
         self.readback.map(|buf| Presented::Pixels(buf.image(self.w, self.h)))
     }
 }
 
 struct Placement {
+    clip: Option<IRect>,
     tex: Rc<Texture>,
     words: u32,
     geometry: Option<&'static [u8]>,
-    translucent: bool,
+    mode: MeshDraw,
 }
 
 /// Receives one frame's layers.
@@ -522,15 +661,17 @@ struct GpuCompositor<'a> {
     scale: f64,
     /// Each visible layer's texture and the words holding its placement, back to front.
     placements: Vec<Placement>,
+    live: bool,
     print: u64,
 }
 
 impl MeshCompositor for GpuCompositor<'_> {
     fn mesh_layer(&mut self, spec: &LayerSpec, geometry: &'static [u8], origin: Point, unit: f64, paint: &mut dyn FnMut(&mut dyn Canvas)) {
         let index = self.placements.len();
-        self.layer(spec, paint);
+        self.paint_layer(spec, paint, u32::MAX, Kind::Target);
         if let Some(placement) = self.placements.get_mut(index) {
             placement.geometry = Some(geometry);
+            placement.clip = None;
             self.print = mix(mix(self.print, geometry.as_ptr() as u64), geometry.len() as u64);
             for v in [origin.x, origin.y, unit] {
                 self.rec.data.words_f(&[v as f32]);
@@ -546,6 +687,102 @@ impl Compositor for GpuCompositor<'_> {
     }
 
     fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        // Only unkeyed planes are repainted on every change, so they can select
+        // their mip chain from this frame's projection. Keep offline renders as a reference.
+        let levels = if self.live && spec.content_key.is_none() { plane_levels(spec, self.scale) } else { u32::MAX };
+        self.paint_layer(spec, draw, levels, Kind::Target);
+    }
+
+    fn shapes(&mut self, spec: &LayerSpec, shapes: &[(overlay_draw::Path, overlay_draw::Color)]) {
+        let mut draw = |c: &mut dyn Canvas| {
+            for (path, color) in shapes {
+                overlay_draw::canvas::fill(c, path, *color);
+            }
+        };
+        if self.live && spec.content_key.is_none() && self.r.res.supports_ink()
+            && shapes.iter().all(|(_, c)| c.r == c.g && c.g == c.b)
+        {
+            self.paint_layer(spec, &mut draw, plane_levels(spec, self.scale), Kind::Ink);
+        } else {
+            self.layer(spec, &mut draw);
+        }
+    }
+}
+
+/// Bound the largest texture footprint over the entire quad. Keep both levels
+/// needed for trilinear sampling, with a margin before each cutoff.
+/// A live halo otherwise generates ten levels, down to a 1×1 pixel it never samples.
+fn plane_levels(spec: &LayerSpec, scale: f64) -> u32 {
+    let m = &spec.transform.m;
+    let [a, b, _, p] = m[0];
+    let [c, d, _, q] = m[1];
+    let [e, f, _, r] = m[3];
+    let det = a * (d * r - q * f) - b * (c * r - q * e) + p * (c * f - d * e);
+    let mut max_w: f64 = 0.;
+    let mut norm_sq: f64 = 0.;
+    let bounds = spec.bounds;
+    let pad = (2 * LAYER_STEP + 3) as f64 / scale;
+    // The inverse Jacobian is w / det times a matrix of affine functions. Bound
+    // both factors at the corners using the Frobenius norm for the matrix.
+    for x in [bounds.min_x() - pad, bounds.max_x() + pad] {
+        for y in [bounds.min_y() - pad, bounds.max_y() + pad] {
+            let w = p * x + q * y + r;
+            if w <= 0.001 {
+                return u32::MAX;
+            }
+            let u = a * x + c * y + e;
+            let v = b * x + d * y + f;
+            let terms = [d * w - q * v, q * u - c * w, p * v - b * w, a * w - p * u];
+            norm_sq = norm_sq.max(terms.iter().map(|n| n * n).sum());
+            max_w = max_w.max(w);
+        }
+    }
+    let footprint_sq = norm_sq * max_w * max_w / (det * det);
+    if footprint_sq < 1.75 * 1.75 {
+        2
+    } else if footprint_sq < 16. {
+        4
+    } else {
+        u32::MAX
+    }
+}
+
+// Fill scissors already include shadows and antialiasing. Ignore intermediate
+// passes and keep the full quad for shaders that can write anywhere.
+fn painted_region(steps: &[Step], tex: &Rc<Texture>) -> Option<IRect> {
+    let mut bounds = IRect::EMPTY;
+    for step in steps {
+        let Step::Pass(p) = step else { continue };
+        if !Rc::ptr_eq(&p.target, tex) { continue }
+        for cmd in &p.cmds {
+            let Cmd::Fill { scissor: [x, y, right, bottom], .. } = *cmd else { return None };
+            bounds = bounds.union(&IRect::new(x, y, right, bottom).offset(-p.origin.0, -p.origin.1));
+        }
+    }
+    let full = IRect::new(0, 0, tex.width as i32, tex.height as i32);
+    let padded = bounds.outset(24).intersect(&full);
+    (!bounds.is_empty() && padded != full).then_some(padded)
+}
+
+// Leave the original vertices and UV interpolation intact. At up to 1.75x
+// minification (2.625x for supersampled art) the 24-texel border comfortably
+// covers the mip filter. Steeper projections retain the whole texture.
+fn projected_clip(spec: &LayerSpec, rect: IRect, density: f64, scale: f64) -> Option<IRect> {
+    if plane_levels(spec, scale) != 2 { return None }
+    let project = |(x, y): (i32, i32)| {
+        let p = spec.transform.apply(Point {
+            x: spec.bounds.x + (x - 1) as f64 / density,
+            y: spec.bounds.y + (y - 1) as f64 / density,
+        });
+        Point { x: p.x * scale, y: p.y * scale }
+    };
+    let IRect { x0, y0, x1, y1 } = rect;
+    let r = IRect::covering([(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(project));
+    (!r.is_empty()).then(|| r.outset(2))
+}
+
+impl GpuCompositor<'_> {
+    fn paint_layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas), levels: u32, kind: Kind) {
         let b = spec.bounds;
         if spec.opacity <= 0.001 || b.width <= 0.0 || b.height <= 0.0 {
             return;
@@ -559,13 +796,17 @@ impl Compositor for GpuCompositor<'_> {
         let drawn_for = (b.width, b.height, s);
         let r = &mut *self.r;
         let old = r.layers.get(spec.id);
-        let reuse = spec.content_key.is_some() && old.is_some_and(|l| l.key == spec.content_key && l.drawn_for == drawn_for);
+        let reuse = spec.content_key.is_some() && old.is_some_and(|l| l.key == spec.content_key && l.drawn_for == drawn_for && l.tex.format == ash::vk::Format::R16G16B16A16_SFLOAT);
         if !reuse {
             // A layer that grows or shrinks by a pixel as it moves keeps its texture: sizes go up in steps.
-            let fits = |t: &Texture| t.width >= tw && t.height >= th && t.width <= tw + 2 * LAYER_STEP && t.height <= th + 2 * LAYER_STEP;
+            let fits = |t: &Texture| {
+                (t.format == ash::vk::Format::R16G16_SFLOAT) == (kind == Kind::Ink)
+                    && t.width >= tw && t.height >= th && t.width <= tw + 2 * LAYER_STEP && t.height <= th + 2 * LAYER_STEP
+                    && t.mips == levels.min(crate::mem::mip_levels(t.width, t.height))
+            };
             let tex = match old {
                 Some(l) if fits(&l.tex) => l.tex.clone(),
-                _ => match Texture::new(&r.gpu, tw.next_multiple_of(LAYER_STEP), th.next_multiple_of(LAYER_STEP), Kind::Target, true) {
+                _ => match Texture::with_levels(&r.gpu, tw.next_multiple_of(LAYER_STEP), th.next_multiple_of(LAYER_STEP), kind, levels) {
                     Ok(t) => t,
                     Err(e) => {
                         eprintln!("overlay-gpu: layer {}: {e}", spec.id);
@@ -588,9 +829,10 @@ impl Compositor for GpuCompositor<'_> {
             if same {
                 r.res.rewind(self.rec, mark, journal);
             } else {
+                let painted = painted_region(&self.rec.steps[mark.steps..], &tex);
                 self.rec.steps.push(Step::Mips(tex.clone()));
                 let generation = old.map_or(0, |l| l.generation + 1);
-                r.layers.insert(spec.id, Layer { tex, key: spec.content_key, print, drawn_for, generation, seen: true });
+                r.layers.insert(spec.id, Layer { painted, tex, key: spec.content_key, print, drawn_for, generation, seen: true });
                 if let Some(st) = r.stats.as_mut() {
                     st.layer(spec.id, t0);
                 }
@@ -612,7 +854,15 @@ impl Compositor for GpuCompositor<'_> {
             h = mix(h, v.to_bits());
         }
         self.print = h;
-        self.placements.push(Placement { tex, words, geometry: None, translucent: spec.opacity < 1.0 });
+        let mode = if spec.opacity < 1.0 {
+            MeshDraw::Faded
+        } else if self.live && spec.opacity == 1.0 {
+            MeshDraw::OpaqueRuns
+        } else {
+            MeshDraw::Standard
+        };
+        let clip = if self.live { l.painted.and_then(|r| projected_clip(spec, r, s, self.scale)) } else { None };
+        self.placements.push(Placement { tex, words, geometry: None, mode, clip });
     }
 }
 
@@ -728,12 +978,11 @@ impl Batch<'_> {
         let fits = r.exported.get(spec.id).is_some_and(|l| l.target.width == w && l.target.height == h);
         if !fits {
             let target = Texture::new(&r.gpu, w, h, Kind::Target, false)?;
-            let out = Texture::new(&r.gpu, w, h, Kind::Output, false)?;
-            let buf = Rc::new(Buffer::new(&r.gpu, w as u64 * h as u64 * 4, ash::vk::BufferUsageFlags::TRANSFER_DST)?);
-            r.exported.insert(spec.id, Exported { target, out, buf, key: None, print: 0, drawn_for: (0.0, 0.0, 0.0), seen: now });
+            let readback = Readback::new(&r.gpu, w, h)?;
+            r.exported.insert(spec.id, Exported { target, readback, key: None, print: 0, drawn_for: (0.0, 0.0, 0.0), seen: now });
         }
         let l = &r.exported[spec.id];
-        let (target, out, buf) = (l.target.clone(), l.out.clone(), l.buf.clone());
+        let (target, readback) = (l.target.clone(), l.readback.clone());
         let mark = self.rec.mark();
         let journal = r.res.journal();
         let t0 = std::time::Instant::now();
@@ -750,12 +999,11 @@ impl Batch<'_> {
             return Ok(None);
         }
         (l.key, l.print, l.drawn_for) = (spec.content_key, print, drawn_for);
-        self.rec.resolve(target, &out, true);
-        self.rec.steps.push(Step::Readback(out, buf.clone()));
+        readback.record(&mut self.rec, target, true);
         if let Some(st) = r.stats.as_mut() {
             st.layer(spec.id, t0);
         }
-        Ok(Some((buf, w, h)))
+        Ok(Some(readback))
     }
 }
 
@@ -785,3 +1033,33 @@ impl Drop for Batch<'_> {
         }
     }
 }
+
+#[test]
+fn dynamic_planes_keep_the_full_mip_chain_when_minified_or_edge_on() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::Transform3D;
+
+    let layer = LayerSpec::new("test", Rect::new(0., 0., 320., 320.));
+    assert_eq!(plane_levels(&layer, 2.), 2);
+    assert_eq!(plane_levels(&layer.clone().transform(Transform3D::scale(0.1, 0.1)), 2.), u32::MAX);
+    let edge = Transform3D::rotate(89_f64.to_radians(), 1., 0., 0.);
+    assert_eq!(plane_levels(&layer.clone().transform(edge), 2.), u32::MAX);
+    let crossing = edge.then(&Transform3D::perspective(100.));
+    assert_eq!(plane_levels(&layer.transform(crossing), 2.), u32::MAX);
+}
+
+#[test]
+fn plane_clip_accounts_for_texture_border_density_and_minification() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::Transform3D;
+
+    let spec = LayerSpec::new("test", Rect::new(12., 10., 240., 220.));
+    let ink = IRect::new(31, 61, 301, 361);
+    assert_eq!(projected_clip(&spec, ink, 3., 2.), Some(IRect::new(42, 58, 226, 262)));
+    let small = spec.transform(Transform3D::scale(0.1, 0.1));
+    assert_eq!(projected_clip(&small, ink, 3., 2.), None);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "burst_probe.rs"]
+mod burst_probe;

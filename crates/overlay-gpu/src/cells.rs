@@ -55,6 +55,14 @@ impl Seg {
 
     /// The part with y in `lo..hi`, still oriented as drawn.
     fn clip_y(&self, lo: f64, hi: f64) -> Option<Seg> {
+        // Most ribbon edges fit in one band. Keep the original endpoints
+        // instead of reconstructing both with a division.
+        if self.y0 == self.y1 {
+            return None;
+        }
+        if self.y0 >= lo && self.y0 <= hi && self.y1 >= lo && self.y1 <= hi {
+            return Some(*self);
+        }
         let (ya, yb) = (self.y0.min(self.y1), self.y0.max(self.y1));
         let (a, b) = (ya.max(lo), yb.min(hi));
         if b <= a {
@@ -68,10 +76,37 @@ impl Seg {
 /// What `bin` works in, kept between shapes so it allocates only when a shape is bigger than any before.
 #[derive(Default)]
 pub struct Scratch {
-    pairs: Vec<(u32, Seg)>,
+    pairs: Vec<(u32, [f32; 4])>,
     delta: Vec<f32>,
     counts: Vec<u32>,
-    fill: Vec<u32>,
+}
+
+/// Index short edge lists by scanline for animated outlines. Preserve the original
+/// summation order and use the exact same f32 endpoints as the fragment shader.
+/// A long list uses the general path, so even self-intersections are never truncated.
+pub fn index_rows(data: &mut Data, cell: u32, y: i32) {
+    let c = &mut data.cells[cell as usize];
+    if !(4..=32).contains(&c.seg_count) {
+        return;
+    }
+    // Toggle each edge at the first included row and just past the last.
+    // The extra slot handles edges ending at the bottom of the cell.
+    let mut changes = [0u32; CELL_H as usize + 1];
+    let first = c.seg_off as usize;
+    for (i, &[_, a, _, b]) in data.segs[first..first + c.seg_count as usize].iter().enumerate() {
+        let lo = (a.min(b).floor() as i32 - y).clamp(0, CELL_H) as usize;
+        let hi = (a.max(b).ceil() as i32 - y).clamp(0, CELL_H) as usize;
+        changes[lo] ^= 1 << i;
+        changes[hi] ^= 1 << i;
+    }
+    c.rows = data.words.len() as u32;
+    let mut active = 0;
+    let rows = &mut changes[..CELL_H as usize];
+    for mask in rows.iter_mut() {
+        active ^= *mask;
+        *mask = active;
+    }
+    data.words.extend_from_slice(rows);
 }
 
 /// Bins `polys` (each closed implicitly) over `region`. With `all`, the grid covers the whole region (a
@@ -92,8 +127,10 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
     let ncell = (cols * rows) as usize;
 
     // Segments per cell, and per band each row's winding change at each column boundary.
-    let Scratch { pairs, delta, counts, fill } = &mut out.scratch;
+    let Scratch { pairs, delta, counts } = &mut out.scratch;
     pairs.clear();
+    counts.clear();
+    counts.resize(ncell + 1, 0);
     delta.clear();
     delta.resize((rows * (cols + 1) * CELL_H) as usize, 0.0);
     let mut add_backdrop = |band: i32, col: i32, s: &Seg| {
@@ -106,16 +143,40 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
         let (ya, yb) = (s.y0.min(s.y1), s.y0.max(s.y1));
         let r0 = ((ya - by0).floor() as i32).max(0);
         let r1 = ((yb - by0).ceil() as i32).min(CELL_H);
-        for r in r0..r1 {
-            let (lo, hi) = (by0 + r as f64, by0 + r as f64 + 1.0);
-            let h = yb.min(hi) - ya.max(lo);
-            if h > 0.0 {
-                delta[((band * (cols + 1) + col) * CELL_H + r) as usize] += (sign * h) as f32;
-            }
+        if r0 >= r1 {
+            return;
+        }
+        let start = ((band * (cols + 1) + col) * CELL_H) as usize;
+        let covered = &mut delta[start + r0 as usize..start + r1 as usize];
+        if covered.len() == 1 {
+            covered[0] += (sign * (yb - ya)) as f32;
+            return;
+        }
+        // clip_y has already clipped the segment to this band. Only its first
+        // and last rows can have fractional height. Keep their subtraction in f64.
+        let last = covered.len() - 1;
+        covered[0] += (sign * (by0 + r0 as f64 + 1.0 - ya)) as f32;
+        covered[last] += (sign * (yb - (by0 + (r1 - 1) as f64))) as f32;
+        for value in &mut covered[1..last] {
+            *value += sign as f32;
         }
     };
 
     let mut push = |s: Seg| {
+        // Most short ribbon edges lie inside one cell and need no clipping.
+        let (xmin, xmax) = (s.x0.min(s.x1), s.x0.max(s.x1));
+        let (ymin, ymax) = (s.y0.min(s.y1), s.y0.max(s.y1));
+        if xmin >= ax0 && xmax > ax0 && xmax < ax1 && ymin >= ay0 && ymax <= ay1 {
+            let band = ((ymin - ay0) / CELL_H as f64) as i32;
+            let col = ((xmin - ax0) / CELL_W as f64) as i32;
+            if ymax <= ay0 + ((band + 1) * CELL_H) as f64 && xmax < ax0 + ((col + 1) * CELL_W) as f64 {
+                let cell = (band * cols + col) as u32;
+                counts[cell as usize + 1] += 1;
+                pairs.push((cell, [s.x0 as f32, s.y0 as f32, s.x1 as f32, s.y1 as f32]));
+                add_backdrop(band, col + 1, &s);
+                return;
+            }
+        }
         // Rows outside the area never show; the part right of it adds nothing to any pixel in it.
         let Some(s) = s.clip_y(ay0, ay1) else { return };
         // The part left of the area covers every pixel in it fully: lay it along the area's left edge.
@@ -149,8 +210,12 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
                 }
                 let c0 = (((xmin - ax0) / CELL_W as f64).floor() as i32).clamp(0, cols - 1);
                 let c1 = (((xmax - ax0) / CELL_W as f64).floor() as i32).clamp(0, cols - 1);
+                // The GPU reads f32 endpoints. Keep winding calculations in f64.
+                let endpoints = [q.x0 as f32, q.y0 as f32, q.x1 as f32, q.y1 as f32];
                 for c in c0..=c1 {
-                    pairs.push(((band * cols + c) as u32, q));
+                    let cell = (band * cols + c) as u32;
+                    counts[cell as usize + 1] += 1;
+                    pairs.push((cell, endpoints));
                 }
                 add_backdrop(band, c1 + 1, &q);
             }
@@ -162,31 +227,27 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
         if n < 2 {
             continue;
         }
-        for i in 0..n {
-            let (a, b) = (p.pts[i], p.pts[(i + 1) % n]);
+        for (a, b) in p.pts.iter().zip(p.pts[1..].iter().chain(&p.pts[..1])) {
             if a.y != b.y && a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite() {
                 push(Seg { x0: a.x, y0: a.y, x1: b.x, y1: b.y });
             }
         }
     }
 
-    // Counting sort of the segments into their cells.
-    counts.clear();
-    counts.resize(ncell + 1, 0);
-    for (c, _) in pairs.iter() {
-        counts[*c as usize + 1] += 1;
-    }
-    for i in 0..ncell {
-        counts[i + 1] += counts[i];
+    // Each cursor starts at the first segment for its cell. Advancing it
+    // during the stable scatter leaves the end offsets for the cell records.
+    let mut next = 0;
+    for cursor in &mut counts[1..] {
+        let count = *cursor;
+        *cursor = next;
+        next += count;
     }
     let seg_base = out.segs.len() as u32;
     out.segs.resize(out.segs.len() + pairs.len(), [0.0; 4]);
-    fill.clear();
-    fill.extend_from_slice(counts);
-    for (c, s) in pairs.iter() {
-        let at = fill[*c as usize];
-        fill[*c as usize] += 1;
-        out.segs[(seg_base + at) as usize] = [s.x0 as f32, s.y0 as f32, s.x1 as f32, s.y1 as f32];
+    for &(cell, endpoints) in pairs.iter() {
+        let cursor = &mut counts[cell as usize + 1];
+        out.segs[(seg_base + *cursor) as usize] = endpoints;
+        *cursor += 1;
     }
 
     let first = out.cells.len() as u32;
@@ -195,9 +256,10 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
         row.fill(0.0);
         for col in 0..cols {
             let d = ((band * (cols + 1) + col) * CELL_H) as usize;
+            let change = &delta[d..d + CELL_H as usize];
             let mut any = false;
-            for (r, v) in row.iter_mut().enumerate() {
-                *v += delta[d + r];
+            for (v, add) in row.iter_mut().zip(change) {
+                *v += *add;
                 any |= v.abs() > 1e-6;
             }
             let backdrop = if any {
@@ -208,7 +270,7 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
                 NONE
             };
             let i = (band * cols + col) as usize;
-            out.cells.push(CellRec { seg_off: seg_base + counts[i], seg_count: counts[i + 1] - counts[i], backdrop, pad: 0 });
+            out.cells.push(CellRec { seg_off: seg_base + counts[i], seg_count: counts[i + 1] - counts[i], backdrop, rows: NONE });
         }
     }
     Some(Grid { x0: area.x0, y0: area.y0, cols: cols as u32, rows: rows as u32, first, area })
@@ -218,6 +280,61 @@ pub fn bin(polys: &[Poly], region: IRect, all: bool, out: &mut Data) -> Option<G
 mod tests {
     use super::*;
     use overlay_core::geom::pt;
+
+    #[test]
+    fn row_masks_include_both_directions_and_all_32_bits() {
+        let mut data = Data::default();
+        data.segs = vec![[0., 22., 1., 23.]; 33];
+        data.segs[0] = [0., 21.5, 1., 20.];
+        data.segs[31] = [0., 20.75, 1., 22.25];
+        data.cells.push(CellRec { seg_off: 0, seg_count: 32, backdrop: NONE, rows: NONE });
+        data.words.push(123);
+        index_rows(&mut data, 0, 20);
+        assert_eq!(data.cells[0].rows, 1);
+        assert_eq!(&data.words[1..5], &[0x80000001, 0x80000001, 0xfffffffe, 0]);
+        data.cells.push(CellRec { seg_off: 0, seg_count: 33, backdrop: NONE, rows: NONE });
+        index_rows(&mut data, 1, 20);
+        assert_eq!(data.cells[1].rows, NONE);
+    }
+
+    #[test]
+    fn edge_masks_match_scanline_intersections_at_cell_boundaries() {
+        let mut data = Data::default();
+        let top = -7;
+        for lo in -2..=CELL_H + 1 {
+            for hi in lo..=CELL_H + 2 {
+                let a = (top + lo) as f32;
+                let b = (top + hi) as f32;
+                data.segs = vec![[0., a, 1., b], [1., b, 0., a], [0., a + 0.25, 1., b + 0.5], [1., b - 0.5, 0., a - 0.75]];
+                data.cells = vec![CellRec { seg_off: 0, seg_count: 4, backdrop: NONE, rows: NONE }];
+                data.words.clear();
+                index_rows(&mut data, 0, top);
+                for (r, &bits) in data.words.iter().enumerate() {
+                    let y = (top + r as i32) as f32;
+                    for (i, &[_, start, _, end]) in data.segs.iter().enumerate() {
+                        let overlaps = start.min(end) < y + 1.0 && start.max(end) > y;
+                        assert_eq!(bits & (1 << i) != 0, overlaps, "edge {start}..{end} at {y}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backdrop_keeps_fractional_end_rows_across_bands_in_both_directions() {
+        for (top, bottom) in [(-2.75, -2.25), (-2.25, -1.75), (-2.75, 13.0), (-2.5, 32.75)] {
+            let mut rect = poly(&[(0., top), (97., top), (97., bottom), (0., bottom)]);
+            for _ in 0..2 {
+                let mut data = Data::default();
+                let grid = bin(std::slice::from_ref(&rect), IRect::new(-4, -3, 100, 36), true, &mut data).unwrap();
+                for y in -3..36 {
+                    let height = (bottom.min(y as f64 + 1.0) - top.max(y as f64)).max(0.0);
+                    assert_eq!(coverage(&data, &grid, 46, y), height as f32);
+                }
+                rect.pts.reverse();
+            }
+        }
+    }
 
     /// Coverage of pixel (px, py) as the shader works it out.
     fn coverage(d: &Data, g: &Grid, px: i32, py: i32) -> f32 {

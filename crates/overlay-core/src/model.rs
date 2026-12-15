@@ -219,8 +219,8 @@ impl Model {
         let info = media.info();
         Model {
             deck: Deck::new(media),
+            analyzer: Analyzer::with_spectrum(audio.spectrum()),
             audio,
-            analyzer: Analyzer::new(),
             place: Place::from_time_zone(),
             flags: Rc::new(FeatureFlags::new(Rc::new(MemoryPreferences::new()))),
             t: 0.0,
@@ -296,13 +296,7 @@ impl Model {
         // The track, as the player last reported it. With built-in art only, its cover is never drawn
         // anywhere (record, picture disc, menu bar, tab): they all fall back to our default cover.
         self.has_track = self.deck.media.has_track();
-        let mut latest = self.deck.media.info();
-        if self.builtin_art {
-            latest.artwork = None;
-        }
-        if !latest.same_as(&self.info) {
-            self.info = latest;
-        }
+        self.deck.media.refresh_info(&mut self.info, self.builtin_art);
 
         // Light: real sky, or a whole day squeezed into 40 seconds.
         if self.day_cycle_preview {

@@ -10,6 +10,8 @@
 
 pub mod canvas;
 pub mod compose;
+pub mod flatten;
+pub mod stroke;
 pub mod icon;
 pub mod menubar;
 pub mod paint;
@@ -20,3 +22,5 @@ pub mod sketch;
 pub use canvas::{fit_text, Canvas, Font, FontFamily, Image, TextMetrics};
 pub use compose::{Compositor, FlatCompositor, LayerSpec, Response, Transform3D, View, ViewEvent};
 pub use paint::{even_stops, sampled_stops, stop, Affine, BlendMode, Color, CustomPaint, DreamMaterial, Material, SpanShader, VinylMaterial, VINYL_CHANNELS, FillRule, LineCap, LineJoin, Paint, Path, PathEl, Shadow, Stop, StrokeStyle};
+
+mod premultiply;

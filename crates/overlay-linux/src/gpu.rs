@@ -274,7 +274,7 @@ impl Gpu {
 /// Premultiplied RGBA pixels as a GTK texture.
 pub fn memory_texture(img: Image) -> gdk::Texture {
     let (w, h) = (img.width, img.height);
-    let bytes = std::sync::Arc::try_unwrap(img.pixels).unwrap_or_else(|p| p.as_ref().clone());
+    let bytes = std::sync::Arc::unwrap_or_clone(img.pixels).into_owned();
     gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8Premultiplied, &glib::Bytes::from_owned(bytes), w as usize * 4).upcast()
 }
 

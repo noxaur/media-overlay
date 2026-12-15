@@ -20,20 +20,22 @@ struct Plate {
 
 impl Plate {
     // Three texels per Blender drawing unit. Origin is relative to the spindle.
-    fn new(bytes: &[u8], left: f64, top: f64) -> Self {
-        let image = Image::decode(bytes).expect("embedded Solstice plate");
+    fn new(bytes: &'static [u8], left: f64, top: f64) -> Self {
+        let width = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        let height = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        let image = Image::with_pixels(width, height, std::borrow::Cow::Borrowed(&bytes[8..]));
         let rect = Rect::new(left * U, -top * U, image.width as f64 * U / 3.0, image.height as f64 * U / 3.0);
         Self { image, rect }
     }
 }
 
-static DRIVE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/drive.png"), -225., 242.));
-static CRADLE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/cradle.png"), -144., 263.));
-static CABINET: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/cabinet.png"), -144., 263.));
+static DRIVE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/drive.rgba")), -225., 242.));
+static CRADLE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/cradle.rgba")), -144., 263.));
+static CABINET: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/cabinet.rgba")), -144., 263.));
 static HUB: LazyLock<Plate> = LazyLock::new(|| {
-    Plate::new(include_bytes!("../../../../../assets/solstice/hub.png"), t::PULLEY_ALONG / U - 7., t::PULLEY_OUT / U + 7.)
+    Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/hub.rgba")), t::PULLEY_ALONG / U - 7., t::PULLEY_OUT / U + 7.)
 });
-static ARM: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/arm.png"), -120., 225.));
+static ARM: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/arm.rgba")), -120., 225.));
 
 #[derive(Clone, Copy)]
 pub enum Part {
@@ -211,5 +213,21 @@ impl Part {
             }
         };
         renderer.mesh_layer(&solid, geometry, center, U, &mut |c| super::at_center(c, center, |c| self.paint(c, m)));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn embedded_plates_match_the_original_png_pixels() {
+    for (plate, png) in [
+        (&*DRIVE, &include_bytes!("../../../../../assets/solstice/drive.png")[..]),
+        (&*CRADLE, &include_bytes!("../../../../../assets/solstice/cradle.png")[..]),
+        (&*CABINET, &include_bytes!("../../../../../assets/solstice/cabinet.png")[..]),
+        (&*HUB, &include_bytes!("../../../../../assets/solstice/hub.png")[..]),
+        (&*ARM, &include_bytes!("../../../../../assets/solstice/arm.png")[..]),
+    ] {
+        let expected = Image::decode(png).unwrap();
+        assert_eq!((plate.image.width, plate.image.height), (expected.width, expected.height));
+        assert!(plate.image.pixels == expected.pixels);
     }
 }

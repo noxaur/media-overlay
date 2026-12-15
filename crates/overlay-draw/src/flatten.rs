@@ -1,7 +1,7 @@
 //! Curves to straight lines: paths become polylines close enough to the curve that no pixel can tell.
 
 use overlay_core::geom::{pt, Point};
-use overlay_draw::{Affine, Path, PathEl};
+use crate::{Affine, Path, PathEl};
 
 /// One subpath as straight segments.
 #[derive(Clone, Debug, Default)]

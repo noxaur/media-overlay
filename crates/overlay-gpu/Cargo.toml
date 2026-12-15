@@ -17,3 +17,8 @@ bytemuck = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3"
+objc2-io-surface = "0.3"
+objc2-core-graphics = "0.3"

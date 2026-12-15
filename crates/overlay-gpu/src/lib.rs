@@ -12,22 +12,25 @@
 //! - `frame` turns a frame's recording into one command buffer; `device`, `mem`, `pipes` and `cache`
 //!   are the Vulkan plumbing.
 //!
-//! Nothing here depends on a windowing system: the renderer hands back finished pixels, or on Linux, for
-//! speed, a DMA-BUF the system can show without a copy (`dmabuf`).
+//! The renderer returns pixels or a shared image (IOSurface on macOS, DMA-BUF on Linux).
 
 mod cache;
 mod canvas;
 mod cells;
 mod device;
-mod flatten;
+use overlay_draw::flatten;
 mod frame;
 mod irect;
+#[cfg(target_os = "macos")]
+mod iosurface;
+#[cfg(target_os = "macos")]
+pub use iosurface::SurfaceFrame;
 mod mem;
 mod mesh;
 mod perf;
 mod pipes;
 mod renderer;
-mod stroke;
+use overlay_draw::stroke;
 
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
