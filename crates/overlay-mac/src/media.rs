@@ -298,6 +298,10 @@ impl MediaController for MediaRemoteMedia {
         }
     }
 
+    fn is_spotify(&self) -> bool {
+        self.inner.spotify.get()
+    }
+
     fn can_toggle_like(&self) -> bool {
         if !self.inner.spotify.get() || self.inner.pid.get() <= 0 || !self.has_track() || self.trouble().is_some() {
             return false;
@@ -352,9 +356,16 @@ impl MediaController for MediaRemoteMedia {
         if pid <= 0 {
             return;
         }
-        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-            app.activateWithOptions(NSApplicationActivationOptions::empty());
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return };
+        // Activating alone leaves a player whose window was closed (Spotify keeps playing) without one.
+        // `open` sends the reopen event that brings the window back, like clicking the Dock icon.
+        if let Some(bundle) = app.bundleIdentifier() {
+            if let Ok(mut child) = Command::new("/usr/bin/open").args(["-b", &bundle.to_string()]).spawn() {
+                std::thread::spawn(move || child.wait());
+                return;
+            }
         }
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
     }
 }
 
@@ -397,7 +408,9 @@ fn spotify_updates_the_vinyl_across_track_changes_and_pause() {
             }
         }
     }
-    let keys = |model: &Model| {
+    let keys = |model: &mut Model| {
+        // The model relights the record from the real sky as it ticks; hold the light still so only the track changes keys.
+        model.light = overlay_core::Lighting::default();
         let mut keys = RecordKeys::default();
         overlay_draw::scene::draw_overlay(model, &mut keys, overlay_core::platform::window_size());
         [keys.0["record-print"], keys.0["record-label"]]
@@ -421,13 +434,13 @@ fn spotify_updates_the_vinyl_across_track_changes_and_pause() {
     assert!(media.inner.spotify.get());
     assert!(model.disc_angle > 0.0);
     assert_eq!(model.info.artist, "Artist");
-    let first = keys(&model);
+    let first = keys(&mut model);
     let inner_groove = model.arm_travel.x;
     let cover = model.info.artwork.clone().unwrap();
     song.as_object_mut().unwrap().remove("artwork");
     update(&mut model, &song);
     assert!(Rc::ptr_eq(&cover, model.info.artwork.as_ref().unwrap()));
-    assert_eq!(first, keys(&model));
+    assert_eq!(first, keys(&mut model));
 
     song["title"] = json!("Second");
     song["elapsed"] = Value::Null;
@@ -436,14 +449,14 @@ fn spotify_updates_the_vinyl_across_track_changes_and_pause() {
     assert_eq!(model.info.title, "Second");
     assert_eq!(model.deck.position(), 0.0);
     assert!(model.arm_travel.x > inner_groove);
-    let second = keys(&model);
+    let second = keys(&mut model);
     assert_ne!(first[1], second[1]);
     let stopped = model.disc_angle;
     song["artwork"] = json!("");
     update(&mut model, &song);
     assert!((model.disc_angle - stopped).abs() < 0.001);
     assert!(model.info.artwork.is_none());
-    let cleared = keys(&model);
+    let cleared = keys(&mut model);
     assert_ne!(second[0], cleared[0]);
     assert_ne!(second[1], cleared[1]);
 

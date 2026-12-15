@@ -594,6 +594,7 @@ mod tests {
         for (parent, child) in [
             (FeatureFlag::VINYL, FeatureFlag::PICTURE_DISC),
             (FeatureFlag::VINYL, FeatureFlag::SPOTIFY_HEART),
+            (FeatureFlag::VINYL, FeatureFlag::SPOTIFY_BUTTON),
             (FeatureFlag::MENUBAR_CARD, FeatureFlag::LIQUID_GLASS),
         ] {
             v.flags.set(parent, false);
