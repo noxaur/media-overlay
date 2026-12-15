@@ -7,7 +7,7 @@
 //! is covered by the nonzero rule.
 
 use overlay_core::geom::{pt, Point};
-use crate::{LineCap, LineJoin, StrokeStyle};
+use overlay_draw::{LineCap, LineJoin, StrokeStyle};
 
 use crate::flatten::Poly;
 

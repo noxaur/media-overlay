@@ -1059,7 +1059,3 @@ fn plane_clip_accounts_for_texture_border_density_and_minification() {
     let small = spec.transform(Transform3D::scale(0.1, 0.1));
     assert_eq!(projected_clip(&small, ink, 3., 2.), None);
 }
-
-#[cfg(all(test, target_os = "macos"))]
-#[path = "burst_probe.rs"]
-mod burst_probe;

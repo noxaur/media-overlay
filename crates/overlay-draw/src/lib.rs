@@ -10,8 +10,6 @@
 
 pub mod canvas;
 pub mod compose;
-pub mod flatten;
-pub mod stroke;
 pub mod icon;
 pub mod menubar;
 pub mod paint;

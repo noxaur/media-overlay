@@ -763,7 +763,3 @@ impl Drop for Encoder {
         }
     }
 }
-
-#[cfg(all(test, target_os = "macos"))]
-#[path = "submission_probe.rs"]
-mod submission_probe;

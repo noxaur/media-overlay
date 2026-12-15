@@ -13,16 +13,10 @@ path = "src/main.rs"
 [dependencies]
 overlay-core.workspace = true
 overlay-draw.workspace = true
-overlay-gpu = { path = "../overlay-gpu", optional = true }
-
-[features]
-default = ["vulkan"]
-vulkan = ["dep:overlay-gpu", "overlay-mac/vulkan"]
-software-mac = ["dep:overlay-raster", "overlay-mac/software-mac"]
+overlay-gpu = { path = "../overlay-gpu" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-overlay-raster = { path = "../overlay-raster", optional = true }
-overlay-mac = { path = "../overlay-mac", default-features = false }
+overlay-mac = { path = "../overlay-mac" }
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 

@@ -3,16 +3,17 @@
 
 use std::rc::Rc;
 
-use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
 use overlay_core::platform::window_size;
 use overlay_core::{FeatureFlag, OutputVolume, OverlaySurface as _, Platform as _};
 use overlay_draw::scene::draw_overlay;
 use overlay_draw::settings::SettingsView;
-#[cfg(not(feature = "software-mac"))]
 use overlay_gpu::{Output, Presented, Renderer};
 use overlay_mac::{MacPlatform, MacSurface, SystemVolume, ViewOf};
 
-use crate::common::{after, flag, fresh_model, new_model, new_slot, read, redraw_settings_on_change, start_controller, Card, Icon};
+use crate::common::{
+    after, flag, fresh_model, new_model, new_slot, read, redraw_settings_on_change, start_controller, Card, Icon,
+};
 
 pub fn main() {
     if let Some(path) = after("--render-icon") {
@@ -35,7 +36,6 @@ pub fn main() {
 }
 
 /// The renderer for drawing to files, or the reason there is none (and the process ends).
-#[cfg(not(feature = "software-mac"))]
 fn renderer() -> Renderer {
     Renderer::new().unwrap_or_else(|e| {
         eprintln!("media-overlay: can't draw without a GPU: {e}");
@@ -46,28 +46,11 @@ fn renderer() -> Renderer {
 /// The 1024 px app icon, drawn by the same code as the rest of the app.
 fn render_icon(path: &str) {
     let size = 1024.0;
-    #[cfg(feature = "software-mac")]
-    let img = {
-        let mut canvas = overlay_raster::RasterCanvas::new(size, size, 1.);
-        overlay_draw::icon::draw_app_icon(&mut canvas, size);
-        canvas.into_image()
-    };
-    #[cfg(not(feature = "software-mac"))]
-    let img = renderer()
-        .render_image(size, size, 1.0, |c| overlay_draw::icon::draw_app_icon(c, size))
-        .expect("draw the icon");
+    let img = renderer().render_image(size, size, 1.0, |c| overlay_draw::icon::draw_app_icon(c, size)).expect("draw the icon");
     img.write_png(std::path::Path::new(path)).expect("write the icon");
 }
 
 /// A default model ticked a few frames, composited as the overlay shows it: for headless checks of the scenes.
-#[cfg(feature = "software-mac")]
-fn render_scene(path: &str) {
-    overlay_mac::snapshot(&fresh_model(), 2.)
-        .write_png(std::path::Path::new(path))
-        .expect("write the scene");
-}
-
-#[cfg(not(feature = "software-mac"))]
 fn render_scene(path: &str) {
     let model = fresh_model();
     let size = window_size();
@@ -89,7 +72,6 @@ fn run() {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
     // Everything is drawn on the GPU: without one there is nothing to show, so say so and stop.
-    #[cfg(not(feature = "software-mac"))]
     match overlay_mac::start_renderer() {
         Ok(gpu) => {
             if std::env::var_os("MO_DEBUG").is_some() || std::env::var_os("MO_FRAME_STATS").is_some() {
@@ -98,10 +80,7 @@ fn run() {
         }
         Err(e) => {
             eprintln!("media-overlay: can't draw without a GPU: {e}");
-            overlay_mac::alert(
-                "Media Overlay can't start",
-                &format!("It draws with the GPU (Vulkan, through MoltenVK), and none could be used:\n\n{e}"),
-            );
+            overlay_mac::alert("Media Overlay can't start", &format!("It draws with the GPU (Vulkan, through MoltenVK), and none could be used:\n\n{e}"));
             return;
         }
     }

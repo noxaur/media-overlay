@@ -210,12 +210,6 @@ pub trait Compositor {
     /// `draw` paints the layer in scene coordinates (not relative to `bounds`).
     fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas));
 
-    /// A steadily turning plane. The regular transform includes the current
-    /// rotation, so renderers without a separate animation clock draw it directly.
-    fn spinning_layer(&mut self, spec: &LayerSpec, _pose: Transform3D, _angle: f64, _speed: f64, draw: &mut dyn FnMut(&mut dyn Canvas)) {
-        self.layer(spec, draw);
-    }
-
     /// A layer that is nothing but solid shapes, filled in order (non-zero winding), in scene coordinates.
     /// Core Animation fills outlines itself, so a compositor built on it can hand them over instead of
     /// drawing pixels and uploading them every frame; the default draws them like any other layer.

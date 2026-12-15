@@ -6,16 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[features]
-default = ["vulkan"]
-vulkan = ["dep:overlay-gpu"]
-software-mac = ["dep:overlay-raster"]
-
 [target.'cfg(target_os = "macos")'.dependencies]
-overlay-raster = { path = "../overlay-raster", optional = true }
 overlay-core.workspace = true
 overlay-draw.workspace = true
-overlay-gpu = { path = "../overlay-gpu", optional = true }
+overlay-gpu = { path = "../overlay-gpu" }
 libc.workspace = true
 objc2 = "0.6"
 block2 = "0.6"

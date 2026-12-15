@@ -41,63 +41,20 @@ python3 -B -m unittest discover -s scripts -p test_usage.py
 
 Compare runs with the same scale, display, artwork, playback state and interaction. Measure the floating record, tucked tab and menu bar separately. Include track changes, hover, winding, docking and opening settings. To investigate short spikes, repeat with `--interval 0.1`. Percentiles describe the chosen windows and cannot rule out shorter spikes.
 
-CPU percentages use one core as 100%. CPU and physical footprint include child processes. The sampler reports the app's lifetime memory peak separately, including startup, in decimal MB. GPU percentages use AGX client time over elapsed time. The sampler reads IOKit directly and timestamps the midpoint of each registry read. Missing or discontinuous readings produce `null` for the full maximum. The report also includes the number of valid windows and the maximum over those windows. Shorter windows help find bursts, though a sample can still average out shorter spikes. AGX client accounting and the Metal command buffer execution interval measure different things. The one-pixel control prints the latter separately using GPUStartTime and GPUEndTime. WindowServer's counter includes the entire desktop and cannot isolate this app's contribution. The report makes no automatic budget verdict.
+CPU percentages use one core as 100%. CPU and physical footprint include child processes. The sampler reports the app's lifetime memory peak separately, including startup, in decimal MB. GPU percentages use AGX client time over elapsed time. The sampler reads IOKit directly and timestamps the midpoint of each registry read. Missing or discontinuous readings produce `null` for the full maximum. The report also includes the number of valid windows and the maximum over those windows. Shorter windows help find bursts, though a sample can still average out shorter spikes. AGX client accounting and the Metal command buffer execution interval measure different things. WindowServer's counter includes the entire desktop and cannot isolate this app's contribution. The report makes no automatic budget verdict.
 
 For a fixed workload on macOS, run the scene example with an animated waveform, a rotating picture disc and the same lighting on every run. It draws 3,600 frames at 60 Hz into shared surfaces. This isolates the renderer and excludes the audio tap, playback bridge and app UI.
 
 ```sh
 cargo build --release -p overlay-gpu --example scene
-MO_CUE=0.38 MO_PICTURE=1 MO_FLAG_vinyl=1 target/release/examples/scene --bench-steady &
+MO_CUE=0.38 MO_PICTURE=1 MO_FLAG_vinyl=1 target/release/examples/scene --bench-motion &
 pid=$!
 sleep 3
-python3 scripts/usage.py "$pid" --samples 40 > steady.json
+python3 scripts/usage.py "$pid" --samples 52 > motion.json
 wait "$pid"
 ```
 
-Use `--bench-motion` for the same test at the app’s 12 rpm with the tilt drift used by the damage probe. The older `--bench-steady` fixture retains its 1.8-second rotation and fixed tilt for historical comparisons. Both count frames completed after their 60 Hz deadline following one second of warmup. These are offscreen completion times. They do not measure when a frame reaches the screen.
-
-### Isolating submission and changed pixels
-
-The offscreen damage probe compares adjacent full-resolution RGBA frames over two seconds per motion pattern at 60 Hz. It also checks that repeating each initial frame produces no submission. A 32×32 tile counts as occupied if it contains visible pixels in either frame or any byte changes. The changed fraction assumes perfect knowledge of the finished pixels. Real damage tracking may need to redraw additional tiles. The tilt case uses the model’s drift equations with fixed edge lean and synthetic audio. These readbacks measure differences, not frame time.
-
-```sh
-MO_CUE=0.38 MO_PICTURE=1 MO_FLAG_vinyl=1 cargo run --release -p overlay-gpu --example scene -- --damage
-```
-
-On macOS the ignored replay test runs for 120 seconds. It records one Vulkan clear once and resubmits the same command buffer at 60 Hz. The fence is checked at the next tick. No scene, window, audio, readback or presentation runs. Set `MO_PROBE_SIDE=0` for the same wakeups without submission, `1` for one pixel or `640` for a larger square. Sample the test executable directly so Cargo and build scripts are excluded.
-
-```sh
-probe=$(cargo test --release -p overlay-gpu --lib --no-run --message-format=json |
-  python3 -c 'import json,sys; print(next(x["executable"] for x in map(json.loads,sys.stdin) if x.get("executable")))')
-MO_PROBE_SIDE=1 "$probe" --ignored --nocapture replay_clear &
-pid=$!
-sleep 2
-python3 scripts/usage.py "$pid" --samples 105 > replay.json
-wait "$pid"
-```
-
-This control isolates the cost of a submission with the current driver and pacing. It cannot establish a universal minimum across renderers, devices or power states.
-
-### Retained animation experiments
-
-Both experiments below are offscreen. They do not select a different renderer for the app.
-
-The [cycle probe](../../crates/overlay-gpu/examples/replay_probe.rs) isolates the record and pulley in a 2× mounted scene at 60 Hz with fixed lighting, fixed controls and the halo hidden. At 12 rpm the record repeats every 300 frames and the pulley every 33. The probe identifies changing horizontal runs, separates the two periods, writes a new file and compares replay against the renderer over their entire 3,300-frame joint cycle. It then varies the surface normal to count stale frames.
-
-The [Core Animation probe](../../scripts/retained_cycle.m) packs eight-row bands into tall images. Each layer selects its own frame with a discrete contents rectangle. The verification mode selects all rectangles explicitly and compares the resulting offscreen RGBA to the Rust replay. Without the verification flag the program installs animations on a detached layer tree for 45 seconds. That mode measures storage and setup only. It cannot tell whether WindowServer displays frames at the intended cadence or meets a GPU budget. The two processes run separately, so neither measures total app memory or the cost of building the cache while displaying it.
-
-```sh
-lab=$(mktemp -d)
-MO_CUE=0.38 MO_PICTURE=1 MO_FLAG_vinyl=1 cargo run --locked --release -p overlay-gpu --example replay_probe -- "$lab/record.bin"
-clang -O3 -fobjc-arc -framework Foundation -framework QuartzCore -framework CoreGraphics scripts/retained_cycle.m -o "$lab/retained"
-"$lab/retained" "$lab/record.bin" --verify
-```
-
-The [burst probe](../../crates/overlay-gpu/src/burst_probe.rs) records one to five full depth-tested frames into a single submission. Each output has an independent IOSurface lease. Set `MO_COMPARE=1` to compare frames with full pixel readback. Omit it to pace surface handoff at 60 Hz. The synthetic waveform and tilt are known in advance. A live tap cannot supply those future samples, so the numbers are optimistic.
-
-```sh
-MO_CUE=0.38 MO_PICTURE=1 MO_FLAG_vinyl=1 MO_COMPARE=1 MO_SYNTHETIC=1 MO_BURST=4 cargo test --locked --release -p overlay-gpu --lib burst_probe -- --ignored --nocapture
-```
+The disc turns at 12 rpm with natural tilt drift. The example counts late frames after one second of warmup. These are offscreen completion times.
 
 Opaque triangles keep their draw order, disable blending and use early depth tests. Acrylic fragments can be discarded and must pass the shader before writing depth. Both variants keep the same shading calculations as pixel readback. Compiling out the acrylic branch changed a solid pixel by one green level at 3.1× on an Apple M4.
 
@@ -107,76 +64,15 @@ On macOS, compare each byte of the shared surface with the full pixel readback f
 cargo test --locked --release -p overlay-gpu --test scene shared_surfaces_match_a_full_turn -- --ignored
 ```
 
-The build rasterizes the default 512×512 mesh gradient once. This saves an 8 MiB floating-point scratch buffer on first use and adds 1 MiB of file-backed pixels. The build converts the five deck PNGs into premultiplied RGBA with the same conversion the runtime uses for cover art. Their pages are file-backed and reclaimable after upload. This increases the uncompressed executable size.
+The build rasterizes the default 512×512 mesh gradient once. This saves an 8 MiB floating-point scratch buffer on first use and adds 1 MiB of file-backed pixels. The build converts the deck PNGs into premultiplied RGBA with the same conversion the runtime uses for cover art. Their pages are file-backed and reclaimable after upload. This increases the uncompressed executable size.
 
-A zoom change drops the previous scale's scratch images and attachments before allocating their replacements. White blur masks use one 16-bit float channel where supported. To measure renderer memory while zooming on a 2× Mac, run this fixed scene from 50% through 200% and back. The example retains the preceding frame until its replacement is ready.
-
-```sh
-cargo build --release -p overlay-gpu --example scene
-MO_CUE=0.38 MO_PICTURE=1 MO_FLAG_vinyl=1 /usr/bin/time -l target/release/examples/scene --bench-resize
-```
-
-### Isolate macOS costs
-
-These controls are separate from the app measurements. The Rust example accepts `app`, `clock`, `audio`, `media`, `gpu` or `combined`. The combined case starts the real audio tap and media bridge, initializes Vulkan and runs an empty display callback. It never draws. The independent Metal control clears a single pixel 60 times per second and reports each 600 submissions. Run one at a time and sample its PID from another terminal.
-
-```sh
-cargo build --release -p mediaremote-bridge
-MO_BRIDGE_DYLIB="$PWD/target/release/libmediaremote_bridge.dylib" cargo run --release -p media-overlay --example component_cost -- combined
-```
-
-```sh
-clang -O3 -fobjc-arc -framework Foundation -framework Metal scripts/metal_clear.m -o target/metal-clear
-target/metal-clear
-```
-
-The native visualizer example draws just the live audio outlines using two Core Animation shape layers, with no Vulkan renderer. It uses the app’s process tap, playback bridge, model and display clock. Sample it separately to estimate the cost of changing live vector paths. This control omits the deck, player controls and other windows. Core Animation can attribute rendering to WindowServer, so an absent GPU counter is inconclusive.
-
-```sh
-cargo build --release -p mediaremote-bridge
-MO_BRIDGE_DYLIB="$PWD/target/release/libmediaremote_bridge.dylib" cargo run --release -p overlay-mac --example native_visualizer
-```
+A zoom change drops the previous scale's scratch images and attachments before allocating their replacements. White blur masks use one 16-bit float channel where supported.
 
 ### Live audio outlines
 
 The macOS capture adapter supplies a reusable Accelerate real transform. The analyzer still uses the same 2,048 samples, periodic Hann window, RMS summation, waveform, band ranges and smoothing. If setup fails, it uses the portable FFT. The transform runs on the frame thread and does no work on silent windows.
 
-Both backends use the same two 281-point strokes. The scene reuses their point and outline buffers, recalculates the spectrum and waveform from the current analyzer values, and advances each angular sample by complex multiplication. Every 64 samples it recomputes the angle directly to limit drift. The spectrum uses a 24 KiB table of local polynomials for the power curve. Near zero or when the error bound could change the selected band or its 32-bit interpolation weight, it evaluates the original power function directly. The macOS shape path submits each closed polygon to Core Graphics in one call.
-
-### Run the experimental macOS software renderer
-
-Build with the default features disabled to exclude the Vulkan backend and MoltenVK. The app still uses Core Animation for window compositing. The CPU draws the indexed Solstice meshes into four-sample depth and colour buffers. Core Animation retains the projected hardware, printed record, lighting, label, shadows and two live shape paths. Exact mesh reuse requires matching geometry, transform, scale, content and every preceding depth-writing layer. On a cache miss, the renderer clears only the previously touched horizontal span of each depth row and restores any matching prefix before drawing the remaining meshes.
-
-The software vinyl shader caches the light-independent groove samples of horizontal spans, keyed by album, pixel step, span start and length. It recomputes highlights, colour and opacity from the current light. Short edge spans and rotated spans use the same equations directly.
-
-Once the motor settles at 12 rpm, the record print and label share one Core Animation start time. Each layer rotates around the spindle inside a holder that supplies the current perspective. The model continues tracking the angle for input. Pause, grip and acceleration use the model transform directly, as do snapshots. The display clock still drives live audio, the hardware pose, lighting and hit testing. This optimization only removes the per-frame rotation updates for the two planes.
-
-```sh
-cargo build --release --no-default-features --features software-mac -p media-overlay -p mediaremote-bridge
-MO_FRAME_STATS=1 target/release/MediaOverlay &
-overlay_pid=$!
-sleep 3
-python3 scripts/usage.py "$overlay_pid" --samples 105
-kill "$overlay_pid"
-```
-
-Measure the complete process tree. A bridge restart invalidates a run. The frame log counts app submissions, which can differ from frames presented by WindowServer. A missing process GPU counter is inconclusive. Sample WindowServer over comparable intervals with the test overlay closed and open, keeping playback and other desktop activity steady. Its counters include every window on the desktop.
-
-To isolate changing hardware geometry, run the following probe. It checks that all six meshes render, fingerprints their pixels and projected bounds at 100 poses across four scales, then times 300 changing poses at 2× without hashing. Compare the output files from two revisions on the same machine and Rust toolchain. Timing goes to stderr. This probe omits the audio path, flat layers, window presentation and display pacing. Measure the app separately for resource budgets.
-
-```sh
-MO_FLAG_vinyl=1 MO_CUE=0.38 MO_PICTURE=1 cargo run --release -p overlay-mac --no-default-features --features software-mac --example mesh_motion > target/mesh-motion.txt
-```
-
-The two screenshot examples share a scene fixture. Run these commands in the same shell to compare a tilted picture disc.
-
-```sh
-export MO_FLAG_vinyl=1 MO_CUE=0.38 MO_PICTURE=1 MO_TILT=23,-12 MO_SCALE=2
-cargo run --release -p overlay-gpu --example scene -- target/reference
-cargo run --release -p overlay-mac --no-default-features --features software-mac --example software_scene -- target/software.png
-```
-
-The software path remains experimental. Its 8-bit layer textures, texture filtering and Core Animation compositing can change antialiasing and shading. Core Animation's offscreen capture also has limited support for perspective transforms. The software Dream pressing uses the raster fallback and lacks the full animated material effects. Keep the default renderer for visual fidelity.
+The halo uses two 281-point strokes. The scene reuses their point and outline buffers, recalculates the spectrum and waveform from the current analyzer values, and advances each angular sample by complex multiplication. Every 64 samples it recomputes the angle directly to limit drift. The spectrum uses a 24 KiB table of local polynomials for the power curve. Near zero or when the error bound could change the selected band or its 32-bit interpolation weight, it evaluates the original power function directly.
 
 ## Update the model
 

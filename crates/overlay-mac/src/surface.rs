@@ -138,7 +138,6 @@ impl MacSurface {
         panel.setContentView(Some(&view));
         let layers = std::rc::Rc::new(RefCell::new(LayerCompositor::new(root)));
         // Pictures the GPU finishes between frames go straight to the layers.
-        #[cfg(not(feature = "software-mac"))]
         crate::draw::set_overlay(std::rc::Rc::downgrade(&layers));
         MacSurface { panel, view, layers, size: ns, zoom: Cell::new(1.0) }
     }
@@ -206,7 +205,6 @@ impl OverlaySurface for MacSurface {
     fn hide(&self) {
         self.panel.orderOut(None);
         self.layers.borrow_mut().clear();
-        #[cfg(not(feature = "software-mac"))]
         crate::draw::release_scene();
     }
 

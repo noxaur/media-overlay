@@ -1007,7 +1007,6 @@ dependencies = [
  "overlay-gpu",
  "overlay-linux",
  "overlay-mac",
- "overlay-raster",
 ]
 
 [[package]]
@@ -1381,17 +1380,7 @@ dependencies = [
  "overlay-core",
  "overlay-draw",
  "overlay-gpu",
- "overlay-raster",
  "serde_json",
-]
-
-[[package]]
-name = "overlay-raster"
-version = "0.1.0"
-dependencies = [
- "overlay-core",
- "overlay-draw",
- "overlay-text",
 ]
 
 [[package]]

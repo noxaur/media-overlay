@@ -18,7 +18,7 @@ mod cache;
 mod canvas;
 mod cells;
 mod device;
-use overlay_draw::flatten;
+mod flatten;
 mod frame;
 mod irect;
 #[cfg(target_os = "macos")]
@@ -30,7 +30,7 @@ mod mesh;
 mod perf;
 mod pipes;
 mod renderer;
-use overlay_draw::stroke;
+mod stroke;
 
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
