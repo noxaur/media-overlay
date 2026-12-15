@@ -282,7 +282,7 @@ impl FrameClock {
         let target = Target::new(mtm, move |link| {
             // A frame can fire inside a nested run loop (menu tracking) while another is mid-way; skip that one.
             if let (Ok(mut tick), Some(link)) = (tick.try_borrow_mut(), link.and_then(|l| l.downcast_ref::<CADisplayLink>())) {
-                crate::views::with_frame(|| {
+                crate::draw::with_frame(|| {
                     tick(link.timestamp());
                     if let Ok(after) = after.try_borrow() {
                         if let Some(f) = after.as_ref() {

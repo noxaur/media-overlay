@@ -18,7 +18,6 @@ mod status_item;
 mod status_panel;
 mod surface;
 mod util;
-mod views;
 mod volume;
 
 pub use audio::ProcessTapAudio;

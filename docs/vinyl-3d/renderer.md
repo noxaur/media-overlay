@@ -31,30 +31,11 @@ For polygon fills, each draw instance stores the index of its coverage cell. The
 
 Live monochrome outlines use an RG16F attachment. The first channel holds premultiplied grey and the second holds alpha. The fragment shader also writes alpha for the source-over blend factor. The compositor expands the two channels back to RGBA after filtering. For a cell containing 4–32 edges, the renderer stores one bit per edge for each scanline. The shader processes the set bits in the original edge order. Denser cells keep the full edge list. Coloured paths, readback references and devices without the required filtering and blending use the general RGBA path.
 
-To measure a running release build, use its PID with the [macOS sampler](../../scripts/usage.py). It leaves playback, preferences and processes alone.
+To measure offscreen frame pacing, run a 60-second motion test at 2×. It animates the waveform, tilt and 12 rpm picture disc. The example counts late frames after a one-second warmup. It excludes live capture, the bridge and window presentation.
 
 ```sh
-python3 scripts/usage.py "$pid" --samples 120 > usage.json
-python3 scripts/usage.py "$pid" --interval 0.1 --samples 1000 > spikes.json
-python3 -B -m unittest discover -s scripts -p test_usage.py
+MO_CUE=0.38 MO_PICTURE=1 MO_FLAG_vinyl=1 cargo run --locked --release -p overlay-gpu --example scene -- --bench-motion
 ```
-
-Compare runs with the same scale, display, artwork, playback state and interaction. Measure the floating record, tucked tab and menu bar separately. Include track changes, hover, winding, docking and opening settings. To investigate short spikes, repeat with `--interval 0.1`. Percentiles describe the chosen windows and cannot rule out shorter spikes.
-
-CPU percentages use one core as 100%. CPU and physical footprint include child processes. The sampler reports the app's lifetime memory peak separately, including startup, in decimal MB. GPU percentages use AGX client time over elapsed time. The sampler reads IOKit directly and timestamps the midpoint of each registry read. Missing or discontinuous readings produce `null` for the full maximum. The report also includes the number of valid windows and the maximum over those windows. Shorter windows help find bursts, though a sample can still average out shorter spikes. AGX client accounting and the Metal command buffer execution interval measure different things. WindowServer's counter includes the entire desktop and cannot isolate this app's contribution. The report makes no automatic budget verdict.
-
-For a fixed workload on macOS, run the scene example with an animated waveform, a rotating picture disc and the same lighting on every run. It draws 3,600 frames at 60 Hz into shared surfaces. This isolates the renderer and excludes the audio tap, playback bridge and app UI.
-
-```sh
-cargo build --release -p overlay-gpu --example scene
-MO_CUE=0.38 MO_PICTURE=1 MO_FLAG_vinyl=1 target/release/examples/scene --bench-motion &
-pid=$!
-sleep 3
-python3 scripts/usage.py "$pid" --samples 52 > motion.json
-wait "$pid"
-```
-
-The disc turns at 12 rpm with natural tilt drift. The example counts late frames after one second of warmup. These are offscreen completion times.
 
 Opaque triangles keep their draw order, disable blending and use early depth tests. Acrylic fragments can be discarded and must pass the shader before writing depth. Both variants keep the same shading calculations as pixel readback. Compiling out the acrylic branch changed a solid pixel by one green level at 3.1× on an Apple M4.
 

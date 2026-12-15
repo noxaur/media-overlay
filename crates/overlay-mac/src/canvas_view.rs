@@ -166,14 +166,14 @@ impl CanvasView {
         let view: Retained<CanvasView> = unsafe { msg_send![super(this), initWithFrame: frame] };
         view.setWantsLayer(true);
         view.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay);
-        view.ivars().id.set(crate::views::register(&view));
+        view.ivars().id.set(crate::draw::register(&view));
         view.redraw();
         view
     }
 
     /// Draws the view again, with the GPU's next batch.
     pub fn redraw(&self) {
-        crate::views::request(self.ivars().id.get());
+        crate::draw::request(self.ivars().id.get());
     }
 
     pub(crate) fn content(&self) -> ContentRef {

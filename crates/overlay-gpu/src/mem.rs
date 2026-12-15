@@ -264,73 +264,50 @@ impl Texture {
         }))
     }
 
-    /// Writes level 0 from the CPU (VK_EXT_host_image_copy): no staging buffer, no transfer commands.
-    pub(crate) fn host_write(&self, pixels: &[u8]) -> bool {
-        let Some(h) = &self.gpu.host_copy else { return false };
+    /// Host transfers are synchronous. Call only for a fresh upload or after the readback fence.
+    fn host_transfer(&self) -> Option<(&ash::ext::host_image_copy::Device, vk::ImageSubresourceLayers, vk::Extent3D)> {
+        let host = self.gpu.host_copy.as_ref()?;
         assert_eq!(self.format, vk::Format::R8G8B8A8_UNORM);
-        assert_eq!(pixels.len(), self.width as usize * self.height as usize * 4);
-        // Newly allocated picture, no outstanding GPU access. Copy is synchronous.
-        unsafe {
-            let t = [vk::HostImageLayoutTransitionInfoEXT::default()
+        let old = self.layout.get();
+        if old != vk::ImageLayout::GENERAL {
+            let transition = vk::HostImageLayoutTransitionInfoEXT::default()
                 .image(self.image)
-                .old_layout(vk::ImageLayout::UNDEFINED)
+                .old_layout(old)
                 .new_layout(vk::ImageLayout::GENERAL)
-                .subresource_range(range(0, self.mips))];
-            if h.transition_image_layout(&t).is_err() {
-                return false;
-            }
-            let r = [vk::MemoryToImageCopyEXT::default()
-                .host_pointer(pixels.as_ptr().cast())
-                .image_subresource(
-                    vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(0).layer_count(1),
-                )
-                .image_extent(vk::Extent3D { width: self.width, height: self.height, depth: 1 })];
+                .subresource_range(range(0, self.mips));
+            unsafe { host.transition_image_layout(&[transition]).ok()? };
             self.layout.set(vk::ImageLayout::GENERAL);
-            if h.copy_memory_to_image(
-                &vk::CopyMemoryToImageInfoEXT::default()
-                    .dst_image(self.image)
-                    .dst_image_layout(vk::ImageLayout::GENERAL)
-                    .regions(&r),
-            )
-            .is_err()
-            {
-                return false;
-            }
         }
-        true
+        let level = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+        Some((host, level, vk::Extent3D { width: self.width, height: self.height, depth: 1 }))
     }
 
-    /// Reads level 0 to the CPU once the GPU is done with it.
+    pub(crate) fn host_write(&self, pixels: &[u8]) -> bool {
+        let Some((host, level, extent)) = self.host_transfer() else { return false };
+        assert_eq!(pixels.len(), self.width as usize * self.height as usize * 4);
+        let regions = [vk::MemoryToImageCopyEXT::default()
+            .host_pointer(pixels.as_ptr().cast())
+            .image_subresource(level)
+            .image_extent(extent)];
+        let copy = vk::CopyMemoryToImageInfoEXT::default()
+            .dst_image(self.image)
+            .dst_image_layout(vk::ImageLayout::GENERAL)
+            .regions(&regions);
+        unsafe { host.copy_memory_to_image(&copy).is_ok() }
+    }
+
     pub(crate) fn host_read(&self) -> Option<Vec<u8>> {
-        let h = self.gpu.host_copy.as_ref()?;
-        assert_eq!(self.format, vk::Format::R8G8B8A8_UNORM);
-        let mut out = vec![0u8; (self.width * self.height * 4) as usize];
-        // The readback owns this image and has already waited for its fence.
-        unsafe {
-            let old = self.layout.get();
-            if old != vk::ImageLayout::GENERAL {
-                let t = [vk::HostImageLayoutTransitionInfoEXT::default()
-                    .image(self.image)
-                    .old_layout(old)
-                    .new_layout(vk::ImageLayout::GENERAL)
-                    .subresource_range(range(0, self.mips))];
-                h.transition_image_layout(&t).ok()?;
-                self.layout.set(vk::ImageLayout::GENERAL);
-            }
-            let r = [vk::ImageToMemoryCopyEXT::default()
-                .host_pointer(out.as_mut_ptr().cast())
-                .image_subresource(
-                    vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(0).layer_count(1),
-                )
-                .image_extent(vk::Extent3D { width: self.width, height: self.height, depth: 1 })];
-            h.copy_image_to_memory(
-                &vk::CopyImageToMemoryInfoEXT::default()
-                    .src_image(self.image)
-                    .src_image_layout(vk::ImageLayout::GENERAL)
-                    .regions(&r),
-            )
-            .ok()?;
-        }
+        let (host, level, extent) = self.host_transfer()?;
+        let mut out = vec![0u8; self.width as usize * self.height as usize * 4];
+        let regions = [vk::ImageToMemoryCopyEXT::default()
+            .host_pointer(out.as_mut_ptr().cast())
+            .image_subresource(level)
+            .image_extent(extent)];
+        let copy = vk::CopyImageToMemoryInfoEXT::default()
+            .src_image(self.image)
+            .src_image_layout(vk::ImageLayout::GENERAL)
+            .regions(&regions);
+        unsafe { host.copy_image_to_memory(&copy).ok()? };
         Some(out)
     }
 
