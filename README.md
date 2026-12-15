@@ -12,7 +12,7 @@
 
 # Note
 
-The overlay does not perform well and I do note recommend that you install it. It seems to use around 10-20% cpu idle on an m4 air and 100 megs ram.
+The overlay does not perform well and I do not recommend that you install it. It seems to use around 10-20% cpu idle on an m4 air and 100 megs ram.
 
 
 ## Features
