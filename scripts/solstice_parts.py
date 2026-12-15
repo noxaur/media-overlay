@@ -87,15 +87,16 @@ def key_row(count):
     local = world.inverted_safe().to_3x3() @ toward_dial(extra)
     centre = world.translation.y
     saved = [v.co.copy() for v in bed.data.vertices]
-    cutter = carve = None
+    shape = cutter = carve = None
     # Everything below is undone in `finally`, even when setting it up fails part way.
     try:
         for v in bed.data.vertices:
             if (world @ v.co).y > centre:
                 v.co += local
         if extra:
+            shape = bed.data.copy()
             cutter = bed.copy()
-            cutter.data = bed.data.copy()
+            cutter.data = shape
             cutter.parent = None
             cutter.matrix_world = world.copy()
             bpy.context.scene.collection.objects.link(cutter)
@@ -120,9 +121,9 @@ def key_row(count):
         if carve:
             walnut.modifiers.remove(carve)
         if cutter:
-            data = cutter.data
             bpy.data.objects.remove(cutter)
-            bpy.data.meshes.remove(data)
+        if shape:
+            bpy.data.meshes.remove(shape)
         for v, co in zip(bed.data.vertices, saved):
             v.co = co
         bpy.context.view_layer.update()
