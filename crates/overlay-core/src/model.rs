@@ -12,7 +12,7 @@ use crate::media::{epoch_now, MediaController, NullMedia, TrackInfo};
 use crate::platform::MemoryPreferences;
 use crate::trouble::{self, RecordState};
 use crate::tuning;
-use crate::turntable;
+use crate::turntable::{self, DeckKey, KeyRow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dock {
@@ -165,6 +165,9 @@ pub struct Model {
     scribble_on: bool,
     builtin_art: bool,
     pub(crate) spotify_heart: bool,
+    spotify_button: bool,
+    /// Whether the current player is Spotify, read once per frame.
+    spotify_playing: bool,
 
     /// Stash tab control being held (`tab_layout::Item` raw values).
     pub pressed_button: Option<i32>,
@@ -185,7 +188,7 @@ pub struct Model {
     pub arm_held: Option<f64>,
     /// Put back on its rest by hand; stays there until the music plays again.
     pub arm_parked: bool,
-    /// The front button being held down (two transport keys and the optional heart).
+    /// The physical key slot being held down (see `turntable::slot_along`).
     pub pressed_deck_button: Option<usize>,
     /// The system output volume (0…1), or None when there's no volume to turn.
     pub output_level: Option<f64>,
@@ -250,6 +253,8 @@ impl Model {
             scribble_on: true,
             builtin_art: false,
             spotify_heart: false,
+            spotify_button: false,
+            spotify_playing: false,
             pressed_button: None,
             vinyl: true,
             picture_disc: FeatureFlag::PICTURE_DISC.default_value,
@@ -296,6 +301,7 @@ impl Model {
         // The track, as the player last reported it. With built-in art only, its cover is never drawn
         // anywhere (record, picture disc, menu bar, tab): they all fall back to our default cover.
         self.has_track = self.deck.media.has_track();
+        self.spotify_playing = self.deck.media.is_spotify();
         let mut latest = self.deck.media.info();
         if self.builtin_art {
             latest.artwork = None;
@@ -486,9 +492,27 @@ impl Model {
         self.spotify_heart && self.vinyl && self.deck.media.can_toggle_like()
     }
 
+    pub fn show_spotify_button(&self) -> bool {
+        self.spotify_button && self.vinyl && self.spotify_playing
+    }
+
+    /// The cabinet's front keys in reading order: optional keys first, then Previous and Next.
+    pub fn deck_keys(&self) -> KeyRow {
+        let mut extras = [DeckKey::Spotify; turntable::MAX_KEYS - 2];
+        let mut n = 0;
+        for (shown, key) in [(self.show_spotify_button(), DeckKey::Spotify), (self.show_spotify_heart(), DeckKey::Heart)] {
+            if shown {
+                extras[n] = key;
+                n += 1;
+            }
+        }
+        KeyRow::new(&extras[..n])
+    }
+
     /// Reads the flags the frame depends on. Call after any change to `flags`.
     pub fn apply_style_flags(&mut self) {
         self.spotify_heart = self.flags.is_on(FeatureFlag::SPOTIFY_HEART);
+        self.spotify_button = self.flags.is_on(FeatureFlag::SPOTIFY_BUTTON);
         self.scribble_on = self.flags.is_on(FeatureFlag::SCRIBBLE);
         self.builtin_art = self.flags.is_on(FeatureFlag::BUILTIN_TEXTURES);
         self.vinyl = self.flags.is_on(FeatureFlag::VINYL);

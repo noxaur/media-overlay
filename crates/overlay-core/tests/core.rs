@@ -13,6 +13,7 @@ struct FakeMedia {
     seeks: RefCell<Vec<f64>>,
     toggles: Cell<usize>,
     likes_enabled: Cell<bool>,
+    spotify: Cell<bool>,
     access_requests: Cell<usize>,
     actions: RefCell<Vec<&'static str>>,
 }
@@ -27,6 +28,7 @@ impl FakeMedia {
             seeks: RefCell::new(vec![]),
             toggles: Cell::new(0),
             likes_enabled: Cell::new(false),
+            spotify: Cell::new(false),
             access_requests: Cell::new(0),
             actions: RefCell::new(vec![]),
         })
@@ -70,7 +72,12 @@ impl MediaController for FakeMedia {
     fn seek(&self, seconds: f64) {
         self.seeks.borrow_mut().push(seconds)
     }
-    fn show_app(&self) {}
+    fn show_app(&self) {
+        self.actions.borrow_mut().push("open")
+    }
+    fn is_spotify(&self) -> bool {
+        self.spotify.get()
+    }
 }
 
 #[test]
@@ -184,13 +191,51 @@ fn motor_sits_clear_of_the_platter() {
 #[test]
 fn front_buttons_are_separate_targets() {
     use turntable::*;
-    for i in 0..2 {
-        let v = screen(button_along(i), DIAL_OUT, PI / 2.0);
-        assert_eq!(button(v, PI / 2.0, true), Some(i));
+    let full = KeyRow::new(&[DeckKey::Spotify, DeckKey::Heart]);
+    let order = [DeckKey::Next, DeckKey::Previous, DeckKey::Heart, DeckKey::Spotify];
+    for (slot, key) in order.into_iter().enumerate() {
+        let v = screen(slot_along(slot), DIAL_OUT, PI / 2.0);
+        assert_eq!(button(v, PI / 2.0, &full), Some((slot, key)));
     }
-    assert_eq!(button(screen(0.0, DIAL_OUT, PI / 2.0), PI / 2.0, false), None);
+    let plain = KeyRow::new(&[]);
+    assert_eq!(button(screen(slot_along(2), DIAL_OUT, PI / 2.0), PI / 2.0, &plain), None);
     // The parked headshell must remain draggable beside Next.
-    assert_eq!(button(screen(PIVOT.along + REACH, PIVOT.out, PI / 2.0), PI / 2.0, false), None);
+    assert_eq!(button(screen(PIVOT.along + REACH, PIVOT.out, PI / 2.0), PI / 2.0, &full), None);
+}
+
+#[test]
+fn extra_keys_fit_between_the_grille_and_the_bearing() {
+    use turntable::*;
+    // The volume grille sits about 61 drawing units toward the dial; the last key's edge stays clear of it.
+    assert!(slot_along(MAX_KEYS - 1) - KEY_WIDTH / 2.0 > -50.0 * UNIT);
+    assert!(slot_along(0) + KEY_WIDTH / 2.0 < PIVOT.along.abs());
+}
+
+#[test]
+fn skip_arrows_point_along_the_cabinet_toward_their_end_of_the_row() {
+    use turntable::*;
+    let sub = |a: Vector, b: Vector| vec2(a.dx - b.dx, a.dy - b.dy);
+    let dot = |a: Vector, b: Vector| a.dx * b.dx + a.dy * b.dy;
+    let row = KeyRow::new(&[DeckKey::Spotify, DeckKey::Heart]);
+    for step in -64..64 {
+        // Avoid the exact diagonals, where the reading direction hands over.
+        let angle = (step as f64 + 0.37) * PI / 32.0;
+        let at = |key| screen(slot_along(row.slot_of(key, angle).unwrap()), DIAL_OUT, angle);
+        let (previous, next) = (at(DeckKey::Previous), at(DeckKey::Next));
+        // Screen reading order: left to right on a level cabinet, top to bottom on an upright one (y up).
+        let first = |a: Vector, b: Vector| {
+            let d = sub(b, a);
+            if legend_turn(angle) % 2 == 1 { d.dx > 0.0 } else { d.dy < 0.0 }
+        };
+        assert!(first(previous, next), "angle {angle}: next before previous");
+        // Each arrow points along the deck, away from the other key.
+        let along = screen(1.0, 0.0, angle);
+        assert!(arrow_sign(DeckKey::Previous, angle) * dot(along, sub(previous, next)) > 0.0, "angle {angle}: previous points inward");
+        assert!(arrow_sign(DeckKey::Next, angle) * dot(along, sub(next, previous)) > 0.0, "angle {angle}: next points inward");
+        // Optional keys come first in reading order, Spotify above the heart.
+        assert!(first(at(DeckKey::Heart), previous), "angle {angle}: heart after previous");
+        assert!(first(at(DeckKey::Spotify), at(DeckKey::Heart)), "angle {angle}: Spotify after the heart");
+    }
 }
 
 #[test]
@@ -508,7 +553,7 @@ fn wall_mounts_on_all_sides_and_releases_without_starting_music() {
             if mounted {
                 assert!((c.model.arm_travel.x - turntable::REST).abs() < 0.1);
                 let angle = c.model.deck_angle.x;
-                let key = c.center() + turntable::screen(turntable::button_along(1), turntable::DIAL_OUT, angle);
+                let key = c.center() + turntable::screen(turntable::slot_along(1), turntable::DIAL_OUT, angle);
                 assert!(c.hit(key));
                 let press = PointerEvent { location: key, timestamp: time, alt_held: false };
                 c.pointer_down(press);
@@ -576,37 +621,70 @@ fn spotify_heart_requests_access_only_when_enabled() {
 }
 
 #[test]
-fn vinyl_keys_follow_reading_order_and_only_like_on_a_matching_release() {
+fn vinyl_keys_follow_reading_order_and_only_act_on_a_matching_release() {
+    use turntable::DeckKey;
     let (controller, platform, _, media) = rig();
     controller.borrow().model.flags.set(FeatureFlag::SPOTIFY_HEART, true);
+    media.spotify.set(true);
+    media.likes_enabled.set(true);
     let time = run_frames(&platform, 0., 90);
     let mut c = controller.borrow_mut();
     let center = c.center();
-    for (quarter, first) in [(0, 0), (1, 0), (2, 1), (3, 1)] {
+    for quarter in 0..4 {
         let angle = quarter as f64 * PI / 2.;
         c.model.deck_angle.x = angle;
-        let key = |i| PointerEvent {
-            location: center + turntable::screen(turntable::button_along(i), turntable::DIAL_OUT, angle),
+        let row = c.model.deck_keys();
+        assert_eq!(row.keys(), [DeckKey::Spotify, DeckKey::Heart, DeckKey::Previous, DeckKey::Next]);
+        let key = |k| PointerEvent {
+            location: center + turntable::screen(turntable::slot_along(row.slot_of(k, angle).unwrap()), turntable::DIAL_OUT, angle),
             timestamp: time,
             alt_held: false,
         };
-        let heart = key(turntable::HEART);
-        assert_eq!(turntable::button(heart.location - center, angle, false), None);
-        media.likes_enabled.set(true);
-        for i in [first, 1 - first, turntable::HEART] {
-            c.pointer_down(key(i));
-            assert_eq!(c.model.pressed_deck_button, Some(i));
-            c.pointer_up(key(i));
+        // Press in screen reading order (y up): left to right, or top to bottom.
+        let mut presses: Vec<_> = row.keys().iter().map(|&k| key(k)).collect();
+        presses.sort_by(|a, b| {
+            if quarter % 2 == 1 { a.location.x.total_cmp(&b.location.x) } else { b.location.y.total_cmp(&a.location.y) }
+        });
+        for press in presses {
+            c.pointer_down(press);
+            assert!(c.model.pressed_deck_button.is_some());
+            c.pointer_up(press);
         }
+        assert_eq!(media.actions.take(), ["open", "like", "previous", "next"], "quarter {quarter}");
+        let heart = key(DeckKey::Heart);
         c.pointer_down(heart);
-        c.pointer_dragged(key(first));
+        c.pointer_dragged(key(DeckKey::Previous));
         assert_eq!(c.model.pressed_deck_button, None);
-        c.pointer_up(key(first));
+        c.pointer_up(key(DeckKey::Previous));
+        // The heart goes away mid-press: whatever key now sits there must not fire either.
         c.pointer_down(heart);
         media.likes_enabled.set(false);
         c.pointer_up(heart);
-        assert_eq!(media.actions.take(), ["previous", "next", "like"]);
+        media.likes_enabled.set(true);
+        assert!(media.actions.take().is_empty(), "quarter {quarter}");
     }
+}
+
+#[test]
+fn spotify_key_shows_only_for_spotify_with_its_setting_on() {
+    let (controller, platform, _, media) = rig();
+    let flags = controller.borrow().model.flags.clone();
+    let keys = || controller.borrow().model.deck_keys().len();
+    let mut time = run_frames(&platform, 0., 2);
+    assert_eq!(keys(), 2);
+    media.spotify.set(true);
+    time = run_frames(&platform, time, 1);
+    assert_eq!(keys(), 3);
+    flags.set(FeatureFlag::SPOTIFY_BUTTON, false);
+    time = run_frames(&platform, time, 1);
+    assert_eq!(keys(), 2);
+    flags.set(FeatureFlag::SPOTIFY_BUTTON, true);
+    flags.set(FeatureFlag::VINYL, false);
+    time = run_frames(&platform, time, 1);
+    assert!(!controller.borrow().model.show_spotify_button());
+    flags.set(FeatureFlag::VINYL, true);
+    run_frames(&platform, time, 1);
+    assert_eq!(keys(), 3);
 }
 
 #[test]
@@ -618,7 +696,7 @@ fn scaled_deck_buttons_disc_and_tab_follow_their_drawn_positions() {
     assert_eq!(surface.scale.get(), 2.0);
     let center = c.borrow().center();
     let angle = c.borrow().model.deck_angle.x;
-    let key = center + turntable::screen(turntable::button_along(1), turntable::DIAL_OUT, angle) * 2.0;
+    let key = center + turntable::screen(turntable::slot_along(1), turntable::DIAL_OUT, angle) * 2.0;
     assert!(c.borrow().hit(key));
     let press = PointerEvent { location: key, timestamp: t, alt_held: false };
     c.borrow_mut().pointer_down(press);
@@ -785,7 +863,7 @@ fn hidden_survives_release_and_vertical_moves_without_invisible_controls() {
     assert_eq!(c.model.dock, Dock::Hidden);
     let hidden = c.center();
     assert!((hidden.x + turntable::PLATTER_RADIUS - 1440.).abs() < 0.01);
-    let key = turntable::screen(turntable::button_along(1), turntable::DIAL_OUT, 0.);
+    let key = turntable::screen(turntable::slot_along(1), turntable::DIAL_OUT, 0.);
     assert!(!c.hit(hidden + key));
     c.pointer_down(hub_event(hidden.x, 350., t));
     c.pointer_dragged(hub_event(hidden.x - 40., 350., t + 0.01));
@@ -887,6 +965,7 @@ fn mounted_slide_at_corner_keeps_the_wall_and_a_quick_pull_stays_free() {
 
 #[test]
 fn randomized_vinyl_presses_follow_screen_order() {
+    use turntable::DeckKey;
     let mut rng = SplitMix::new(0xcab1_4e7);
     for percent in [50, 75, 100, 125, 150, 200] {
         let (controller, platform, _, media) = rig();
@@ -898,18 +977,34 @@ fn randomized_vinyl_presses_follow_screen_order() {
         for _ in 0..2000 {
             let angle = (rng.next() - 0.5) * 8.0 * PI;
             c.model.deck_angle.x = angle;
+            c.model.deck_angle_goal = angle;
             media.likes_enabled.set(rng.next() < 0.5);
-            let i = usize::from(rng.next() < 0.5);
-            let along = turntable::button_along(i) + (rng.next() - 0.5) * turntable::KEY_WIDTH;
+            media.spotify.set(rng.next() < 0.5);
+            c.model.tick(0.0, Vector::ZERO, None, None);
+            let row = c.model.deck_keys();
+            let slot = (rng.next() * row.len() as f64) as usize;
+            let along = turntable::slot_along(slot) + (rng.next() - 0.5) * turntable::KEY_WIDTH;
             let out = turntable::DIAL_OUT + (rng.next() - 0.5) * turntable::KEY_HEIGHT;
             let location = c.center() + turntable::screen(along, out, angle) * (percent as f64 / 100.);
             let event = PointerEvent { location, timestamp: time, alt_held: false };
-            let other = turntable::screen(turntable::button_along(1 - i) - turntable::button_along(i), 0., angle);
-            let first = if other.dx.abs() > other.dy.abs() { other.dx > 0. } else { other.dy < 0. };
+            // Count the keys before this one in screen reading order (y up): left to right when the
+            // row is closer to level, top to bottom when it is closer to upright.
+            let rank = (0..row.len())
+                .filter(|&other| {
+                    let d = turntable::screen(turntable::slot_along(other) - turntable::slot_along(slot), 0., angle);
+                    if d.dx.abs() > d.dy.abs() { d.dx < 0. } else { d.dy > 0. }
+                })
+                .count();
+            let want = match row.keys()[rank] {
+                DeckKey::Spotify => "open",
+                DeckKey::Heart => "like",
+                DeckKey::Previous => "previous",
+                DeckKey::Next => "next",
+            };
             assert!(c.hit(location));
             c.pointer_down(event);
             c.pointer_up(event);
-            assert_eq!(media.actions.take(), [if first { "previous" } else { "next" }]);
+            assert_eq!(media.actions.take(), [want]);
         }
     }
 }
@@ -932,7 +1027,7 @@ fn a_rotating_skip_key_cannot_reverse_an_in_flight_click() {
     let mut c = controller.borrow_mut();
     let angle = 3. * PI / 4. - 0.01;
     c.model.deck_angle.x = angle;
-    let location = c.center() + turntable::screen(turntable::button_along(0), turntable::DIAL_OUT, angle);
+    let location = c.center() + turntable::screen(turntable::slot_along(1), turntable::DIAL_OUT, angle);
     let press = PointerEvent { location, timestamp: time, alt_held: false };
     c.pointer_down(press);
     c.model.deck_angle.x += 0.02;

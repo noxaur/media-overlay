@@ -81,6 +81,10 @@ pub trait MediaController {
     fn toggle_like(&self) {}
     /// Bring the player to the front.
     fn show_app(&self);
+    /// Whether the current player is Spotify. Called every frame.
+    fn is_spotify(&self) -> bool {
+        self.app_name().is_some_and(|name| name.eq_ignore_ascii_case("spotify"))
+    }
 
     /// Called every frame: adapters override it when they can answer without copying the track.
     fn has_track(&self) -> bool {

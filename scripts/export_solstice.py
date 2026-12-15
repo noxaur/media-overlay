@@ -8,10 +8,9 @@ import bpy
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "scripts"))
-from solstice_parts import part
+from solstice_parts import KEY_COUNTS, key_row, part
 
 bpy.context.scene.frame_set(1)
-graph = bpy.context.evaluated_depsgraph_get()
 unit = 0.000762
 
 
@@ -34,12 +33,8 @@ class Mesh:
             f.write(struct.pack(f"<{len(self.indices)}H", *self.indices))
 
 
-groups = {}
-for obj in bpy.context.scene.objects:
-    name = part(obj) if obj.type in {"MESH", "CURVE", "FONT"} else None
-    if not name:
-        continue
-    group = groups.setdefault(name, Mesh())
+def add(group, obj):
+    graph = bpy.context.evaluated_depsgraph_get()
     evaluated = obj.evaluated_get(graph)
     mesh = evaluated.to_mesh()
     mesh.calc_loop_triangles()
@@ -62,6 +57,20 @@ for obj in bpy.context.scene.objects:
         if len(set(indices)) == 3:
             group.indices.extend(indices)
     evaluated.to_mesh_clear()
+
+
+groups = {}
+for obj in bpy.context.scene.objects:
+    name = part(obj) if obj.type in {"MESH", "CURVE", "FONT"} else None
+    if name and name not in {"cabinet", "keybed"}:
+        add(groups.setdefault(name, Mesh()), obj)
+# The cabinet and bed for each row length: the bed stretched toward the dial, the pocket carved to fit.
+for count in KEY_COUNTS:
+    with key_row(count):
+        for obj in bpy.context.scene.objects:
+            name = part(obj) if obj.type in {"MESH", "CURVE", "FONT"} else None
+            if name in {"cabinet", "keybed"}:
+                add(groups.setdefault(f"{name}{count}", Mesh()), obj)
 
 # Match the procedural pressing's outer radius. The record, bright reveal and
 # turned aluminium rim share one wall so there are no gaps as the deck tilts.

@@ -270,7 +270,7 @@ fn solstice_moves_rigid_parts_without_repainting_them() {
     // The carved upper rail occludes the hinge but leaves the parked beam and
     // headshell visible. The felt lining must always be underneath the pickup.
     let stack: Vec<_> = first.iter().map(|l| l.spec.id).filter(|id| id.starts_with("deck-")).collect();
-    assert_eq!(stack, ["deck-drive", "deck-hub", "deck-cradle", "deck-arm", "deck-body"]);
+    assert_eq!(stack, ["deck-drive", "deck-hub", "deck-cradle", "deck-arm", "deck-body", "deck-keybed"]);
     let top = first.iter().find(|l| l.spec.id == "deck-body").unwrap();
     let image = top.image.as_ref().unwrap();
     let bounds = top.spec.bounds;
@@ -412,18 +412,22 @@ fn mesh_opacity_and_slice_length_survive_overlapping_faces() {
 }
 
 #[test]
-fn rotating_the_cabinet_repaints_skip_symbols_even_without_the_heart() {
+fn the_flat_key_row_repaints_only_when_its_keys_change() {
     let mut r = common::renderer();
     let mut m = model(true);
-    assert!(!m.show_spotify_heart());
-    let mut previous = None;
-    for quarter in [1, 0, 3, 2, 1] {
+    let size = window_size();
+    let bed = |drawn: Vec<DrawnLayer>| drawn.into_iter().find(|l| l.spec.id == "deck-keybed").unwrap();
+    let first = bed(layers(&mut r, &m, size));
+    assert!(first.image.is_some());
+    // Previous and Next trade slots when reading order flips, and each slot's arrow still points outward.
+    for quarter in [1, 0, 3, 2] {
         m.deck_angle.x = quarter as f64 * std::f64::consts::FRAC_PI_2;
-        let body = layers(&mut r, &m, window_size()).into_iter().find(|l| l.spec.id == "deck-body").unwrap();
-        let image = body.image.expect("skip symbols must repaint on rotation");
-        if let Some(old) = previous {
-            assert!(image.pixels != old, "stale skip symbols at quarter {quarter}");
+        let again = bed(layers(&mut r, &m, size));
+        if let Some(image) = again.image {
+            assert!(image.pixels == first.image.as_ref().unwrap().pixels, "quarter {quarter}");
         }
-        previous = Some(image.pixels);
     }
+    m.pressed_deck_button = Some(1);
+    let held = bed(layers(&mut r, &m, size));
+    assert!(held.image.is_some_and(|i| i.pixels != first.image.unwrap().pixels), "a held key looks the same");
 }

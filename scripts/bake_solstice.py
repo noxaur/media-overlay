@@ -1,4 +1,7 @@
-"""blender -b docs/vinyl-3d/Solstice.blend --python-exit-code 1 -P scripts/bake_solstice.py"""
+"""blender -b docs/vinyl-3d/Solstice.blend --python-exit-code 1 -P scripts/bake_solstice.py [-- part ...]
+
+Names after `--` bake only those plates (cabinet, key, keybed, ...); the control positions are always written.
+"""
 import math
 import sys
 from pathlib import Path
@@ -7,7 +10,7 @@ import bpy
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "scripts"))
-from solstice_parts import part
+from solstice_parts import KEY_COUNTS, key_row, part
 
 output = root / "assets" / "solstice"
 unit = 0.000762
@@ -62,13 +65,24 @@ pub const REST: f64 = {math.hypot(*tip)} * UNIT;
 pub const DIAL_ALONG: f64 = {dial[0]} * UNIT;
 pub const DIAL_OUT: f64 = {dial[1]} * UNIT;
 pub const KEYS: [f64; 2] = [{previous[0]} * UNIT, {following[0]} * UNIT];
+/// Centre-to-centre spacing of the front keys.
+pub const KEY_PITCH: f64 = {following[0] - previous[0]} * UNIT;
+/// The longest key row the bed is baked for (`keybed<N>.png`).
+pub const MAX_KEYS: usize = {max(KEY_COUNTS)};
 pub const PULLEY_ALONG: f64 = {pulley[0]} * UNIT;
 pub const PULLEY_OUT: f64 = {pulley[1]} * UNIT;
 """)
 
 
 
-def bake(name, left, top, width, height):
+wanted = set(sys.argv[sys.argv.index("--") + 1:]) if "--" in sys.argv else None
+# Parts that stay in the render to cast their shadows on another part's plate.
+casters = {"cradle": {"cabinet"}, "keybed": {"key"}}
+
+
+def bake(name, left, top, width, height, file=None):
+    if wanted is not None and name not in wanted:
+        return
     camera.location = ((top - height / 2) * unit, -(left + width / 2) * unit, 0.7)
     camera.data.ortho_scale = max(width, height) * unit
     scene.render.resolution_x = int(width * 3)
@@ -76,15 +90,22 @@ def bake(name, left, top, width, height):
     for obj in scene.objects:
         if obj.type in {"MESH", "CURVE", "FONT"}:
             group = part(obj)
-            # Retain the shadow of the carved top on the floor of the pocket.
-            obj.hide_render = group != name and not (name == "cradle" and group == "cabinet")
+            # Retain the shadow of the carved top on the floor of the pocket, and of the keys on their bed.
+            obj.hide_render = group != name and group not in casters.get(name, ())
             obj.visible_camera = group == name
-    scene.render.filepath = str(output / (name + ".png"))
+    scene.render.filepath = str(output / ((file or name) + ".png"))
     bpy.ops.render.render(write_still=True)
 
 
 bake("cradle", -144, 263, 286, 62)
-bake("cabinet", -144, 263, 286, 62)
+# One keycap, centred on the Previous slot. The renderer places it at every slot and prints its legend.
+bake("key", previous[0] - 18, previous[1] + 10, 36, 20)
+for count in KEY_COUNTS:
+    reach = (following[0] - previous[0]) * (count - 2)
+    with key_row(count):
+        bake("cabinet", -144, 263, 286, 62, file=f"cabinet{count}")
+        bake("keybed", previous[0] - 19 - reach, previous[1] + 11, following[0] - previous[0] + 38 + reach, 22,
+             file=f"keybed{count}")
 bake("arm", -120, 225, 246, 32)
 bake("drive", -225, 242, 434, 450)
 bake("hub", pulley[0] - 7, pulley[1] + 7, 14, 14)

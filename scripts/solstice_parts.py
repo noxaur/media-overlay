@@ -1,13 +1,36 @@
 """Shared partition of the parked Solstice rig for texture and mesh exports."""
+from contextlib import contextmanager
+
 import bpy
+import numpy as np
+from mathutils import Vector
+
+UNIT = 0.000762
+# The cabinet holds two to four keys in one row. Previous and Next are the two the rig models;
+# the Spotify key and the heart extend the row toward the volume dial.
+KEY_COUNTS = range(2, 5)
 
 fastener = bpy.data.objects["Pulley fastener"]
 hub = {fastener, *fastener.children_recursive}
+# One key is modelled once and drawn at every slot. Its legend is printed at run time per key.
+key_pivot = bpy.data.objects["Previous  •  press Z"]
+key = {key_pivot, *key_pivot.children_recursive}
+# Previous and Next are modelled apart only to set the pitch.
+twin_pivot = bpy.data.objects["Next  •  press Z"]
+twin = {twin_pivot, *twin_pivot.children_recursive}
+bed = bpy.data.objects["Key bed"]
+walnut = bpy.data.objects["Walnut  /  carved shoulder and cradle"]
 
 
 def part(obj):
     if obj.name in {"Level index", "Studio surface"}:
         return None
+    if obj in key:
+        return "key" if obj.name.startswith("Keycap") else None
+    if obj in twin:
+        return None
+    if obj == bed:
+        return "keybed"
     # The pickup swings between the floor of the recess and the carved top.
     # Keep the actual contour of the shoulder as the occluder at every angle.
     if obj.name.startswith(("Walnut  /  lower rail", "Heel  /", "Beam rest",
@@ -19,3 +42,85 @@ def part(obj):
         return "drive"
     return {"01.1": "cabinet", "01.2": "cabinet", "01.3": "drive",
             "01.5": "arm"}.get(obj.users_collection[0].name[:4])
+
+
+def along(obj):
+    return -obj.matrix_world.translation.y / UNIT
+
+
+def pitch():
+    return along(twin_pivot) - along(key_pivot)
+
+
+def toward_dial(slots):
+    """World offset that moves something `slots` key pitches toward the volume dial."""
+    return Vector((0, pitch() * slots * UNIT, 0))
+
+
+def grain(obj):
+    """Copy the walnut's top-down grain projection onto `obj`, so faces it carves out of the walnut keep the grain."""
+    me, world = walnut.data, walnut.matrix_world
+    uv = me.uv_layers["Continuous grain"].data
+    points, coords = [], []
+    for p in me.polygons:
+        if (world.to_3x3() @ p.normal).normalized().z > 0.99:
+            for i in p.loop_indices:
+                w = world @ me.vertices[me.loops[i].vertex_index].co
+                points.append((w.x, w.y, 1.0))
+                coords.append(tuple(uv[i].uv))
+    fit = np.linalg.lstsq(np.array(points), np.array(coords), rcond=None)[0]
+    layer = obj.data.uv_layers.new(name="Continuous grain")
+    for loop in obj.data.loops:
+        w = obj.matrix_world @ obj.data.vertices[loop.vertex_index].co
+        layer.data[loop.index].uv = tuple(np.array((w.x, w.y, 1.0)) @ fit)
+
+
+@contextmanager
+def key_row(count):
+    """The key bed stretched toward the dial to hold `count` keys, with its pocket carved to match.
+
+    The bed's dial end moves whole, so its bevels keep their radius. The walnut's pocket is cut again by
+    the stretched bed's outline, raised through the top. Everything is put back afterwards.
+    """
+    extra = count - 2
+    world = bed.matrix_world
+    local = world.inverted_safe().to_3x3() @ toward_dial(extra)
+    centre = world.translation.y
+    saved = [v.co.copy() for v in bed.data.vertices]
+    for v in bed.data.vertices:
+        if (world @ v.co).y > centre:
+            v.co += local
+    cutter = None
+    if extra:
+        cutter = bed.copy()
+        cutter.data = bed.data.copy()
+        cutter.parent = None
+        cutter.matrix_world = world.copy()
+        up = world.inverted_safe().to_3x3() @ Vector((0, 0, 20 * UNIT))
+        middle = sum(((world @ v.co).z for v in bed.data.vertices), 0.0) / len(bed.data.vertices)
+        for v in cutter.data.vertices:
+            if (world @ v.co).z > middle:
+                v.co += up
+        for layer in list(cutter.data.uv_layers):
+            cutter.data.uv_layers.remove(layer)
+        bpy.context.scene.collection.objects.link(cutter)
+        grain(cutter)
+        cutter.data.materials.clear()
+        cutter.data.materials.append(walnut.material_slots[0].material)
+        cutter.hide_render = True
+        carve = walnut.modifiers.new("Key pocket", "BOOLEAN")
+        carve.operation = "DIFFERENCE"
+        carve.solver = "EXACT"
+        carve.object = cutter
+    bpy.context.view_layer.update()
+    try:
+        yield
+    finally:
+        if cutter:
+            walnut.modifiers.remove(walnut.modifiers["Key pocket"])
+            data = cutter.data
+            bpy.data.objects.remove(cutter)
+            bpy.data.meshes.remove(data)
+        for v, co in zip(bed.data.vertices, saved):
+            v.co = co
+        bpy.context.view_layer.update()

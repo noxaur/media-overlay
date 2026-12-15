@@ -298,6 +298,10 @@ impl MediaController for MediaRemoteMedia {
         }
     }
 
+    fn is_spotify(&self) -> bool {
+        self.inner.spotify.get()
+    }
+
     fn can_toggle_like(&self) -> bool {
         if !self.inner.spotify.get() || self.inner.pid.get() <= 0 || !self.has_track() || self.trouble().is_some() {
             return false;
@@ -352,9 +356,16 @@ impl MediaController for MediaRemoteMedia {
         if pid <= 0 {
             return;
         }
-        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-            app.activateWithOptions(NSApplicationActivationOptions::empty());
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return };
+        // Activating alone leaves a player whose window was closed (Spotify keeps playing) without one.
+        // `open` sends the reopen event that brings the window back, like clicking the Dock icon.
+        if let Some(bundle) = app.bundleIdentifier() {
+            if let Ok(mut child) = Command::new("/usr/bin/open").args(["-b", &bundle.to_string()]).spawn() {
+                std::thread::spawn(move || child.wait());
+                return;
+            }
         }
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
     }
 }
 
