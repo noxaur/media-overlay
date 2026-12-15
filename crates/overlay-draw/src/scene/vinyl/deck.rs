@@ -149,6 +149,11 @@ fn key_print(key: DeckKey, angle: f64) -> u64 {
     }
 }
 
+/// A held key's face, sunk out of the light.
+fn shade(c: &mut dyn Canvas) {
+    fill(c, &Path::rounded_rect(KEY.rect, 2. * U, false), black(0.3));
+}
+
 /// The bed and its keys in the deck's frame, seen from straight above: a held key only darkens as it sinks
 /// out of the light.
 fn flat_keys(c: &mut dyn Canvas, m: &Model) {
@@ -159,7 +164,7 @@ fn flat_keys(c: &mut dyn Canvas, m: &Model) {
         c.translate(t::slot_along(slot) - t::KEYS[0], 0.);
         key(c, k, m.deck_angle.x);
         if m.pressed_deck_button == Some(slot) {
-            fill(c, &Path::rounded_rect(KEY.rect, 2. * U, false), black(0.3));
+            shade(c);
         }
         c.restore();
     }
@@ -304,15 +309,24 @@ impl Part {
         // Every key is the same keycap mesh, slid along the rail to its slot and sunk while held.
         let a = m.deck_angle.x;
         for (slot, k) in m.deck_keys().slots(a) {
-            let travel = if m.pressed_deck_button == Some(slot) { -KEY_TRAVEL } else { 0. };
+            let held = m.pressed_deck_button == Some(slot);
+            let travel = if held { -KEY_TRAVEL } else { 0. };
             let spec = LayerSpec {
                 id: KEY_IDS[slot],
                 bounds: placed(KEY.rect, 0.),
                 transform: Transform3D::translate(t::slot_along(slot) - t::KEYS[0], 0., travel).then(&deck),
                 opacity,
-                content_key: Some(key_print(k, a)),
+                content_key: Some(mix(key_print(k, a), held as u64)),
             };
-            renderer.mesh_layer(&spec, KEY_MESH, center, U, &mut |c| super::at_center(c, center, |c| key(c, k, a)));
+            // Seen head-on, sinking alone doesn't show: the held face also falls into the bed's shade.
+            renderer.mesh_layer(&spec, KEY_MESH, center, U, &mut |c| {
+                super::at_center(c, center, |c| {
+                    key(c, k, a);
+                    if held {
+                        shade(c);
+                    }
+                })
+            });
         }
     }
 }
@@ -367,14 +381,15 @@ mod tests {
     }
 
     #[test]
-    fn a_held_key_sinks_and_keeps_its_print() {
+    fn a_held_key_sinks_and_darkens_alone() {
         let mut m = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
         m.tick(0., Vector::ZERO, None, None);
         let up = keys(&m);
         m.pressed_deck_button = Some(1);
         let down = keys(&m);
-        assert_eq!(up[2].0.content_key, down[2].0.content_key, "pressing repaints the key");
+        assert!(up[2].0.content_key != down[2].0.content_key, "the held key's face did not darken");
         assert!(up[2].0.transform != down[2].0.transform, "the held key did not move");
+        assert_eq!(up[1].0.content_key, down[1].0.content_key, "the other key repainted");
         assert_eq!(up[1].0.transform, down[1].0.transform, "the other key moved");
     }
 

@@ -87,37 +87,39 @@ def key_row(count):
     local = world.inverted_safe().to_3x3() @ toward_dial(extra)
     centre = world.translation.y
     saved = [v.co.copy() for v in bed.data.vertices]
-    for v in bed.data.vertices:
-        if (world @ v.co).y > centre:
-            v.co += local
-    cutter = None
-    if extra:
-        cutter = bed.copy()
-        cutter.data = bed.data.copy()
-        cutter.parent = None
-        cutter.matrix_world = world.copy()
-        up = world.inverted_safe().to_3x3() @ Vector((0, 0, 20 * UNIT))
-        middle = sum(((world @ v.co).z for v in bed.data.vertices), 0.0) / len(bed.data.vertices)
-        for v in cutter.data.vertices:
-            if (world @ v.co).z > middle:
-                v.co += up
-        for layer in list(cutter.data.uv_layers):
-            cutter.data.uv_layers.remove(layer)
-        bpy.context.scene.collection.objects.link(cutter)
-        grain(cutter)
-        cutter.data.materials.clear()
-        cutter.data.materials.append(walnut.material_slots[0].material)
-        cutter.hide_render = True
-        carve = walnut.modifiers.new("Key pocket", "BOOLEAN")
-        carve.operation = "DIFFERENCE"
-        carve.solver = "EXACT"
-        carve.object = cutter
-    bpy.context.view_layer.update()
+    cutter = carve = None
+    # Everything below is undone in `finally`, even when setting it up fails part way.
     try:
+        for v in bed.data.vertices:
+            if (world @ v.co).y > centre:
+                v.co += local
+        if extra:
+            cutter = bed.copy()
+            cutter.data = bed.data.copy()
+            cutter.parent = None
+            cutter.matrix_world = world.copy()
+            bpy.context.scene.collection.objects.link(cutter)
+            up = world.inverted_safe().to_3x3() @ Vector((0, 0, 20 * UNIT))
+            middle = sum(((world @ v.co).z for v in bed.data.vertices), 0.0) / len(bed.data.vertices)
+            for v in cutter.data.vertices:
+                if (world @ v.co).z > middle:
+                    v.co += up
+            for layer in list(cutter.data.uv_layers):
+                cutter.data.uv_layers.remove(layer)
+            grain(cutter)
+            cutter.data.materials.clear()
+            cutter.data.materials.append(walnut.material_slots[0].material)
+            cutter.hide_render = True
+            carve = walnut.modifiers.new("Key pocket", "BOOLEAN")
+            carve.operation = "DIFFERENCE"
+            carve.solver = "EXACT"
+            carve.object = cutter
+        bpy.context.view_layer.update()
         yield
     finally:
+        if carve:
+            walnut.modifiers.remove(carve)
         if cutter:
-            walnut.modifiers.remove(walnut.modifiers["Key pocket"])
             data = cutter.data
             bpy.data.objects.remove(cutter)
             bpy.data.meshes.remove(data)

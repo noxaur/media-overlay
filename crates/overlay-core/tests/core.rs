@@ -666,6 +666,22 @@ fn vinyl_keys_follow_reading_order_and_only_act_on_a_matching_release() {
 }
 
 #[test]
+fn spotify_key_does_nothing_if_the_player_changed_before_release() {
+    let (controller, platform, _, media) = rig();
+    media.spotify.set(true);
+    let time = run_frames(&platform, 0., 90);
+    let mut c = controller.borrow_mut();
+    let angle = c.model.deck_angle.x;
+    let slot = c.model.deck_keys().slot_of(turntable::DeckKey::Spotify, angle).unwrap();
+    let location = c.center() + turntable::screen(turntable::slot_along(slot), turntable::DIAL_OUT, angle);
+    let press = PointerEvent { location, timestamp: time, alt_held: false };
+    c.pointer_down(press);
+    media.spotify.set(false);
+    c.pointer_up(press);
+    assert!(media.actions.take().is_empty());
+}
+
+#[test]
 fn spotify_key_shows_only_for_spotify_with_its_setting_on() {
     let (controller, platform, _, media) = rig();
     let flags = controller.borrow().model.flags.clone();

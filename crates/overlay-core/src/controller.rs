@@ -972,8 +972,10 @@ impl OverlayInputHandler for OverlayController {
             Grab::DeckButton { slot, key } => {
                 self.model.pressed_deck_button = None;
                 // Released over the same slot, and the key is still on the cabinet (the heart can vanish mid-press).
+                // The player may have changed since the last frame: Spotify must still be the one `show_app` reaches.
                 let row = self.model.deck_keys();
-                if self.deck_button(self.local(p - self.center())).is_some_and(|(s, _)| s == slot) && row.contains(key) {
+                let live = key != DeckKey::Spotify || self.model.deck.media.is_spotify();
+                if self.deck_button(self.local(p - self.center())).is_some_and(|(s, _)| s == slot) && row.contains(key) && live {
                     match key {
                         DeckKey::Spotify => self.model.deck.media.show_app(),
                         DeckKey::Heart => self.model.deck.media.toggle_like(),
