@@ -111,6 +111,26 @@ fn has(exts: &[vk::ExtensionProperties], name: &CStr) -> bool {
     exts.iter().any(|e| e.extension_name_as_c_str().is_ok_and(|n| n == name))
 }
 
+// The hosted Mac crashed during offscreen rendering with the new MoltenVK
+// settings. Keep driver-default bindings and staged transfers in guests.
+// Query before creating the instance, when binding mode is selected.
+#[cfg(target_os = "macos")]
+fn macos_guest() -> bool {
+    let mut guest: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&guest);
+    // SAFETY: guest is writable for size bytes. No new value is supplied.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.hv_vmm_present".as_ptr(),
+            std::ptr::from_mut(&mut guest).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    result == 0 && guest != 0
+}
+
 impl Gpu {
     /// Opens the GPU best suited to a small always-on overlay: `MO_GPU=<index or name part>` picks one,
     /// else an integrated GPU (it drives the display on most laptops and costs least power), else any.
@@ -150,6 +170,10 @@ impl Gpu {
         // This renderer has small fixed descriptor sets. MoltenVK's argument
         // buffers retain tens of MB after the first complex frame on Apple GPUs.
         // Configure this instance only, preserving explicit driver overrides.
+        #[cfg(target_os = "macos")]
+        let native_mac = !macos_guest();
+        #[cfg(not(target_os = "macos"))]
+        let native_mac = false;
         let mut settings = Vec::new();
         let quiet = 1i32;
         let direct = vk::FALSE;
@@ -161,7 +185,7 @@ impl Gpu {
                 setting.p_values = std::ptr::from_ref(&quiet).cast();
                 settings.push(setting.setting_name(c"MVK_CONFIG_LOG_LEVEL").ty(vk::LayerSettingTypeEXT::INT32));
             }
-            if std::env::var_os("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS").is_none() {
+            if native_mac && std::env::var_os("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS").is_none() {
                 setting.p_values = std::ptr::from_ref(&direct).cast();
                 settings.push(setting.setting_name(c"MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS").ty(vk::LayerSettingTypeEXT::BOOL32));
             }
@@ -264,7 +288,7 @@ impl Gpu {
         // On Vulkan 1.2 the copy and format-query dependencies are extensions.
         let deps = [ash::khr::copy_commands2::NAME, ash::khr::format_feature_flags2::NAME];
         let mut host = vk::PhysicalDeviceHostImageCopyFeaturesEXT::default();
-        if cfg!(target_os = "macos") && has(&exts, ash::ext::host_image_copy::NAME)
+        if native_mac && has(&exts, ash::ext::host_image_copy::NAME)
             && (!khr_dynamic || deps.iter().all(|n| has(&exts, n)))
             && std::env::var_os("MO_STAGING").is_none()
         {
