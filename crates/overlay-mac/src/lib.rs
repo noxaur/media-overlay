@@ -13,6 +13,7 @@ mod media;
 mod menu;
 mod platform;
 mod settings;
+mod spectrum;
 mod status_item;
 mod status_panel;
 mod surface;

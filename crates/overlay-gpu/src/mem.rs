@@ -78,10 +78,16 @@ impl Drop for Buffer {
 /// How an image is made.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
+    #[cfg(target_os = "macos")]
+    Surface,
     Depth,
     Multisample,
     /// Drawn into and read from: canvas targets, scene layers, blur scratch. RGBA16F.
     Target,
+    /// White shape coverage only, stored at the same precision as an RGBA16F channel.
+    Mask,
+    /// Premultiplied grey and coverage for monochrome outlines.
+    Ink,
     /// Pixels from the CPU (cover art, emoji): RGBA8, premultiplied.
     Picture,
     /// The finished frame: RGBA8, premultiplied, read by the CPU or the system.
@@ -91,12 +97,14 @@ pub enum Kind {
 /// A GPU image with a view, its layout tracked so passes can move it between uses.
 pub struct Texture {
     pub(crate) gpu: Rc<Gpu>,
+    #[cfg(target_os = "macos")]
+    pub(crate) surface: Option<objc2_core_foundation::CFRetained<objc2_io_surface::IOSurfaceRef>>,
     pub(crate) image: vk::Image,
     pub(crate) view: vk::ImageView,
     /// Level 0 alone, to draw into (an attachment has one level); None when there is only one level.
     level0: Option<vk::ImageView>,
     mem: vk::DeviceMemory,
-    allocation: u64,
+    pub(crate) allocation: u64,
     pub width: u32,
     pub height: u32,
     pub mips: u32,
@@ -114,21 +122,42 @@ pub(crate) fn mip_levels(w: u32, h: u32) -> u32 {
 
 impl Texture {
     pub fn new(gpu: &Rc<Gpu>, width: u32, height: u32, kind: Kind, mips: bool) -> Result<Rc<Texture>, String> {
+        Self::with_levels(gpu, width, height, kind, if mips { u32::MAX } else { 1 })
+    }
+
+    pub fn with_levels(gpu: &Rc<Gpu>, width: u32, height: u32, kind: Kind, levels: u32) -> Result<Rc<Texture>, String> {
         let (width, height) = (width.clamp(1, 8192), height.clamp(1, 8192));
         let format = match kind {
+            #[cfg(target_os = "macos")]
+            Kind::Surface => vk::Format::B8G8R8A8_UNORM,
+            Kind::Mask => vk::Format::R16_SFLOAT,
+            Kind::Ink => vk::Format::R16G16_SFLOAT,
             Kind::Depth => gpu.depth_format,
             Kind::Target | Kind::Multisample => vk::Format::R16G16B16A16_SFLOAT,
             Kind::Picture | Kind::Output => vk::Format::R8G8B8A8_UNORM,
         };
-        let mips = if mips { mip_levels(width, height) } else { 1 };
+        let mips = levels.clamp(1, mip_levels(width, height));
         let samples = if matches!(kind, Kind::Depth | Kind::Multisample) { gpu.mesh_samples } else { vk::SampleCountFlags::TYPE_1 };
         let usage = match kind {
+            #[cfg(target_os = "macos")]
+            Kind::Surface => vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            Kind::Mask => vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
             Kind::Depth => vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
             Kind::Multisample => vk::ImageUsageFlags::COLOR_ATTACHMENT,
             _ => vk::ImageUsageFlags::SAMPLED
                 | vk::ImageUsageFlags::TRANSFER_SRC
                 | vk::ImageUsageFlags::TRANSFER_DST
                 | if kind == Kind::Picture { vk::ImageUsageFlags::empty() } else { vk::ImageUsageFlags::COLOR_ATTACHMENT },
+        };
+        // Depth and MSAA color are cleared at pass start and discarded at pass end.
+        // Tile GPUs can keep them entirely on chip. Other devices use ordinary memory.
+        let transient = cfg!(target_os = "macos") && matches!(kind, Kind::Depth | Kind::Multisample)
+            && gpu.memory_type(u32::MAX, vk::MemoryPropertyFlags::LAZILY_ALLOCATED).is_some();
+        let usage = if transient { usage | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT } else { usage };
+        let usage = if gpu.host_copy.is_some() && matches!(kind, Kind::Picture | Kind::Output) {
+            usage | vk::ImageUsageFlags::HOST_TRANSFER_EXT
+        } else {
+            usage
         };
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -141,10 +170,22 @@ impl Texture {
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .initial_layout(vk::ImageLayout::UNDEFINED);
+        #[cfg(target_os = "macos")]
+        let surface = if kind == Kind::Surface { Some(crate::iosurface::allocate(width, height)?) } else { None };
+        #[cfg(target_os = "macos")]
+        let mut import = vk::ImportMetalIOSurfaceInfoEXT::default();
+        #[cfg(target_os = "macos")]
+        let info = if let Some(s) = &surface {
+            import.io_surface = std::ptr::from_ref(&**s).cast_mut().cast();
+            info.push_next(&mut import)
+        } else {
+            info
+        };
         unsafe {
             let image = gpu.device.create_image(&info, None).map_err(|e| format!("image {width}×{height}: {e}"))?;
             let req = gpu.device.get_image_memory_requirements(image);
-            let Some(ty) = gpu.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL) else {
+            let lazy = if transient { gpu.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::LAZILY_ALLOCATED) } else { None };
+            let Some(ty) = lazy.or_else(|| gpu.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)) else {
                 gpu.device.destroy_image(image, None);
                 return Err("no device memory for an image".into());
             };
@@ -155,8 +196,22 @@ impl Texture {
                     return Err(format!("image memory: {e}"));
                 }
             };
-            gpu.device.bind_image_memory(image, mem, 0).map_err(|e| e.to_string())?;
-            Texture::wrap(gpu, image, (mem, req.size), width, height, mips, format)
+            if let Err(e) = gpu.device.bind_image_memory(image, mem, 0) {
+                gpu.device.destroy_image(image, None);
+                gpu.device.free_memory(mem, None);
+                return Err(e.to_string());
+            }
+            let tex = Texture::wrap(gpu, image, (mem, req.size), width, height, mips, format).inspect_err(|_| {
+                gpu.device.destroy_image(image, None);
+                gpu.device.free_memory(mem, None);
+            })?;
+            #[cfg(target_os = "macos")]
+            let tex = {
+                let mut tex = tex;
+                Rc::get_mut(&mut tex).unwrap().surface = surface;
+                tex
+            };
+            Ok(tex)
         }
     }
 
@@ -183,10 +238,16 @@ impl Texture {
                 .map_err(|e| format!("image view: {e}"))
         };
         let view = make(mips)?;
-        let level0 = if mips > 1 { Some(make(1)?) } else { None };
+        let level0 = if mips > 1 {
+            Some(make(1).inspect_err(|_| gpu.device.destroy_image_view(view, None))?)
+        } else {
+            None
+        };
         gpu.allocations.add(allocation);
         Ok(Rc::new(Texture {
             allocation,
+            #[cfg(target_os = "macos")]
+            surface: None,
             gpu: gpu.clone(),
             image,
             view,
@@ -201,6 +262,53 @@ impl Texture {
             #[cfg(target_os = "linux")]
             export: None,
         }))
+    }
+
+    /// Host transfers are synchronous. Call only for a fresh upload or after the readback fence.
+    fn host_transfer(&self) -> Option<(&ash::ext::host_image_copy::Device, vk::ImageSubresourceLayers, vk::Extent3D)> {
+        let host = self.gpu.host_copy.as_ref()?;
+        assert_eq!(self.format, vk::Format::R8G8B8A8_UNORM);
+        let old = self.layout.get();
+        if old != vk::ImageLayout::GENERAL {
+            let transition = vk::HostImageLayoutTransitionInfoEXT::default()
+                .image(self.image)
+                .old_layout(old)
+                .new_layout(vk::ImageLayout::GENERAL)
+                .subresource_range(range(0, self.mips));
+            unsafe { host.transition_image_layout(&[transition]).ok()? };
+            self.layout.set(vk::ImageLayout::GENERAL);
+        }
+        let level = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+        Some((host, level, vk::Extent3D { width: self.width, height: self.height, depth: 1 }))
+    }
+
+    pub(crate) fn host_write(&self, pixels: &[u8]) -> bool {
+        let Some((host, level, extent)) = self.host_transfer() else { return false };
+        assert_eq!(pixels.len(), self.width as usize * self.height as usize * 4);
+        let regions = [vk::MemoryToImageCopyEXT::default()
+            .host_pointer(pixels.as_ptr().cast())
+            .image_subresource(level)
+            .image_extent(extent)];
+        let copy = vk::CopyMemoryToImageInfoEXT::default()
+            .dst_image(self.image)
+            .dst_image_layout(vk::ImageLayout::GENERAL)
+            .regions(&regions);
+        unsafe { host.copy_memory_to_image(&copy).is_ok() }
+    }
+
+    pub(crate) fn host_read(&self) -> Option<Vec<u8>> {
+        let (host, level, extent) = self.host_transfer()?;
+        let mut out = vec![0u8; self.width as usize * self.height as usize * 4];
+        let regions = [vk::ImageToMemoryCopyEXT::default()
+            .host_pointer(out.as_mut_ptr().cast())
+            .image_subresource(level)
+            .image_extent(extent)];
+        let copy = vk::CopyImageToMemoryInfoEXT::default()
+            .src_image(self.image)
+            .src_image_layout(vk::ImageLayout::GENERAL)
+            .regions(&regions);
+        unsafe { host.copy_image_to_memory(&copy).ok()? };
+        Some(out)
     }
 
     pub(crate) fn attach_view(&self) -> vk::ImageView {

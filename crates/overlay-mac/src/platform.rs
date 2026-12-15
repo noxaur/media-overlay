@@ -106,6 +106,17 @@ fn redraw(handle: &RefCell<Option<RedrawHandle>>) {
     }
 }
 
+fn display(screen: &NSScreen) -> Display {
+    let (frame, visible) = (rect(screen.frame()), rect(screen.visibleFrame()));
+    // An auto-hiding menu bar leaves the visible frame full height.
+    let bottom = if visible.max_y() < frame.max_y() - 1.0 {
+        visible.max_y()
+    } else {
+        frame.max_y() - NSStatusBar::systemStatusBar().thickness()
+    };
+    Display { frame, visible_frame: visible, menu_bar_bottom: Some(bottom) }
+}
+
 impl Platform for MacPlatform {
     fn supports_flag(&self, flag: overlay_core::FeatureFlag) -> bool {
         flag != overlay_core::FeatureFlag::LIQUID_GLASS || MacStatusPanel::supports_glass()
@@ -116,16 +127,16 @@ impl Platform for MacPlatform {
     }
 
     fn displays(&self) -> Vec<Display> {
-        let thickness = NSStatusBar::systemStatusBar().thickness();
-        NSScreen::screens(mtm())
-            .iter()
-            .map(|s| {
-                let (frame, visible) = (rect(s.frame()), rect(s.visibleFrame()));
-                // An auto-hiding menu bar leaves the visible frame full height; use the bar's thickness then.
-                let bottom = if visible.max_y() < frame.max_y() - 1.0 { visible.max_y() } else { frame.max_y() - thickness };
-                Display { frame, visible_frame: visible, menu_bar_bottom: Some(bottom) }
-            })
-            .collect()
+        NSScreen::screens(mtm()).iter().map(|screen| display(&screen)).collect()
+    }
+
+    fn display_at(&self, p: Point) -> Option<Display> {
+        // The tilt calculation runs every frame. Only query the selected screen's work area.
+        let screens = NSScreen::screens(mtm());
+        let selected = screens.iter().find(|s| rect(s.frame()).contains(p)).or_else(|| {
+            screens.iter().min_by(|a, b| rect(a.frame()).distance_to(p).total_cmp(&rect(b.frame()).distance_to(p)))
+        })?;
+        Some(display(&selected))
     }
 
     /// NSScreen.main is the screen with the key window; for an accessory app that's the one with the menu bar in use.
@@ -271,12 +282,14 @@ impl FrameClock {
         let target = Target::new(mtm, move |link| {
             // A frame can fire inside a nested run loop (menu tracking) while another is mid-way; skip that one.
             if let (Ok(mut tick), Some(link)) = (tick.try_borrow_mut(), link.and_then(|l| l.downcast_ref::<CADisplayLink>())) {
-                tick(link.timestamp());
-            }
-            if let Ok(after) = after.try_borrow() {
-                if let Some(f) = after.as_ref() {
-                    f();
-                }
+                crate::draw::with_frame(|| {
+                    tick(link.timestamp());
+                    if let Ok(after) = after.try_borrow() {
+                        if let Some(f) = after.as_ref() {
+                            f();
+                        }
+                    }
+                });
             }
         });
         let screen = NSScreen::mainScreen(mtm).or_else(|| NSScreen::screens(mtm).iter().next()).expect("no screen");

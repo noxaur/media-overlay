@@ -192,7 +192,10 @@ impl OverlaySurface for MacSurface {
     }
 
     fn set_origin(&self, p: Point) {
-        self.panel.setFrameOrigin(ns_point(p));
+        let origin = ns_point(p);
+        if self.panel.frame().origin != origin {
+            self.panel.setFrameOrigin(origin);
+        }
     }
 
     fn show(&self) {
@@ -201,6 +204,8 @@ impl OverlaySurface for MacSurface {
 
     fn hide(&self) {
         self.panel.orderOut(None);
+        self.layers.borrow_mut().clear();
+        crate::draw::release_scene();
     }
 
     fn set_cursor(&self, c: PointerCursor) {

@@ -8,6 +8,11 @@ layout(location = 2) in vec3 view;
 layout(location = 3) flat in int material;
 layout(location = 0) out vec4 o;
 
+// Only runs without acrylic can write depth before the discard below.
+#ifdef SOLID
+layout(early_fragment_tests) in;
+#endif
+
 void main() {
     vec3 n = normalize(cross(dFdx(view), dFdy(view)));
     vec3 face = normalize(cross(dFdx(local), dFdy(local)));

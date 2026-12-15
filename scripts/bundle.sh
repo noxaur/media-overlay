@@ -23,7 +23,7 @@ BUILD_NUMBER="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)
 # The oldest macOS the bundle runs on (also what Cargo links against).
 export MACOSX_DEPLOYMENT_TARGET=15.0
 
-build() { cargo build --release -p media-overlay -p mediaremote-bridge "$@"; }
+build() { cargo build --locked --release -p media-overlay -p mediaremote-bridge "$@"; }
 
 if [ "$UNIVERSAL" = 1 ]; then
   for t in aarch64-apple-darwin x86_64-apple-darwin; do

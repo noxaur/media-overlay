@@ -15,14 +15,15 @@ use crate::pipes::Pipes;
 /// Frames an unused picture is kept for. Pictures are keyed by how they look; one that wasn't asked for
 /// in a few frames has usually been replaced by a new one (the deck tilting, a blur growing).
 const KEEP_FRAMES: u64 = 8;
-/// Uploaded images (cover art) stay longer: making them again means another upload.
-const KEEP_IMAGES: u64 = 600;
+/// The painted layers have their own textures. After a second without a repaint,
+/// release the source uploads (notably the full-resolution deck and album art).
+const KEEP_IMAGES: u64 = 60;
 /// Kept pictures and blurs may use this much memory; past it the least recently used go first.
 const PICTURE_BUDGET: u64 = 96 << 20;
 /// Uploaded pictures may use this much memory.
-const IMAGE_BUDGET: u64 = 128 << 20;
+const IMAGE_BUDGET: u64 = 24 << 20;
 /// Free targets kept for reuse, at most.
-const POOL_BUDGET: u64 = 64 << 20;
+const POOL_BUDGET: u64 = 12 << 20;
 /// Targets are made in steps of this many pixels, so similar sizes share them.
 const STEP: u32 = 32;
 
@@ -47,14 +48,14 @@ pub struct Resources {
     images: HashMap<u64, Entry<Rc<Texture>>>,
     /// `Canvas::cached` pictures and blurred shapes, by what they are and how they look.
     pictures: HashMap<(Cache, u64), Entry<Picture>>,
-    /// Free RGBA16F targets, and the frame each was given back.
+    /// Free RGBA16F and R16F targets, and the frame each was given back.
     pool: Vec<(Rc<Texture>, u64)>,
     /// Scratch targets handed out this frame (not to be handed out again until it ends).
     lent: Vec<Rc<Texture>>,
     /// Vinyl tables already in this frame's words, by table id.
     pub tables: HashMap<u64, u32>,
     /// Uploads recorded this frame and not yet run, so a snapshot drawn in its own submission can run them too.
-    pending: HashMap<u64, (Rc<Buffer>, Rc<Texture>)>,
+    pending: HashMap<u64, Option<Rc<Buffer>>>,
     /// Whether drawing goes to a snapshot's own submission just now.
     pub nested: bool,
     /// Entries made this frame, whose drawing is recorded but hasn't run: taken back if the recording is
@@ -68,6 +69,13 @@ pub enum Cache {
     Image,
     Picture,
     Blur,
+}
+
+fn upload_step(staging: &Option<Rc<Buffer>>, tex: &Rc<Texture>) -> Step {
+    match staging {
+        Some(buf) => Step::Upload(buf.clone(), tex.clone()),
+        None => Step::Mips(tex.clone()),
+    }
 }
 
 impl Resources {
@@ -89,6 +97,13 @@ impl Resources {
         }
     }
 
+    /// A zoom change invalidates scale-dependent masks and drawings. Keep source
+    /// images and anything already recorded for another view in this batch.
+    pub fn discard_previous_scale(&mut self) {
+        self.pictures.retain(|_, e| e.used == self.frame);
+        self.pool.clear();
+    }
+
     /// Call once the frame's commands have run: scratch comes back, and old entries go.
     pub fn end_frame(&mut self) {
         let f = self.frame;
@@ -101,11 +116,11 @@ impl Resources {
         self.fresh.clear();
         self.images.retain(|_, e| f.saturating_sub(e.used) <= KEEP_IMAGES);
         // Uploaded pictures past their budget go too, least recently used first.
-        let mut held: u64 = self.images.values().map(|e| e.value.width as u64 * e.value.height as u64 * 4).sum();
+        let mut held: u64 = self.images.values().map(|e| e.value.allocation).sum();
         while held > IMAGE_BUDGET {
-            let Some((k, _)) = self.images.iter().map(|(k, e)| (*k, e.used)).min_by_key(|(_, u)| *u) else { break };
+            let Some((k, _)) = self.images.iter().filter(|(_, e)| e.used < f).map(|(k, e)| (*k, e.used)).min_by_key(|(_, u)| *u) else { break };
             if let Some(e) = self.images.remove(&k) {
-                held -= e.value.width as u64 * e.value.height as u64 * 4;
+                held -= e.value.allocation;
             }
         }
         // Pictures not asked for lately, then the least recently used past the budget, go back to the pool.
@@ -117,7 +132,7 @@ impl Resources {
             }
             keep
         });
-        let bytes = |t: &Texture| t.width as u64 * t.height as u64 * 8;
+        let bytes = |t: &Texture| t.allocation;
         let mut total: u64 = self.pictures.values().map(|e| bytes(&e.value.tex)).sum();
         while total > PICTURE_BUDGET {
             let Some((_, k)) = self.pictures.iter().map(|(k, e)| (e.used, *k)).min() else { break };
@@ -177,24 +192,44 @@ impl Resources {
 
     /// Gives a target no one holds any more back to the pool.
     fn give(&mut self, t: Rc<Texture>) {
-        if Rc::strong_count(&t) == 1 && t.mips == 1 && t.format == ash::vk::Format::R16G16B16A16_SFLOAT {
+        if Rc::strong_count(&t) == 1 && t.mips == 1 && matches!(t.format, ash::vk::Format::R16G16B16A16_SFLOAT | ash::vk::Format::R16_SFLOAT) {
             self.pool.push((t, self.frame));
         }
     }
 
     /// An RGBA16F target at least `w × h` (its contents are whatever they were: clear it before drawing).
     pub fn target(&mut self, w: u32, h: u32) -> Result<Rc<Texture>, String> {
+        self.pooled(w, h, Kind::Target)
+    }
+
+    pub fn supports_ink(&self) -> bool {
+        self.pipes.ink != ash::vk::Pipeline::null()
+    }
+
+    pub fn mask(&mut self, w: u32, h: u32, scratch: bool) -> Result<Rc<Texture>, String> {
+        let kind = if self.pipes.mask_fill == ash::vk::Pipeline::null() { Kind::Target } else { Kind::Mask };
+        let t = self.pooled(w, h, kind)?;
+        if scratch {
+            self.lent.push(t.clone());
+        }
+        Ok(t)
+    }
+
+    fn pooled(&mut self, w: u32, h: u32, kind: Kind) -> Result<Rc<Texture>, String> {
         let (w, h) = (w.max(1).div_ceil(STEP) * STEP, h.max(1).div_ceil(STEP) * STEP);
         let best = self
             .pool
             .iter()
             .enumerate()
-            .filter(|(_, (t, _))| t.width >= w && t.height >= h && t.width <= w + w / 2 + STEP && t.height <= h + h / 2 + STEP)
+            .filter(|(_, (t, _))| {
+                (t.format == ash::vk::Format::R16_SFLOAT) == (kind == Kind::Mask)
+                    && t.width >= w && t.height >= h && t.width <= w + w / 2 + STEP && t.height <= h + h / 2 + STEP
+            })
             .min_by_key(|(_, (t, _))| t.width * t.height)
             .map(|(i, _)| i);
         match best {
             Some(i) => Ok(self.pool.swap_remove(i).0),
-            None => Texture::new(&self.gpu, w, h, Kind::Target, false),
+            None => Texture::new(&self.gpu, w, h, kind, false),
         }
     }
 
@@ -211,9 +246,10 @@ impl Resources {
         if let Some(e) = self.images.get_mut(&image.id) {
             e.used = f;
             if self.nested {
-                if let Some((buf, tex)) = self.pending.get(&image.id) {
-                    // Recorded for the frame, which hasn't run yet: the snapshot uploads it first.
-                    rec.steps.push(Step::Upload(buf.clone(), tex.clone()));
+                if let Some(staging) = self.pending.get(&image.id) {
+                    // The outer recording has not run. Direct uploads already have
+                    // level zero, but the snapshot still needs the full mip chain.
+                    rec.steps.push(upload_step(staging, &e.value));
                 }
             }
             return Some(e.value.clone());
@@ -222,11 +258,16 @@ impl Resources {
             return None;
         }
         let tex = Texture::new(&self.gpu, image.width, image.height, Kind::Picture, true).ok()?;
-        let buf = Rc::new(Buffer::new(&self.gpu, image.pixels.len() as u64, ash::vk::BufferUsageFlags::TRANSFER_SRC).ok()?);
-        buf.write(0, &image.pixels);
-        rec.steps.push(Step::Upload(buf.clone(), tex.clone()));
+        let staging = if tex.host_write(&image.pixels) {
+            None
+        } else {
+            let buf = Rc::new(Buffer::new(&self.gpu, image.pixels.len() as u64, ash::vk::BufferUsageFlags::TRANSFER_SRC).ok()?);
+            buf.write(0, &image.pixels);
+            Some(buf)
+        };
+        rec.steps.push(upload_step(&staging, &tex));
         if !self.nested {
-            self.pending.insert(image.id, (buf, tex.clone()));
+            self.pending.insert(image.id, staging);
         }
         self.images.insert(image.id, Entry { value: tex.clone(), used: f });
         self.fresh.push((Cache::Image, image.id));

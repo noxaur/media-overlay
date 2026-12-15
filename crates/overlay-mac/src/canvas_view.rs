@@ -54,6 +54,14 @@ define_class!(
             self.redraw();
         }
 
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn moved_to_window(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
+            if self.window().is_some() {
+                self.redraw();
+            }
+        }
+
         #[unsafe(method(viewDidChangeBackingProperties))]
         fn backing_changed(&self) {
             self.redraw();

@@ -102,11 +102,19 @@ pub struct Pipes {
     /// never asks for those, see `canvas::fill_blend`).
     fills: [vk::Pipeline; FillBlend::ALL.len()],
     pub blur: vk::Pipeline,
+    pub ink: vk::Pipeline,
+    pub ink_flat: vk::Pipeline,
+    pub ink_depth: vk::Pipeline,
+    pub mask_fill: vk::Pipeline,
+    pub mask_blur: vk::Pipeline,
     pub composite: vk::Pipeline,
+    pub opaque: vk::Pipeline,
     pub mesh: vk::Pipeline,
     pub mesh_depth: vk::Pipeline,
     pub flat_with_depth: vk::Pipeline,
     pub resolve: vk::Pipeline,
+    #[cfg(target_os = "macos")]
+    pub bgra: vk::Pipeline,
     /// The vertex shader every dream pressing shares.
     full_v: vk::ShaderModule,
     /// Made the first time each is drawn: most frames show none, and none shows more than a couple.
@@ -119,11 +127,19 @@ impl Pipes {
             gpu: gpu.clone(),
             fills: [vk::Pipeline::null(); FillBlend::ALL.len()],
             blur: vk::Pipeline::null(),
+            ink: vk::Pipeline::null(),
+            ink_flat: vk::Pipeline::null(),
+            ink_depth: vk::Pipeline::null(),
+            mask_fill: vk::Pipeline::null(),
+            mask_blur: vk::Pipeline::null(),
             composite: vk::Pipeline::null(),
+            opaque: vk::Pipeline::null(),
             mesh: vk::Pipeline::null(),
             mesh_depth: vk::Pipeline::null(),
             flat_with_depth: vk::Pipeline::null(),
             resolve: vk::Pipeline::null(),
+            #[cfg(target_os = "macos")]
+            bgra: vk::Pipeline::null(),
             full_v: vk::ShaderModule::null(),
             dreams: RefCell::new(vec![None; DREAMS.len()]),
         };
@@ -159,13 +175,55 @@ impl Pipes {
             }
         }
         self.blur = self.pipeline(full_v, blur_f, target, None)?;
+        let mask = vk::Format::R16_SFLOAT;
+        let features = unsafe { self.gpu.instance.get_physical_device_format_properties(self.gpu.phys, mask) };
+        if features.optimal_tiling_features.contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT
+            | vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+        {
+            // A white mask is painted in one draw onto a cleared target.
+            if let Ok(fill) = self.pipeline(fill_v, fill_f, mask, None) {
+                if let Ok(blur) = self.pipeline(full_v, blur_f, mask, None) {
+                    self.mask_fill = fill;
+                    self.mask_blur = blur;
+                } else {
+                    unsafe { self.gpu.device.destroy_pipeline(fill, None) };
+                }
+            }
+        }
+        let ink = vk::Format::R16G16_SFLOAT;
+        let required = vk::FormatFeatureFlags::COLOR_ATTACHMENT_BLEND | vk::FormatFeatureFlags::COLOR_ATTACHMENT
+            | vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR
+            | vk::FormatFeatureFlags::BLIT_SRC | vk::FormatFeatureFlags::BLIT_DST;
+        let props = unsafe { self.gpu.instance.get_physical_device_format_properties(self.gpu.phys, ink) };
+        if props.optimal_tiling_features.contains(required) {
+            let mut build_ink = || -> Result<(), String> {
+                let fill = module(self, spv!("ink.frag.spv"))?;
+                let comp = module(self, spv!("ink_composite.frag.spv"))?;
+                let blend = Some(FillBlend::Normal.state());
+                self.ink_flat = self.pipeline(comp_v, comp, target, blend)?;
+                self.ink_depth = self.graphics(comp_v, comp, target, blend, Surface::Overlay)?;
+                self.ink = self.pipeline(fill_v, fill, ink, blend)?;
+                Ok(())
+            };
+            if let Err(e) = build_ink() {
+                eprintln!("overlay-gpu: using RGBA for outlines ({e})");
+            }
+        }
         self.composite = self.pipeline(comp_v, comp_f, target, Some(FillBlend::Normal.state()))?;
         let mesh_v = module(self, spv!("mesh.vert.spv"))?;
         let mesh_f = module(self, spv!("mesh.frag.spv"))?;
+        // Keep the exact same fragment math for both pipelines. Compiling out
+        // the acrylic branch changes rounding on Apple GPUs, even on solid faces.
+        let solid_f = module(self, spv!("solid.frag.spv"))?;
+        self.opaque = self.graphics(mesh_v, solid_f, target, None, Surface::Solid)?;
         self.mesh = self.graphics(mesh_v, mesh_f, target, Some(FillBlend::Normal.state()), Surface::Solid)?;
         // A zero write mask leaves only depth writes, including the same fragment discards.
         self.mesh_depth = self.graphics(mesh_v, mesh_f, target, Some(vk::PipelineColorBlendAttachmentState::default()), Surface::DepthOnly)?;
         self.flat_with_depth = self.graphics(comp_v, comp_f, target, Some(FillBlend::Normal.state()), Surface::Overlay)?;
+        #[cfg(target_os = "macos")]
+        if self.gpu.metal_objects {
+            self.bgra = self.pipeline(full_v, resolve_f, vk::Format::B8G8R8A8_UNORM, None)?;
+        }
         self.resolve = self.pipeline(full_v, resolve_f, vk::Format::R8G8B8A8_UNORM, None)?;
         Ok(())
     }
@@ -272,7 +330,9 @@ impl Drop for Pipes {
         unsafe {
             let d = &self.gpu.device;
             let _ = d.device_wait_idle();
-            for p in self.fills.into_iter().chain([self.blur, self.composite, self.resolve, self.mesh, self.mesh_depth, self.flat_with_depth]).chain(self.dreams.borrow().iter().flatten().copied()) {
+            #[cfg(target_os = "macos")]
+            self.gpu.device.destroy_pipeline(self.bgra, None);
+            for p in self.fills.into_iter().chain([self.ink, self.ink_depth, self.ink_flat, self.blur, self.mask_fill, self.mask_blur, self.composite, self.resolve, self.opaque, self.mesh, self.mesh_depth, self.flat_with_depth]).chain(self.dreams.borrow().iter().flatten().copied()) {
                 d.destroy_pipeline(p, None);
             }
             d.destroy_shader_module(self.full_v, None);

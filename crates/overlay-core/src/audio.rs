@@ -3,6 +3,11 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 /// Everything the computer plays, as mono samples, so the scribble can move with the music.
 /// macOS: a Core Audio process tap. Linux: the PipeWire/PulseAudio monitor of the default output.
 pub trait AudioSource {
+    /// Optional platform transform, created once on the frame thread.
+    fn spectrum(&self) -> Option<Box<dyn crate::analyzer::Spectrum>> {
+        None
+    }
+
     fn sample_rate(&self) -> f64;
     /// Fills `dst` with the most recent `dst.len()` samples (mono).
     fn latest_samples(&self, dst: &mut [f32]);
@@ -39,9 +44,17 @@ impl SampleRing {
     /// Called from the audio thread only.
     #[inline(always)]
     pub fn append(&self, sample: f32) {
-        let w = self.write_index.load(Ordering::Relaxed);
-        self.buffer[w].store(sample.to_bits(), Ordering::Relaxed);
-        self.write_index.store((w + 1) & (Self::SIZE - 1), Ordering::Release);
+        self.append_block(std::iter::once(sample));
+    }
+
+    /// Publish one audio callback as a unit, without allocating or synchronizing per sample.
+    pub fn append_block(&self, samples: impl IntoIterator<Item = f32>) {
+        let mut w = self.write_index.load(Ordering::Relaxed);
+        for sample in samples {
+            self.buffer[w].store(sample.to_bits(), Ordering::Relaxed);
+            w = (w + 1) & (Self::SIZE - 1);
+        }
+        self.write_index.store(w, Ordering::Release);
     }
 
     pub fn latest(&self, dst: &mut [f32]) {
@@ -83,6 +96,18 @@ pub trait OutputVolume {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocks_wrap_and_mix_with_single_samples() {
+        let r = SampleRing::new();
+        r.append_block((0..SampleRing::SIZE - 2).map(|i| i as f32));
+        r.append_block([1., 2., 3., 4.]);
+        r.append_block([]);
+        r.append(5.);
+        let mut out = [0.; 6];
+        r.latest(&mut out);
+        assert_eq!(out, [(SampleRing::SIZE - 3) as f32, 1., 2., 3., 4., 5.]);
+    }
 
     #[test]
     fn ring_returns_latest_in_order() {

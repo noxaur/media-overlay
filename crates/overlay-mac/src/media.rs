@@ -250,6 +250,10 @@ impl MediaController for MediaRemoteMedia {
         self.inner.info.borrow().clone()
     }
 
+    fn refresh_info(&self, current: &mut TrackInfo, builtin_art: bool) {
+        current.refresh(&self.inner.info.borrow(), builtin_art);
+    }
+
     fn app_name(&self) -> Option<String> {
         self.inner.app_name.borrow().clone()
     }

@@ -58,6 +58,17 @@ float seg_area(vec4 s, vec2 p) {
 float winding(uint ci, uint row, vec2 p) {
     Cell c = cells[ci];
     float w = c.backdrop == NONE ? 0.0 : wf(c.backdrop + row);
+#ifdef INK
+    if (c.rows != NONE) {
+        uint activeEdges = words[c.rows + row];
+        while (activeEdges != 0u) {
+            uint i = uint(findLSB(activeEdges));
+            w += seg_area(segs[c.seg_off + i], p);
+            activeEdges &= activeEdges - 1u;
+        }
+        return w;
+    }
+#endif
     for (uint i = 0u; i < c.seg_count; i++) {
         w += seg_area(segs[c.seg_off + i], p);
     }
@@ -126,7 +137,8 @@ vec4 paint(Draw D, vec2 at) {
         return texture(tex, q) * D.color.a;
     }
     if (kind == K_MASK) {
-        return D.color * texture(tex, q).a;
+        vec4 mask = texture(tex, q);
+        return D.color * (D.k.z != 0u ? mask.r : mask.a);
     }
     if (kind == K_VINYL) {
         return vinyl(D.c.z, q, D.m0.xy) * D.color.a;
@@ -152,6 +164,12 @@ void main() {
     if (I.cell != NONE) {
         shape = rule(winding(I.cell, uint(int(p.y) - I.origin.y), p), (D.k.y & 1u) != 0u);
     }
+#ifdef INK
+    // No clip masks or material evaluation for solid monochrome paths. Duplicate
+    // alpha in G for storage and A for hardware source-over blending.
+    if (shape <= 0.0) discard;
+    o0 = D.color.raaa * shape;
+#else
     float clip = clip_cov(D.c.x, D.c.y, p);
     uint blend = D.c.w;
     vec4 s = paint(D, p + 0.5);
@@ -174,5 +192,6 @@ void main() {
     } else {
         o1 = vec4(1.0 - cov);
     }
+#endif
 #endif
 }

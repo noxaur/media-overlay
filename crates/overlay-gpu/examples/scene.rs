@@ -1,6 +1,7 @@
 //! The overlay drawn by the GPU renderer.
 //!   cargo run --release -p overlay-gpu --example scene -- [out-prefix]   writes <prefix>-gpu.png
 //!   ... --example scene -- --bench                                       times frames the way the app draws them
+//!   ... --example scene -- --bench-motion                                12 rpm, natural tilt drift and synthetic waveform at 60 Hz
 //! Environment: MO_FLAG_vinyl=0 for the CD, MO_SCALE (default 2), MO_TILT="x,y" (degrees), MO_PICTURE=1.
 //! MO_CUE=0.38 previews a song at 38%, MO_SIDE=0 puts the cabinet on the right, MO_WALL=1 holds it still against the wall.
 //! MO_SPOTIFY=1 plays from Spotify, which adds the Spotify key. MO_SPOTIFY=heart adds the heart too.
@@ -118,6 +119,36 @@ fn main() {
     let size = window_size();
     let mut r = Renderer::new().expect("a Vulkan GPU");
     eprintln!("GPU: {}", r.device_name());
+    #[cfg(target_os = "macos")]
+    if mode == Some("--bench-motion") {
+        let mut m = model();
+        m.light = overlay_core::Lighting::default();
+        m.scribble.x = 1.;
+        m.analyzer.level = 0.6;
+        m.analyzer.bands = std::array::from_fn(|i| (i as f32 * 0.7).cos().abs());
+        let mut held = None;
+        let start = std::time::Instant::now();
+        let mut late = 0;
+        for i in 0..3600 {
+            m.t = i as f64 / 60.;
+            m.disc_angle = m.t * overlay_core::Deck::OMEGA;
+            m.analyzer.wave = std::array::from_fn(|j| ((i + j) as f32 * 0.33).sin());
+            m.tilt_x.x = 5. + 1.6 * (m.t * 0.31).sin() + 0.9 * (m.t * 0.73 + 1.3).sin();
+            m.tilt_y.x = 7. + 1.6 * (m.t * 0.27 + 2.1).sin() + 0.9 * (m.t * 0.61 + 0.4).sin();
+            let frame = r.frame(size, scale, &Output::Surface, |comp| {
+                draw_overlay(&m, comp, size);
+                true
+            }).unwrap();
+            assert!(matches!(frame, Some(Presented::Surface(_))));
+            drop(std::mem::replace(&mut held, frame));
+            let deadline = std::time::Duration::from_secs_f64(m.t + 1. / 60.);
+            let elapsed = start.elapsed();
+            late += usize::from(i >= 60 && elapsed > deadline);
+            std::thread::sleep(deadline.saturating_sub(elapsed));
+        }
+        eprintln!("frames=3600 elapsed={:?} late_after_first_second={late}", start.elapsed());
+        return;
+    }
     if benchmarking {
         return bench(&mut r, size, scale, mode == Some("--bench-idle"));
     }

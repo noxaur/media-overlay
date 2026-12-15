@@ -31,6 +31,10 @@ pub fn fresh_model() -> Model {
     for _ in 0..30 {
         model.tick(1.0 / 60.0, Vector::ZERO, None, None);
     }
+    // Allow reproducible headless pixel comparisons across wall-clock times.
+    if flag("--fixed-light") {
+        model.light = overlay_core::Lighting::default();
+    }
     model
 }
 

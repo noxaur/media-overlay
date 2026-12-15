@@ -66,6 +66,12 @@ pub fn draw_record(c: &mut dyn Canvas, m: &Model, n: Vec3) {
     }
 }
 
+fn print_tint(m: &Model) -> Color {
+    let light = &m.light;
+    let tint_v = v3(1.0, 1.0, 1.0).mix(light.color, 0.11) * (light.ambient + 0.45 + light.intensity * 0.4).clamp(0.8, 1.0);
+    Color::from_vec(tint_v)
+}
+
 /// Everything `part` looks like depends on, so its pixels can be kept while this stays the same. (The
 /// record's turn is left out of the spinning parts: their layers turn them.)
 pub fn part_key(m: &Model, n: Vec3, part: Part) -> u64 {
@@ -73,8 +79,17 @@ pub fn part_key(m: &Model, n: Vec3, part: Part) -> u64 {
     let (d, col) = (light.direction, light.color);
     let mut h = mix(0, part as u64);
     let mut f = |v: f64, per: f64| h = mix(h, snap(v, per));
-    for v in [d.x, d.y, d.z, col.x, col.y, col.z, light.intensity, light.ambient, m.picture_disc as u8 as f64] {
-        f(v, 4096.0);
+    f(m.picture_disc as u8 as f64, 1.);
+    if part.spins() {
+        // The printed layers see the quantized tint alone. Directional
+        // reflections and grooves are painted on the stationary surface.
+        for v in super::label::tint_bytes(print_tint(m)) {
+            f(v as f64, 1.);
+        }
+    } else {
+        for v in [d.x, d.y, d.z, col.x, col.y, col.z, light.intensity, light.ambient] {
+            f(v, 4096.0);
+        }
     }
     f(if part == Part::Top { crate::scene::dream::cover(m) } else { 0.0 }, 64.0);
     // The platter and the record's edge only slide with the tilt (by three points at most), so a
@@ -108,8 +123,7 @@ pub fn draw_part(c: &mut dyn Canvas, m: &Model, n: Vec3, part: Part) {
     let light_angle = (-l.y).atan2(l.x);
     let (lc, ls) = (light_angle.cos(), light_angle.sin());
     let label_d = t::LABEL_RADIUS * 2.0;
-    let tint_v = v3(1.0, 1.0, 1.0).mix(light.color, 0.11) * (light.ambient + 0.45 + light.intensity * 0.4).clamp(0.8, 1.0);
-    let tint = Color::from_vec(tint_v);
+    let tint = print_tint(m);
     let i = light.intensity;
     let disc = circle(0.0, 0.0, rz);
 

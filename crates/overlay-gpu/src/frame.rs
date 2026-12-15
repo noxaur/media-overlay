@@ -10,6 +10,7 @@ use ash::vk;
 use bytemuck::{Pod, Zeroable};
 
 use crate::cells::Scratch;
+use crate::irect::IRect;
 use crate::device::{Gpu, SamplerKind};
 use crate::mem::{range, Buffer, Kind, Texture};
 use crate::pipes::{FillBlend, Pipes};
@@ -22,7 +23,7 @@ pub struct CellRec {
     pub seg_off: u32,
     pub seg_count: u32,
     pub backdrop: u32,
-    pub pad: u32,
+    pub rows: u32,
 }
 
 #[repr(C)]
@@ -69,6 +70,7 @@ pub struct Data {
     pub words: Vec<u32>,
     /// Working space for `cells::bin`, kept with the data so it is reused from shape to shape.
     pub scratch: Scratch,
+    pub polygon: crate::flatten::Poly,
 }
 
 impl Data {
@@ -93,6 +95,16 @@ pub struct Sampled {
     pub sampler: SamplerKind,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MeshDraw {
+    /// General shader with alpha blending, also used for pixel references.
+    Standard,
+    /// Establish nearest depth before blending a faded solid.
+    Faded,
+    /// Skip blending and fragment discard for runs without acrylic.
+    OpaqueRuns,
+}
+
 pub enum Cmd {
     /// Instanced cell quads `first..first + count`.
     Fill { blend: FillBlend, tex: Option<Sampled>, first: u32, count: u32, scissor: [i32; 4] },
@@ -102,12 +114,14 @@ pub enum Cmd {
     /// at `words` (see `canvas::dream`).
     Dream { style: u32, src: Rc<Texture>, words: u32 },
     /// A scene layer's quad; its transform and the rest are at `words`.
-    Composite { tex: Rc<Texture>, words: u32, mesh: Option<Rc<crate::mesh::Mesh>>, translucent: bool },
+    Composite { tex: Rc<Texture>, words: u32, mesh: Option<Rc<crate::mesh::Mesh>>, mode: MeshDraw, clip: Option<IRect> },
     /// The finished picture to 8 bits.
     Resolve { src: Rc<Texture>, dither: bool },
 }
 
 pub struct Pass {
+    /// A cropped scene still projects into the original window-sized viewport.
+    pub crop: Option<(vk::Rect2D, vk::Extent2D)>,
     pub depth: Option<Rc<Texture>>,
     pub multisample: Option<Rc<Texture>>,
     pub target: Rc<Texture>,
@@ -167,7 +181,7 @@ impl Recording {
     pub fn pass(&mut self, target: &Rc<Texture>, origin: (i32, i32)) -> &mut Pass {
         let reuse = matches!(self.steps.last(), Some(Step::Pass(p)) if Rc::ptr_eq(&p.target, target));
         if !reuse {
-            self.steps.push(Step::Pass(Pass { depth: None, multisample: None, target: target.clone(), origin, clear: false, cmds: Vec::new() }));
+            self.steps.push(Step::Pass(Pass { crop: None, depth: None, multisample: None, target: target.clone(), origin, clear: false, cmds: Vec::new() }));
         }
         match self.steps.last_mut() {
             Some(Step::Pass(p)) => p,
@@ -177,7 +191,7 @@ impl Recording {
 
     /// Starts `target` over: transparent, then whatever is drawn next.
     pub fn clear(&mut self, target: &Rc<Texture>, origin: (i32, i32)) {
-        self.steps.push(Step::Pass(Pass { depth: None, multisample: None, target: target.clone(), origin, clear: true, cmds: Vec::new() }));
+        self.steps.push(Step::Pass(Pass { crop: None, depth: None, multisample: None, target: target.clone(), origin, clear: true, cmds: Vec::new() }));
     }
 
     /// Finishes `src` into the 8-bit image `out`, dithered or not.
@@ -186,14 +200,53 @@ impl Recording {
         self.pass(out, (0, 0)).cmds.push(Cmd::Resolve { src, dither });
     }
 
-    /// Finishes `src` into a new 8-bit image of its size and copies that to a buffer, which is what to read
-    /// the pixels from once the recording has run.
-    pub fn read_back(&mut self, gpu: &Rc<Gpu>, src: Rc<Texture>) -> Result<Rc<Buffer>, String> {
-        let out = Texture::new(gpu, src.width, src.height, Kind::Output, false)?;
-        let buf = Rc::new(Buffer::new(gpu, src.width as u64 * src.height as u64 * 4, vk::BufferUsageFlags::TRANSFER_DST)?);
-        self.resolve(src, &out, false);
-        self.steps.push(Step::Readback(out, buf.clone()));
-        Ok(buf)
+    pub fn read_back(&mut self, gpu: &Rc<Gpu>, src: Rc<Texture>) -> Result<Readback, String> {
+        let dst = Readback::new(gpu, src.width, src.height)?;
+        dst.record(self, src, false);
+        Ok(dst)
+    }
+}
+
+/// A resolved RGBA8 image and, on devices without host transfers, its staging buffer.
+#[derive(Clone)]
+pub struct Readback {
+    out: Rc<Texture>,
+    staging: Option<Rc<Buffer>>,
+}
+
+impl Readback {
+    pub fn new(gpu: &Rc<Gpu>, w: u32, h: u32) -> Result<Self, String> {
+        let out = Texture::new(gpu, w, h, Kind::Output, false)?;
+        let staging = if gpu.host_copy.is_some() { None } else { Some(Self::buffer(&out)?) };
+        Ok(Self { out, staging })
+    }
+
+    fn buffer(out: &Texture) -> Result<Rc<Buffer>, String> {
+        Ok(Rc::new(Buffer::new(&out.gpu, u64::from(out.width) * u64::from(out.height) * 4, vk::BufferUsageFlags::TRANSFER_DST)?))
+    }
+
+    pub fn record(&self, rec: &mut Recording, src: Rc<Texture>, dither: bool) {
+        rec.resolve(src, &self.out, dither);
+        if let Some(buf) = &self.staging {
+            rec.steps.push(Step::Readback(self.out.clone(), buf.clone()));
+        }
+    }
+
+    /// Only after the submission fence. If a driver rejects the host copy,
+    /// retry the same resolved pixels through the ordinary transfer commands.
+    pub fn image(&self, enc: &mut Encoder) -> Result<overlay_draw::Image, String> {
+        let (w, h) = (self.out.width, self.out.height);
+        if let Some(buf) = &self.staging {
+            return Ok(buf.image(w, h));
+        }
+        if let Some(px) = self.out.host_read() {
+            return Ok(overlay_draw::Image::from_premultiplied(w, h, px));
+        }
+        let buf = Self::buffer(&self.out)?;
+        let mut rec = enc.recording();
+        rec.steps.push(Step::Readback(self.out.clone(), buf.clone()));
+        enc.run(rec)?;
+        Ok(buf.image(w, h))
     }
 }
 
@@ -204,6 +257,8 @@ pub struct Encoder {
     pool: vk::CommandPool,
     cb: vk::CommandBuffer,
     fence: vk::Fence,
+    #[cfg(target_os = "macos")]
+    waiter: Option<FenceWaiter>,
     set: vk::DescriptorSet,
     buffers: [Option<Buffer>; 5],
     /// Bound to set 1 for fills that sample nothing (every pipeline declares the set).
@@ -235,7 +290,10 @@ impl Encoder {
                 .allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(gpu.pool).set_layouts(&layouts))
                 .map_err(|e| e.to_string())?[0];
             let dummy = Texture::new(gpu, 1, 1, Kind::Target, false)?;
-            Ok(Encoder { gpu: gpu.clone(), pipes: pipes.clone(), pool, cb, fence, set, buffers: [None, None, None, None, None], dummy, in_flight: None, spare: Data::default() })
+            Ok(Encoder { gpu: gpu.clone(), pipes: pipes.clone(), pool, cb, fence,
+                #[cfg(target_os = "macos")]
+                waiter: None,
+                set, buffers: [None, None, None, None, None], dummy, in_flight: None, spare: Data::default() })
         }
     }
 
@@ -293,6 +351,21 @@ impl Encoder {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn notify(&mut self, wake: fn()) -> bool {
+        if !self.in_flight() {
+            return false;
+        }
+        if self.waiter.is_none() {
+            self.waiter = FenceWaiter::new(self.gpu.device.clone(), self.fence, self.gpu.patience);
+        }
+        let Some(w) = &mut self.waiter else { return false };
+        if !w.pending {
+            w.pending = w.start.send(wake).is_ok();
+        }
+        w.pending
+    }
+
     /// Whether the last submission is done (true when there is none), waiting for it when `wait` is set.
     /// Once done, its steps (and the textures they held) are let go, and descriptor sets retired meanwhile
     /// are freed.
@@ -301,6 +374,25 @@ impl Encoder {
             return Ok(true);
         }
         let d = &self.gpu.device;
+        // Never reset the fence while another thread is inside vkWaitForFences.
+        #[cfg(target_os = "macos")]
+        if let Some(w) = self.waiter.as_mut().filter(|w| w.pending) {
+            let result = if wait {
+                w.done.recv().ok()
+            } else {
+                match w.done.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(false),
+                    r => r.ok(),
+                }
+            };
+            w.pending = false;
+            if result != Some(Ok(())) {
+                return Err(format!("GPU fence wait failed: {result:?}"));
+            }
+            // The worker has already waited for this fence. The encoder is
+            // its only resetter, so the notification is sufficient.
+            return self.retire_submission().map(|()| true);
+        }
         let done = unsafe {
             if wait {
                 let waited = d.wait_for_fences(&[self.fence], true, self.gpu.patience);
@@ -318,10 +410,15 @@ impl Encoder {
             Ok(true) => Ok(()),
             Err(e) => Err(format!("frame fence: {e}")),
         };
-        unsafe { d.reset_fences(&[self.fence]).map_err(|e| e.to_string())? };
+        self.retire_submission()?;
+        done.map(|_| true)
+    }
+
+    fn retire_submission(&mut self) -> Result<(), String> {
+        unsafe { self.gpu.device.reset_fences(&[self.fence]).map_err(|e| e.to_string())? };
         self.in_flight = None;
         self.gpu.free_retired_sets();
-        done.map(|_| true)
+        Ok(())
     }
 
     fn upload(&mut self, data: &Data) -> Result<(), String> {
@@ -428,7 +525,10 @@ impl Encoder {
                         .resolve_image_view(t.attach_view())
                         .resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
                 }
-                let area = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: vk::Extent2D { width: t.width, height: t.height } };
+                let (area, viewport) = p.crop.unwrap_or((vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent: vk::Extent2D { width: t.width, height: t.height },
+                }, vk::Extent2D { width: t.width, height: t.height }));
                 // A view of level 0 only: targets with mips are drawn at full size and their mips built after.
                 let mut info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&attach);
                 let depth;
@@ -444,15 +544,15 @@ impl Encoder {
                     info = info.depth_attachment(&depth);
                 }
                 self.gpu.begin_rendering(cb, &info);
-                let vp = vk::Viewport { x: 0.0, y: 0.0, width: t.width as f32, height: t.height as f32, min_depth: 0.0, max_depth: 1.0 };
+                let vp = vk::Viewport { x: 0.0, y: 0.0, width: viewport.width as f32, height: viewport.height as f32, min_depth: 0.0, max_depth: 1.0 };
                 d.cmd_set_viewport(cb, 0, &[vp]);
-                d.cmd_set_scissor(cb, 0, &[area]);
+                let mut last_scissor = None;
                 d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.gpu.pipeline_layout, 0, &[self.set], &[]);
                 let mut bound = (vk::Pipeline::null(), vk::DescriptorSet::null());
                 let dummy = self.dummy.set(SamplerKind::Clamp);
                 for c in &p.cmds {
                     // Push constants: the target's origin and size, then the command's own four words.
-                    let mut push = [p.origin.0 as u32, p.origin.1 as u32, (t.width as f32).to_bits(), (t.height as f32).to_bits(), 0, 0, 0, 0];
+                    let mut push = [p.origin.0 as u32, p.origin.1 as u32, (viewport.width as f32).to_bits(), (viewport.height as f32).to_bits(), 0, 0, 0, 0];
                     let mut scissor = area;
                     // What to draw: pipeline, texture set, vertices, instances, first instance.
                     let (pipe, set, verts, count, first) = match c {
@@ -466,25 +566,53 @@ impl Encoder {
                                 offset: vk::Offset2D { x: x0, y: y0 },
                                 extent: vk::Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 },
                             };
-                            (pipes.fill(*blend), tex.as_ref().map_or(dummy, |s| s.tex.set(s.sampler)), 6, *count, *first)
+                            let pipe = if t.format == vk::Format::R16G16_SFLOAT {
+                                debug_assert!(*blend == FillBlend::Normal && tex.is_none());
+                                pipes.ink
+                            } else if t.format == vk::Format::R16_SFLOAT {
+                                debug_assert!(*blend == FillBlend::Normal && tex.is_none());
+                                pipes.mask_fill
+                            } else {
+                                pipes.fill(*blend)
+                            };
+                            (pipe, tex.as_ref().map_or(dummy, |s| s.tex.set(s.sampler)), 6, *count, *first)
                         }
                         Cmd::Blur { src, words, dir } => {
                             push[4..8].copy_from_slice(&[*words, *dir, (src.width as f32).to_bits(), (src.height as f32).to_bits()]);
-                            (pipes.blur, src.set(SamplerKind::Border), 3, 1, 0)
+                            let pipe = if t.format == vk::Format::R16_SFLOAT { pipes.mask_blur } else { pipes.blur };
+                            (pipe, src.set(SamplerKind::Border), 3, 1, 0)
                         }
                         Cmd::Dream { style, src, words } => {
                             let Some(pipe) = pipes.dream(*style as usize) else { continue };
                             push[4] = *words;
                             (pipe, src.set(SamplerKind::Clamp), 3, 1, 0)
                         }
-                        Cmd::Composite { tex, words, mesh, .. } => {
+                        Cmd::Composite { tex, words, mesh, mode, clip } => {
+                            if let Some(rect) = clip {
+                                let vk::Offset2D { x, y } = area.offset;
+                                let r = rect.intersect(&IRect::new(x, y, x + area.extent.width as i32, y + area.extent.height as i32));
+                                if r.is_empty() { continue }
+                                scissor.offset = vk::Offset2D { x: r.x0, y: r.y0 };
+                                scissor.extent = vk::Extent2D { width: r.width() as u32, height: r.height() as u32 };
+                            }
                             push[4] = *words;
-                            let pipe = if mesh.is_some() { pipes.mesh } else if p.depth.is_some() { pipes.flat_with_depth } else { pipes.composite };
+                            let pipe = if let Some(m) = mesh {
+                                if *mode == MeshDraw::OpaqueRuns && m.runs[0].1 { pipes.opaque } else { pipes.mesh }
+                            } else if tex.format == vk::Format::R16G16_SFLOAT {
+                                if p.depth.is_some() { pipes.ink_depth } else { pipes.ink_flat }
+                            } else if p.depth.is_some() {
+                                pipes.flat_with_depth
+                            } else {
+                                pipes.composite
+                            };
                             (pipe, tex.set(SamplerKind::Layer), 6, 1, 0)
                         }
                         Cmd::Resolve { src, dither } => {
                             push[4] = *dither as u32;
-                            (pipes.resolve, src.set(SamplerKind::Clamp), 3, 1, 0)
+                            let resolve = pipes.resolve;
+                            #[cfg(target_os = "macos")]
+                            let resolve = if t.surface.is_some() { pipes.bgra } else { resolve };
+                            (resolve, src.set(SamplerKind::Clamp), 3, 1, 0)
                         }
                     };
                     if pipe != bound.0 {
@@ -494,19 +622,33 @@ impl Encoder {
                         d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, self.gpu.pipeline_layout, 1, &[set], &[]);
                     }
                     bound = (pipe, set);
-                    d.cmd_set_scissor(cb, 0, &[scissor]);
+                    if last_scissor != Some(scissor) {
+                        d.cmd_set_scissor(cb, 0, &[scissor]);
+                        last_scissor = Some(scissor);
+                    }
                     d.cmd_push_constants(cb, self.gpu.pipeline_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, bytemuck::cast_slice(&push));
-                    if let Cmd::Composite { mesh: Some(m), translucent, .. } = c {
+                    if let Cmd::Composite { mesh: Some(m), mode, .. } = c {
                         d.cmd_bind_vertex_buffers(cb, 0, &[m.buffer.buf], &[0]);
                         d.cmd_bind_index_buffer(cb, m.buffer.buf, m.index_offset, vk::IndexType::UINT16);
                         // Establish the nearest surface before blending a faded solid.
                         // Opaque meshes can overwrite farther faces in a single draw.
-                        if *translucent {
+                        if *mode == MeshDraw::Faded {
                             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipes.mesh_depth);
                             d.cmd_draw_indexed(cb, m.count, 1, 0, 0, 0);
                             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipe);
                         }
-                        d.cmd_draw_indexed(cb, m.count, 1, 0, 0, 0);
+                        if *mode == MeshDraw::OpaqueRuns {
+                            for (range, opaque) in &m.runs {
+                                let pipeline = if *opaque { pipes.opaque } else { pipes.mesh };
+                                if bound.0 != pipeline {
+                                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                                    bound.0 = pipeline;
+                                }
+                                d.cmd_draw_indexed(cb, range.len() as u32, 1, range.start, 0, 0);
+                            }
+                        } else {
+                            d.cmd_draw_indexed(cb, m.count, 1, 0, 0, 0);
+                        }
                     } else {
                         d.cmd_draw(cb, verts, count, 0, first);
                     }
@@ -576,8 +718,42 @@ fn copy_region(t: &Texture) -> vk::BufferImageCopy {
         .image_extent(vk::Extent3D { width: t.width, height: t.height, depth: 1 })
 }
 
+/// Only the fence and device handles cross threads. The encoder retains the device
+/// and joins this worker before destroying either handle, including on device loss.
+#[cfg(target_os = "macos")]
+struct FenceWaiter {
+    start: std::sync::mpsc::SyncSender<fn()>,
+    done: std::sync::mpsc::Receiver<Result<(), vk::Result>>,
+    worker: std::thread::JoinHandle<()>,
+    pending: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl FenceWaiter {
+    fn new(device: ash::Device, fence: vk::Fence, timeout: u64) -> Option<Self> {
+        let (start, jobs) = std::sync::mpsc::sync_channel::<fn()>(1);
+        let (finish, done) = std::sync::mpsc::sync_channel(1);
+        let worker = std::thread::Builder::new().name("Overlay fence".into()).spawn(move || {
+            while let Ok(wake) = jobs.recv() {
+                // SAFETY: finish consumes the result before resetting the fence.
+                let result = unsafe { device.wait_for_fences(&[fence], true, timeout) };
+                if finish.send(result).is_err() {
+                    break;
+                }
+                wake();
+            }
+        }).ok()?;
+        Some(Self { start, done, worker, pending: false })
+    }
+}
+
 impl Drop for Encoder {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(w) = self.waiter.take() {
+            drop(w.start);
+            let _ = w.worker.join();
+        }
         unsafe {
             let d = &self.gpu.device;
             let _ = d.device_wait_idle();

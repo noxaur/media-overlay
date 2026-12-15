@@ -1,9 +1,19 @@
 use crate::audio::AudioSource;
 
+/// Magnitudes of the first N/2 bins of a real N-sample transform, scaled by two.
+pub trait Spectrum {
+    fn magnitudes(&mut self, input: &[f32], out: &mut [f32]);
+}
+
+impl Spectrum for Fft {
+    fn magnitudes(&mut self, input: &[f32], out: &mut [f32]) {
+        Fft::magnitudes(self, input, out)
+    }
+}
+
 /// Turns system audio into things a scribble can dance to: log-spaced bands, loudness, bass and a short waveform.
-/// Plain Rust (no Accelerate), so it runs the same on every platform.
 pub struct Analyzer {
-    fft: Fft,
+    fft: Box<dyn Spectrum>,
     window: Vec<f32>,
     samples: Vec<f32>,
     windowed: Vec<f32>,
@@ -29,11 +39,15 @@ impl Analyzer {
     pub const N: usize = 2048;
 
     pub fn new() -> Analyzer {
+        Self::with_spectrum(None)
+    }
+
+    pub fn with_spectrum(spectrum: Option<Box<dyn Spectrum>>) -> Analyzer {
         let n = Self::N;
         // Hann, "denormalized" (periodic): 0.5 * (1 - cos(2πi/n)).
         let window = (0..n).map(|i| (0.5 * (1.0 - (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos())) as f32).collect();
         Analyzer {
-            fft: Fft::new(n),
+            fft: spectrum.unwrap_or_else(|| Box::new(Fft::new(n))),
             window,
             samples: vec![0.0; n],
             windowed: vec![0.0; n],
@@ -152,14 +166,19 @@ impl Fft {
         assert!(size > 1 && size.is_power_of_two(), "FFT size must be a power of two");
         let bits = size.trailing_zeros();
         let tau = 2.0 * std::f64::consts::PI;
+        // Store each stage's twiddles together, so the butterfly reads six contiguous slices.
+        let indices = (0..bits).flat_map(|stage| {
+            let half = 1 << stage;
+            (0..half).map(move |k| k * (size / (2 * half)))
+        });
         Fft {
             size,
-            cos_t: (0..size / 2).map(|i| (tau * i as f64 / size as f64).cos() as f32).collect(),
-            sin_t: (0..size / 2).map(|i| -(tau * i as f64 / size as f64).sin() as f32).collect(),
-            reversed: (0..size)
+            cos_t: indices.clone().map(|i| (tau * i as f64 / size as f64).cos() as f32).collect(),
+            sin_t: indices.map(|i| -(tau * i as f64 / size as f64).sin() as f32).collect(),
+            reversed: (0..size / 4)
                 .map(|i| {
                     let (mut r, mut x) = (0, i);
-                    for _ in 0..bits {
+                    for _ in 0..bits - 2 {
                         r = (r << 1) | (x & 1);
                         x >>= 1;
                     }
@@ -174,34 +193,56 @@ impl Fft {
     /// |X[k]| × 2 for k in 0..size/2.
     pub fn magnitudes(&mut self, input: &[f32], out: &mut [f32]) {
         let size = self.size;
-        for (&at, &v) in self.reversed.iter().zip(&input[..size]) {
-            self.re[at] = v;
+        if size == 2 {
+            let sum = input[0] + input[1];
+            out[0] = 2.0 * (sum * sum).sqrt();
+            return;
         }
-        self.im.fill(0.0);
-        let mut len = 2;
+        // Start with groups of four real samples in bit-reversed order. Each
+        // group shares the same reversed high bits and needs one twiddle.
+        let quarter = size / 4;
+        let (a, rest) = input[..size].split_at(quarter);
+        let (c, rest) = rest.split_at(quarter);
+        let (b, d) = rest.split_at(quarter);
+        let d = &d[..quarter];
+        let (wr, wi) = (self.cos_t[2], self.sin_t[2]);
+        let re = self.re.as_chunks_mut::<4>().0;
+        let im = self.im.as_chunks_mut::<4>().0;
+        for (i, &at) in self.reversed.iter().enumerate() {
+            let (ab, cd) = (a[i] + b[i], c[i] + d[i]);
+            let (x, y) = (a[i] - b[i], c[i] - d[i]);
+            re[at] = [ab + cd, x + y * wr, ab - cd, x - y * wr];
+            im[at] = [0.0, y * wi, 0.0, -y * wi];
+        }
+        if size >= 8 {
+            self.stage(8);
+        }
+        let mut len = 16;
         while len <= size {
-            let half = len / 2;
-            let stride = size / len;
-            let mut start = 0;
-            while start < size {
-                for k in 0..half {
-                    let wr = self.cos_t[k * stride];
-                    let wi = self.sin_t[k * stride];
-                    let a = start + k;
-                    let b = a + half;
-                    let tr = self.re[b] * wr - self.im[b] * wi;
-                    let ti = self.re[b] * wi + self.im[b] * wr;
-                    self.re[b] = self.re[a] - tr;
-                    self.im[b] = self.im[a] - ti;
-                    self.re[a] += tr;
-                    self.im[a] += ti;
-                }
-                start += len;
-            }
+            self.stage(len);
             len <<= 1;
         }
         for ((o, re), im) in out[..size / 2].iter_mut().zip(&self.re).zip(&self.im) {
             *o = 2.0 * (re * re + im * im).sqrt();
+        }
+    }
+
+    #[inline(always)]
+    fn stage(&mut self, len: usize) {
+        let half = len / 2;
+        let wr = &self.cos_t[half - 1..len - 1];
+        let wi = &self.sin_t[half - 1..len - 1];
+        for (re, im) in self.re.chunks_exact_mut(len).zip(self.im.chunks_exact_mut(len)) {
+            let (ar, br) = re.split_at_mut(half);
+            let (ai, bi) = im.split_at_mut(half);
+            for k in 0..half {
+                let tr = br[k] * wr[k] - bi[k] * wi[k];
+                let ti = br[k] * wi[k] + bi[k] * wr[k];
+                br[k] = ar[k] - tr;
+                bi[k] = ai[k] - ti;
+                ar[k] += tr;
+                ai[k] += ti;
+            }
         }
     }
 }
@@ -213,7 +254,27 @@ mod tests {
 
     #[test]
     fn fft_matches_naive_dft_scaled_by_two() {
-        let n = 256;
+        for n in [2, 4, 8, 16, 64, 256] {
+            check_dft(n);
+        }
+    }
+
+    #[test]
+    fn reusing_an_fft_overwrites_the_previous_spectrum() {
+        let mut fft = Fft::new(Analyzer::N);
+        let mut out = vec![0.; Analyzer::N / 2];
+        let mut samples = vec![0.; Analyzer::N];
+        for i in [0, 1, 511, 1024, 2047] {
+            samples[i] = 1.;
+            fft.magnitudes(&samples, &mut out);
+            assert!(out.iter().all(|v| (v - 2.).abs() < 1e-5));
+            samples[i] = 0.;
+            fft.magnitudes(&samples, &mut out);
+            assert!(out.iter().all(|v| *v == 0.));
+        }
+    }
+
+    fn check_dft(n: usize) {
         let input: Vec<f32> = (0..n)
             .map(|i| {
                 let x = i as f64;

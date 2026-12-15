@@ -125,7 +125,7 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
             .transform(pose(m, center, view, pump, scale))
             .opacity(halo_opacity);
         // Outlines only: a compositor that fills shapes itself takes them as they are, no pixels drawn.
-        comp.shapes(&spec, &halo::halo_shapes(m, center, r));
+        halo::with_shapes(m, center, r, |paths| comp.shapes(&spec, paths));
     }
 
     let disc_opacity = away * disc_fade;

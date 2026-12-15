@@ -41,6 +41,7 @@ pub(crate) struct DmabufFns {
 }
 
 pub struct Gpu {
+    pub(crate) host_copy: Option<ash::ext::host_image_copy::Device>,
     pub(crate) allocations: crate::perf::Allocations,
     pub(crate) _entry: ash::Entry,
     pub(crate) instance: ash::Instance,
@@ -51,6 +52,8 @@ pub struct Gpu {
     pub(crate) family: u32,
     pub(crate) mem: vk::PhysicalDeviceMemoryProperties,
     pub(crate) rendering: Rendering,
+    #[cfg(target_os = "macos")]
+    pub(crate) metal_objects: bool,
     pub(crate) dual_source: bool,
     pub(crate) depth_format: vk::Format,
     pub(crate) mesh_samples: vk::SampleCountFlags,
@@ -108,6 +111,26 @@ fn has(exts: &[vk::ExtensionProperties], name: &CStr) -> bool {
     exts.iter().any(|e| e.extension_name_as_c_str().is_ok_and(|n| n == name))
 }
 
+// The hosted Mac crashed during offscreen rendering with the new MoltenVK
+// settings. Keep driver-default bindings and staged transfers in guests.
+// Query before creating the instance, when binding mode is selected.
+#[cfg(target_os = "macos")]
+fn macos_guest() -> bool {
+    let mut guest: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&guest);
+    // SAFETY: guest is writable for size bytes. No new value is supplied.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.hv_vmm_present".as_ptr(),
+            std::ptr::from_mut(&mut guest).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    result == 0 && guest != 0
+}
+
 impl Gpu {
     /// Opens the GPU best suited to a small always-on overlay: `MO_GPU=<index or name part>` picks one,
     /// else an integrated GPU (it drives the display on most laptops and costs least power), else any.
@@ -144,17 +167,31 @@ impl Gpu {
                 .iter()
                 .any(|l| l.layer_name_as_c_str().is_ok_and(|n| n == c"VK_LAYER_KHRONOS_validation"));
         let layer_names: Vec<*const c_char> = if validate { vec![c"VK_LAYER_KHRONOS_validation".as_ptr()] } else { Vec::new() };
-        // MoltenVK logs every device it opens and closes; only its errors are wanted (unless
-        // MVK_CONFIG_LOG_LEVEL says otherwise).
-        let quiet = 1i32.to_ne_bytes();
-        let settings = [vk::LayerSettingEXT::default()
-            .layer_name(c"MoltenVK")
-            .setting_name(c"MVK_CONFIG_LOG_LEVEL")
-            .ty(vk::LayerSettingTypeEXT::INT32)
-            .values(&quiet)];
+        // This renderer has small fixed descriptor sets. MoltenVK's argument
+        // buffers retain tens of MB after the first complex frame on Apple GPUs.
+        // Configure this instance only, preserving explicit driver overrides.
+        #[cfg(target_os = "macos")]
+        let native_mac = !macos_guest();
+        #[cfg(not(target_os = "macos"))]
+        let native_mac = false;
+        let mut settings = Vec::new();
+        let quiet = 1i32;
+        let direct = vk::FALSE;
+        if cfg!(target_os = "macos") && has(&inst_exts, ash::ext::layer_settings::NAME) {
+            // Ash's values(&[u8]) counts bytes, but Vulkan counts typed values.
+            let mut setting = vk::LayerSettingEXT::default().layer_name(c"MoltenVK");
+            setting.value_count = 1;
+            if std::env::var_os("MVK_CONFIG_LOG_LEVEL").is_none() {
+                setting.p_values = std::ptr::from_ref(&quiet).cast();
+                settings.push(setting.setting_name(c"MVK_CONFIG_LOG_LEVEL").ty(vk::LayerSettingTypeEXT::INT32));
+            }
+            if native_mac && std::env::var_os("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS").is_none() {
+                setting.p_values = std::ptr::from_ref(&direct).cast();
+                settings.push(setting.setting_name(c"MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS").ty(vk::LayerSettingTypeEXT::BOOL32));
+            }
+        }
         let mut layer_settings = vk::LayerSettingsCreateInfoEXT::default().settings(&settings);
-        let quieten = std::env::var_os("MVK_CONFIG_LOG_LEVEL").is_none() && has(&inst_exts, ash::ext::layer_settings::NAME);
-        if quieten {
+        if !settings.is_empty() {
             ext_names.push(ash::ext::layer_settings::NAME.as_ptr());
         }
         let mut info = vk::InstanceCreateInfo::default()
@@ -162,7 +199,7 @@ impl Gpu {
             .enabled_extension_names(&ext_names)
             .enabled_layer_names(&layer_names)
             .flags(flags);
-        if quieten {
+        if !settings.is_empty() {
             info = info.push_next(&mut layer_settings);
         }
         let instance = entry.create_instance(&info, None).map_err(|e| format!("vkCreateInstance: {e}"))?;
@@ -208,6 +245,12 @@ impl Gpu {
         // Dynamic rendering is core from 1.3; before that it is the KHR extension (MoltenVK, older drivers).
         let khr_dynamic = props.api_version.min(api) < vk::API_VERSION_1_3;
         let mut dev_exts: Vec<*const c_char> = Vec::new();
+        #[cfg(target_os = "macos")]
+        let metal_objects = has(&exts, ash::ext::metal_objects::NAME);
+        #[cfg(target_os = "macos")]
+        if metal_objects {
+            dev_exts.push(ash::ext::metal_objects::NAME.as_ptr());
+        }
         if khr_dynamic {
             dev_exts.push(ash::khr::dynamic_rendering::NAME.as_ptr());
         }
@@ -241,6 +284,25 @@ impl Gpu {
             instance.destroy_instance(None);
             return Err("no compatible Vulkan depth attachment".into());
         };
+        // Avoid waking a second driver pool for staging blits on MoltenVK.
+        // On Vulkan 1.2 the copy and format-query dependencies are extensions.
+        let deps = [ash::khr::copy_commands2::NAME, ash::khr::format_feature_flags2::NAME];
+        let mut host = vk::PhysicalDeviceHostImageCopyFeaturesEXT::default();
+        if native_mac && has(&exts, ash::ext::host_image_copy::NAME)
+            && (!khr_dynamic || deps.iter().all(|n| has(&exts, n)))
+            && std::env::var_os("MO_STAGING").is_none()
+        {
+            instance.get_physical_device_features2(phys, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut host));
+        }
+        let usage = vk::ImageUsageFlags::HOST_TRANSFER_EXT | vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        let direct_copy = host.host_image_copy == vk::TRUE && samples(vk::Format::R8G8B8A8_UNORM, usage).contains(vk::SampleCountFlags::TYPE_1);
+        if direct_copy {
+            dev_exts.push(ash::ext::host_image_copy::NAME.as_ptr());
+            if khr_dynamic {
+                dev_exts.extend(deps.map(|n| n.as_ptr()));
+            }
+        }
         let supported = instance.get_physical_device_features(phys);
         let dual_source = supported.dual_src_blend == vk::TRUE;
         let anisotropy = supported.sampler_anisotropy == vk::TRUE;
@@ -253,6 +315,7 @@ impl Gpu {
             .enabled_extension_names(&dev_exts)
             .enabled_features(&features)
             .push_next(&mut dynamic);
+        let info = if direct_copy { info.push_next(&mut host) } else { info };
         let device = match instance.create_device(phys, &info, None) {
             Ok(d) => d,
             Err(e) => {
@@ -341,6 +404,7 @@ impl Gpu {
         let slow = props.device_type == vk::PhysicalDeviceType::CPU || std::env::var("MO_SLOW_GPU").as_deref() == Ok("1");
         let patience = if slow { 120_000_000_000 } else { 2_000_000_000 };
         Ok(Gpu {
+            host_copy: direct_copy.then(|| ash::ext::host_image_copy::Device::new(&instance, &device)),
             allocations: Default::default(),
             patience,
             _entry: entry,
@@ -351,6 +415,8 @@ impl Gpu {
             family,
             mem,
             rendering,
+            #[cfg(target_os = "macos")]
+            metal_objects,
             dual_source,
             depth_format,
             mesh_samples,

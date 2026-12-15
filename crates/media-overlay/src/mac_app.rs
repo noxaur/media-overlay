@@ -104,10 +104,16 @@ fn run() {
     // After every controller frame: redraw the scene, the menu bar icon and the card from the model.
     {
         let (surface, slot, weak_platform) = (surface.clone(), slot.clone(), Rc::downgrade(&platform));
+        let icon_was_visible = std::cell::Cell::new(true);
         platform.set_after_frame(Box::new(move || {
             // The icon and the card first, so they go to the GPU in the same batch as the scene.
             if let Some(p) = weak_platform.upgrade() {
-                p.redraw_status_icon();
+                // Clear the last visible frame once when the record leaves the menu bar.
+                if let Some(visible) = read(&slot, |c| c.model.menubar_icon_opacity > 0.001) {
+                    if icon_was_visible.replace(visible) || visible {
+                        p.redraw_status_icon();
+                    }
+                }
                 p.redraw_status_panel();
                 if settings.0.try_borrow().is_ok_and(|view| view.animating()) {
                     p.redraw_settings();

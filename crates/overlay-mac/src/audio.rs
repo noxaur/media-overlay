@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use block2::{DynBlock, RcBlock};
-use dispatch2::{DispatchQoS, DispatchQueue, DispatchQueueAttr, DispatchRetained};
+use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::AnyThread;
@@ -20,7 +20,7 @@ use objc2_core_audio::{
     kAudioSubTapUIDKey, kAudioTapPropertyFormat, AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID,
     AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
     AudioHardwareCreateProcessTap, AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
-    AudioObjectAddPropertyListenerBlock, AudioObjectID, AudioObjectPropertyAddress,
+    AudioObjectAddPropertyListenerBlock, AudioObjectRemovePropertyListenerBlock, AudioObjectID, AudioObjectPropertyAddress,
     CATapDescription, CATapMuteBehavior,
 };
 use objc2_core_audio_types::{
@@ -45,30 +45,22 @@ struct Shared {
     state: Mutex<TapState>,
     /// What went wrong last time listening started (`TROUBLE_*`), written on the control queue.
     trouble: AtomicU8,
-    /// Where the IOProc block runs.
-    io_queue: DispatchRetained<DispatchQueue>,
 }
 
 pub struct ProcessTapAudio {
     shared: Arc<Shared>,
     control: DispatchRetained<DispatchQueue>,
     // Kept alive for as long as the listener is registered.
-    _listener: RcBlock<dyn Fn(u32, NonNull<AudioObjectPropertyAddress>)>,
+    listener: RcBlock<dyn Fn(u32, NonNull<AudioObjectPropertyAddress>)>,
 }
-
-// SAFETY: the queues are thread-safe GCD objects; the rest is Arc<Shared> with atomics and a mutex.
-unsafe impl Send for Shared {}
-unsafe impl Sync for Shared {}
 
 impl ProcessTapAudio {
     pub fn new() -> ProcessTapAudio {
-        let io_attr = DispatchQueueAttr::with_qos_class(DispatchQueueAttr::SERIAL, DispatchQoS::UserInteractive, 0);
         let shared = Arc::new(Shared {
             ring: SampleRing::new(),
             sample_rate: AtomicU64::new(48_000f64.to_bits()),
             state: Mutex::new(TapState { tap: kAudioObjectUnknown, aggregate: kAudioObjectUnknown, proc_id: None }),
             trouble: AtomicU8::new(TROUBLE_NONE),
-            io_queue: DispatchQueue::new("media-overlay.tap", Some(&io_attr)),
         });
         let control = DispatchQueue::new("media-overlay.tap-control", None);
 
@@ -80,9 +72,9 @@ impl ProcessTapAudio {
         }
 
         // Follow the output when you switch to headphones, AirPods, etc.
-        let (s, c) = (shared.clone(), control.clone());
+        let (s, c) = (Arc::downgrade(&shared), control.clone());
         let listener = RcBlock::new(move |_n: u32, _addrs: NonNull<AudioObjectPropertyAddress>| {
-            let s = s.clone();
+            let Some(s) = s.upgrade() else { return };
             c.exec_async(move || {
                 s.stop();
                 s.start();
@@ -98,18 +90,34 @@ impl ProcessTapAudio {
                 &*listener as *const DynBlock<_> as *mut DynBlock<_>,
             );
         }
-        ProcessTapAudio { shared, control, _listener: listener }
+        ProcessTapAudio { shared, control, listener }
     }
 }
 
 impl Drop for ProcessTapAudio {
     fn drop(&mut self) {
+        // Unregister on the same main queue before draining pending restarts.
+        // Otherwise a device switch can reopen the tap after its owner exits.
+        let mut addr = global_address(kAudioHardwarePropertyDefaultSystemOutputDevice);
+        // SAFETY: the object, address, queue and live block match registration.
+        unsafe {
+            AudioObjectRemovePropertyListenerBlock(
+                kAudioObjectSystemObject as AudioObjectID,
+                NonNull::from(&mut addr),
+                Some(DispatchQueue::main()),
+                &*self.listener as *const DynBlock<_> as *mut DynBlock<_>,
+            );
+        }
         let s = self.shared.clone();
         self.control.exec_sync(move || s.stop());
     }
 }
 
 impl AudioSource for ProcessTapAudio {
+    fn spectrum(&self) -> Option<Box<dyn overlay_core::analyzer::Spectrum>> {
+        crate::spectrum::create()
+    }
+
     fn sample_rate(&self) -> f64 {
         f64::from_bits(self.shared.sample_rate.load(Ordering::Relaxed))
     }
@@ -203,12 +211,13 @@ impl Shared {
                 unsafe { feed(&me.ring, input, interleaved, channels) }
             },
         );
-        // SAFETY: the block is copied by Core Audio; the queue is alive in `self`.
+        // SAFETY: Core Audio copies the block. With no dispatch queue it calls feed
+        // directly on the audio thread. The callback only mixes into the atomic ring.
         let status = unsafe {
             AudioDeviceCreateIOProcIDWithBlock(
                 NonNull::from(&mut st.proc_id),
                 st.aggregate,
-                Some(&self.io_queue),
+                None,
                 &*block as *const DynBlock<_> as *mut DynBlock<_>,
             )
         };
@@ -257,20 +266,18 @@ unsafe fn feed(ring: &SampleRing, input: NonNull<AudioBufferList>, interleaved: 
         let ch = if interleaved { channels } else { 1 };
         let frames = first.mDataByteSize as usize / 4 / ch;
         let mixed = ch.min(2);
-        for f in 0..frames {
+        ring.append_block((0..frames).map(|f| {
             let mut s = 0.0;
             for c in 0..mixed {
                 s += *d0.add(f * ch + c);
             }
-            ring.append(s / mixed as f32);
-        }
+            s / mixed as f32
+        }));
     } else {
         let d1 = (&*buffers.add(1)).mData as *mut f32;
         let d1 = if d1.is_null() { d0 } else { d1 };
         let frames = first.mDataByteSize as usize / 4;
-        for f in 0..frames {
-            ring.append((*d0.add(f) + *d1.add(f)) * 0.5);
-        }
+        ring.append_block((0..frames).map(|f| (*d0.add(f) + *d1.add(f)) * 0.5));
     }
 }
 

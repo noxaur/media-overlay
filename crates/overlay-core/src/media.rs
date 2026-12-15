@@ -45,6 +45,20 @@ impl TrackInfo {
         TrackInfo::new(NOTHING_PLAYING, "", None)
     }
 
+    /// Reuse unchanged metadata while following cover replacements by identity.
+    pub fn refresh(&mut self, latest: &TrackInfo, builtin_art: bool) {
+        if self.title != latest.title {
+            self.title.clone_from(&latest.title);
+        }
+        if self.artist != latest.artist {
+            self.artist.clone_from(&latest.artist);
+        }
+        let cover = if builtin_art { None } else { latest.artwork.as_ref() };
+        if self.artwork.as_ref().map(Rc::as_ptr) != cover.map(Rc::as_ptr) {
+            self.artwork = cover.cloned();
+        }
+    }
+
     /// Same title, artist and cover (the same cover object, not just equal bytes).
     pub fn same_as(&self, o: &TrackInfo) -> bool {
         self.title == o.title
@@ -61,6 +75,16 @@ impl TrackInfo {
 /// macOS: the system Now Playing service. Linux: MPRIS.
 pub trait MediaController {
     fn info(&self) -> TrackInfo;
+    /// Called every frame. Adapters with a cached track can borrow it for the comparison.
+    fn refresh_info(&self, current: &mut TrackInfo, builtin_art: bool) {
+        let mut latest = self.info();
+        if builtin_art {
+            latest.artwork = None;
+        }
+        if !current.same_as(&latest) {
+            *current = latest;
+        }
+    }
     /// The player's name, when known ("Spotify", "Firefox").
     fn app_name(&self) -> Option<String>;
     fn is_playing(&self) -> bool;
@@ -187,4 +211,28 @@ impl MediaController for NullMedia {
     fn previous(&self) {}
     fn seek(&self, _seconds: f64) {}
     fn show_app(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_tracks_cover_identity_and_builtin_art_switches() {
+        let mut source = TrackInfo::new("Song", "Band", Some(Artwork::new(vec![1])));
+        let mut current = TrackInfo::nothing();
+        current.refresh(&source, false);
+        assert!(current.same_as(&source));
+        source.artwork = Some(Artwork::new(vec![1]));
+        assert!(!current.same_as(&source));
+        current.refresh(&source, false);
+        assert!(current.same_as(&source));
+        source.artist = "Guest".into();
+        current.refresh(&source, true);
+        assert!(current.same_as(&TrackInfo::new("Song", "Guest", None)));
+        current.refresh(&source, false);
+        assert!(current.same_as(&source));
+        NullMedia.refresh_info(&mut current, false);
+        assert!(current.same_as(&TrackInfo::nothing()));
+    }
 }

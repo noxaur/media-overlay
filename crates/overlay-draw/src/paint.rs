@@ -584,23 +584,25 @@ impl Path {
     /// A polyline's outline as a closed shape, to fill (or blur): `half(i)` is half its width at point `i`,
     /// and the ends are butt.
     pub fn ribbon(pts: &[Point], half: impl Fn(usize) -> f64) -> Path {
+        let mut path = Path::new();
+        path.set_ribbon(pts, half);
+        path
+    }
+
+    /// Write both edges directly into the finished outline, in opposite directions.
+    pub(crate) fn set_ribbon(&mut self, pts: &[Point], half: impl Fn(usize) -> f64) {
         let n = pts.len();
-        let (mut left, mut right) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        self.els.resize(2 * n + 1, PathEl::Close);
+        self.els[2 * n] = PathEl::Close;
         for i in 0..n {
             let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
             let (dx, dy) = (b.x - a.x, b.y - a.y);
-            let len = dx.hypot(dy).max(1e-9);
-            let hw = half(i);
-            let (nx, ny) = (-dy / len * hw, dx / len * hw);
-            left.push(pt(pts[i].x + nx, pts[i].y + ny));
-            right.push(pt(pts[i].x - nx, pts[i].y - ny));
+            let scale = half(i) / (dx * dx + dy * dy).sqrt().max(1e-9);
+            let (nx, ny) = (-dy * scale, dx * scale);
+            let left = pt(pts[i].x + nx, pts[i].y + ny);
+            self.els[i] = if i == 0 { PathEl::MoveTo(left) } else { PathEl::LineTo(left) };
+            self.els[2 * n - 1 - i] = PathEl::LineTo(pt(pts[i].x - nx, pts[i].y - ny));
         }
-        let mut p = Path::polyline(&left);
-        for q in right.iter().rev() {
-            p.line_to(*q);
-        }
-        p.close();
-        p
     }
     /// A filled ring: fill it with `FillRule::EvenOdd`. `inner` is the inner radius as a fraction of `r`.
     pub fn ring(c: Point, r: f64, inner: f64) -> Path {

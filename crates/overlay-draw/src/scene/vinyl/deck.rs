@@ -20,20 +20,22 @@ struct Plate {
 
 impl Plate {
     // Three texels per Blender drawing unit. Origin is relative to the spindle.
-    fn new(bytes: &[u8], left: f64, top: f64) -> Self {
-        let image = Image::decode(bytes).expect("embedded Solstice plate");
+    fn new(bytes: &'static [u8], left: f64, top: f64) -> Self {
+        let width = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        let height = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        let image = Image::with_pixels(width, height, std::borrow::Cow::Borrowed(&bytes[8..]));
         let rect = Rect::new(left * U, -top * U, image.width as f64 * U / 3.0, image.height as f64 * U / 3.0);
         Self { image, rect }
     }
 }
 
-static DRIVE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/drive.png"), -225., 242.));
-static CRADLE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/cradle.png"), -144., 263.));
+static DRIVE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/drive.rgba")), -225., 242.));
+static CRADLE: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/cradle.rgba")), -144., 263.));
 /// The cabinet for each key row length (2, 3, 4): its pocket is carved to fit the row's bed.
 static CABINET: [LazyLock<Plate>; 3] = [
-    LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/cabinet2.png"), -144., 263.)),
-    LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/cabinet3.png"), -144., 263.)),
-    LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/cabinet4.png"), -144., 263.)),
+    LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/cabinet2.rgba")), -144., 263.)),
+    LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/cabinet3.rgba")), -144., 263.)),
+    LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/cabinet4.rgba")), -144., 263.)),
 ];
 static CABINET_MESH: [&[u8]; 3] = [
     include_bytes!("../../../../../assets/solstice/cabinet2.mesh"),
@@ -42,9 +44,9 @@ static CABINET_MESH: [&[u8]; 3] = [
 ];
 /// The black bed the keys sit in, stretched toward the dial for longer rows.
 static KEYBED: [LazyLock<Plate>; 3] = [
-    LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/keybed2.png"), bed_left(2), bed_top())),
-    LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/keybed3.png"), bed_left(3), bed_top())),
-    LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/keybed4.png"), bed_left(4), bed_top())),
+    LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/keybed2.rgba")), bed_left(2), bed_top())),
+    LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/keybed3.rgba")), bed_left(3), bed_top())),
+    LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/keybed4.rgba")), bed_left(4), bed_top())),
 ];
 static KEYBED_MESH: [&[u8]; 3] = [
     include_bytes!("../../../../../assets/solstice/keybed2.mesh"),
@@ -58,20 +60,20 @@ struct Keycap {
     mesh: &'static [u8],
 }
 
-fn key_plate(bytes: &[u8]) -> Plate {
+fn key_plate(bytes: &'static [u8]) -> Plate {
     Plate::new(bytes, t::KEYS[0] / U - 18., t::DIAL_OUT / U + 10.)
 }
 
 static DIAL_CAP: Keycap = Keycap {
-    plate: LazyLock::new(|| key_plate(include_bytes!("../../../../../assets/solstice/key-dial.png"))),
+    plate: LazyLock::new(|| key_plate(include_bytes!(concat!(env!("OUT_DIR"), "/key-dial.rgba")))),
     mesh: include_bytes!("../../../../../assets/solstice/key-dial.mesh"),
 };
 static MIDDLE_CAP: Keycap = Keycap {
-    plate: LazyLock::new(|| key_plate(include_bytes!("../../../../../assets/solstice/key-middle.png"))),
+    plate: LazyLock::new(|| key_plate(include_bytes!(concat!(env!("OUT_DIR"), "/key-middle.rgba")))),
     mesh: include_bytes!("../../../../../assets/solstice/key-middle.mesh"),
 };
 static PULLEY_CAP: Keycap = Keycap {
-    plate: LazyLock::new(|| key_plate(include_bytes!("../../../../../assets/solstice/key-pulley.png"))),
+    plate: LazyLock::new(|| key_plate(include_bytes!(concat!(env!("OUT_DIR"), "/key-pulley.rgba")))),
     mesh: include_bytes!("../../../../../assets/solstice/key-pulley.mesh"),
 };
 
@@ -100,9 +102,9 @@ fn bed_top() -> f64 {
 /// How far a held key sinks into its bed: about two thirds of what stands above it.
 const KEY_TRAVEL: f64 = 1.8 * U;
 static HUB: LazyLock<Plate> = LazyLock::new(|| {
-    Plate::new(include_bytes!("../../../../../assets/solstice/hub.png"), t::PULLEY_ALONG / U - 7., t::PULLEY_OUT / U + 7.)
+    Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/hub.rgba")), t::PULLEY_ALONG / U - 7., t::PULLEY_OUT / U + 7.)
 });
-static ARM: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/arm.png"), -120., 225.));
+static ARM: LazyLock<Plate> = LazyLock::new(|| Plate::new(include_bytes!(concat!(env!("OUT_DIR"), "/arm.rgba")), -120., 225.));
 
 #[derive(Clone, Copy)]
 pub enum Part {
@@ -438,5 +440,29 @@ mod tests {
             assert_ne!(key_print(DeckKey::Previous, angle), key_print(DeckKey::Next, angle));
             assert_ne!(key_print(DeckKey::Next, angle), key_print(DeckKey::Next, angle + 0.01), "a turning legend kept its print");
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn embedded_plates_match_the_original_png_pixels() {
+    for (plate, png) in [
+        (&*DRIVE, &include_bytes!("../../../../../assets/solstice/drive.png")[..]),
+        (&*CRADLE, &include_bytes!("../../../../../assets/solstice/cradle.png")[..]),
+        (&*CABINET[0], &include_bytes!("../../../../../assets/solstice/cabinet2.png")[..]),
+        (&*CABINET[1], &include_bytes!("../../../../../assets/solstice/cabinet3.png")[..]),
+        (&*CABINET[2], &include_bytes!("../../../../../assets/solstice/cabinet4.png")[..]),
+        (&*KEYBED[0], &include_bytes!("../../../../../assets/solstice/keybed2.png")[..]),
+        (&*KEYBED[1], &include_bytes!("../../../../../assets/solstice/keybed3.png")[..]),
+        (&*KEYBED[2], &include_bytes!("../../../../../assets/solstice/keybed4.png")[..]),
+        (&*DIAL_CAP.plate, &include_bytes!("../../../../../assets/solstice/key-dial.png")[..]),
+        (&*MIDDLE_CAP.plate, &include_bytes!("../../../../../assets/solstice/key-middle.png")[..]),
+        (&*PULLEY_CAP.plate, &include_bytes!("../../../../../assets/solstice/key-pulley.png")[..]),
+        (&*HUB, &include_bytes!("../../../../../assets/solstice/hub.png")[..]),
+        (&*ARM, &include_bytes!("../../../../../assets/solstice/arm.png")[..]),
+    ] {
+        let expected = Image::decode(png).unwrap();
+        assert_eq!((plate.image.width, plate.image.height), (expected.width, expected.height));
+        assert!(plate.image.pixels == expected.pixels);
     }
 }

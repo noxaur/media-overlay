@@ -16,12 +16,13 @@ float hash(vec2 p) {
 }
 
 void main() {
-    vec4 c = texelFetch(src, ivec2(gl_FragCoord.xy), 0);
+    vec4 c = texelFetch(src, ivec2(gl_FragCoord.xy) + pc.origin, 0);
     c = clamp(c, 0.0, 1.0);
     c.rgb = min(c.rgb, vec3(c.a));
     // Nothing is added where nothing was drawn: the window stays truly transparent there.
     if (pc.arg.x != 0u && c.a > 0.0) {
-        float n = hash(gl_FragCoord.xy) + hash(gl_FragCoord.yx + 17.0) - 1.0;
+        vec2 pixel = gl_FragCoord.xy + vec2(pc.origin);
+        float n = hash(pixel) + hash(pixel.yx + 17.0) - 1.0;
         c = c + n / 255.0;
         c = clamp(c, 0.0, 1.0);
         c.rgb = min(c.rgb, vec3(c.a));
