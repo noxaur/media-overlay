@@ -412,21 +412,20 @@ fn mesh_opacity_and_slice_length_survive_overlapping_faces() {
 }
 
 #[test]
-fn the_flat_key_row_repaints_only_when_its_keys_change() {
+fn the_flat_key_row_repaints_only_when_its_keys_change_or_turn() {
     let mut r = common::renderer();
     let mut m = model(true);
     let size = window_size();
     let bed = |drawn: Vec<DrawnLayer>| drawn.into_iter().find(|l| l.spec.id == "deck-keybed").unwrap();
     let first = bed(layers(&mut r, &m, size));
     assert!(first.image.is_some());
-    // Previous and Next trade slots when reading order flips, and each slot's arrow still points outward.
-    for quarter in [1, 0, 3, 2] {
-        m.deck_angle.x = quarter as f64 * std::f64::consts::FRAC_PI_2;
-        let again = bed(layers(&mut r, &m, size));
-        if let Some(image) = again.image {
-            assert!(image.pixels == first.image.as_ref().unwrap().pixels, "quarter {quarter}");
-        }
-    }
+    // Unchanged keys are not drawn again.
+    assert!(bed(layers(&mut r, &m, size)).image.is_none());
+    // The legends turn against the cabinet to stay upright, so a turned deck repaints its row.
+    m.deck_angle.x += 0.3;
+    assert!(bed(layers(&mut r, &m, size)).image.is_some());
+    m.deck_angle.x -= 0.3;
+    layers(&mut r, &m, size);
     m.pressed_deck_button = Some(1);
     let held = bed(layers(&mut r, &m, size));
     assert!(held.image.is_some_and(|i| i.pixels != first.image.unwrap().pixels), "a held key looks the same");

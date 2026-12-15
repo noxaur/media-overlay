@@ -15,7 +15,7 @@
 - See what’s playing on your desktop as a spinning record or CD.
 - Switch between black vinyl and a picture disc with the album cover.
 - Drag the tonearm to cue a song, or park it to pause.
-- Turn the volume knob and skip tracks. The arrows turn with the cabinet. The left or upper key goes back, and the right or lower key skips ahead.
+- Turn the volume knob and skip tracks. Back always points left and forward right, however the cabinet is turned. The left or upper key goes back, and the right or lower key skips ahead.
 - Open Spotify from the cabinet while it’s playing. Turn the key off in **Settings → Desktop → Spotify button**.
 - Resize the player or tuck it into the edge of your screen.
 

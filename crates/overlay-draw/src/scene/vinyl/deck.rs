@@ -152,34 +152,29 @@ fn spotify(c: &mut dyn Canvas) {
     }
 }
 
-/// One keycap at the Previous slot's position, with its legend printed on top. Arrows point along the
-/// deck, so the cabinet's turn turns them. The heart and Spotify legends turn to stay upright at the
-/// nearest mounting position.
+/// One keycap at the Previous slot's position, with its legend printed on top. Every legend turns against
+/// the cabinet to stay upright on screen: back points left and forward right at any angle.
 fn key(c: &mut dyn Canvas, cap: &Keycap, key: DeckKey, angle: f64) {
     c.draw_image(&cap.plate.image, cap.plate.rect);
     c.save();
     c.translate(t::KEYS[0], -t::DIAL_OUT);
     c.scale(U, U);
+    c.rotate(t::upright(angle));
     match key {
-        DeckKey::Previous | DeckKey::Next => {
-            c.scale(t::arrow_sign(key, angle), 1.);
+        DeckKey::Previous => {
+            c.scale(-1., 1.);
             arrow(c);
         }
-        DeckKey::Heart | DeckKey::Spotify => {
-            c.rotate((f64::from(t::legend_turn(angle)) - 1.) * FRAC_PI_2);
-            if key == DeckKey::Heart { heart(c) } else { spotify(c) }
-        }
+        DeckKey::Next => arrow(c),
+        DeckKey::Heart => heart(c),
+        DeckKey::Spotify => spotify(c),
     }
     c.restore();
 }
 
-/// What a key's printed face depends on. Previous and Next print the same arrow when they point the same way.
+/// What a key's printed face depends on: the legend and how far it is turned to stay upright.
 fn key_print(key: DeckKey, angle: f64) -> u64 {
-    match key {
-        DeckKey::Previous | DeckKey::Next => mix(1, (t::arrow_sign(key, angle) > 0.) as u64),
-        DeckKey::Heart => mix(2, u64::from(t::legend_turn(angle))),
-        DeckKey::Spotify => mix(3, u64::from(t::legend_turn(angle))),
-    }
+    mix(key as u64 + 1, snap(angle.rem_euclid(std::f64::consts::TAU), 512.))
 }
 
 /// A held key's face, sunk out of the light.
@@ -435,15 +430,13 @@ mod tests {
     }
 
     #[test]
-    fn prints_follow_the_slot_not_the_key_for_arrows() {
-        // Previous and Next trade slots when reading order flips; each slot's arrow keeps pointing outward.
-        for (k, slot) in [(DeckKey::Next, 0), (DeckKey::Previous, 1)] {
-            let row = t::KeyRow::new(&[]);
-            for quarter in 0..4 {
-                let a = quarter as f64 * FRAC_PI_2;
-                let here = row.key_in_slot(slot, a);
-                assert_eq!(t::arrow_sign(here, a), t::arrow_sign(k, FRAC_PI_2), "slot {slot} at quarter {quarter}");
-            }
+    fn legends_stay_upright_on_screen_at_every_angle() {
+        for step in -40..40 {
+            let angle = step as f64 * 0.157;
+            // The deck's frame is turned by π/2 - angle on screen; the legend's own turn cancels it.
+            assert!((t::upright(angle) + FRAC_PI_2 - angle).abs() < 1e-12);
+            assert_ne!(key_print(DeckKey::Previous, angle), key_print(DeckKey::Next, angle));
+            assert_ne!(key_print(DeckKey::Next, angle), key_print(DeckKey::Next, angle + 0.01), "a turning legend kept its print");
         }
     }
 }

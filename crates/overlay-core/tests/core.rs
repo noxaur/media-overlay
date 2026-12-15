@@ -212,29 +212,22 @@ fn extra_keys_fit_between_the_grille_and_the_bearing() {
 }
 
 #[test]
-fn skip_arrows_point_along_the_cabinet_toward_their_end_of_the_row() {
+fn keys_follow_screen_reading_order_with_optional_keys_first() {
     use turntable::*;
     let sub = |a: Vector, b: Vector| vec2(a.dx - b.dx, a.dy - b.dy);
-    let dot = |a: Vector, b: Vector| a.dx * b.dx + a.dy * b.dy;
     let row = KeyRow::new(&[DeckKey::Spotify, DeckKey::Heart]);
     for step in -64..64 {
         // Avoid the exact diagonals, where the reading direction hands over.
         let angle = (step as f64 + 0.37) * PI / 32.0;
         let at = |key| screen(slot_along(row.slot_of(key, angle).unwrap()), DIAL_OUT, angle);
-        let (previous, next) = (at(DeckKey::Previous), at(DeckKey::Next));
         // Screen reading order: left to right on a level cabinet, top to bottom on an upright one (y up).
         let first = |a: Vector, b: Vector| {
             let d = sub(b, a);
             if legend_turn(angle) % 2 == 1 { d.dx > 0.0 } else { d.dy < 0.0 }
         };
-        assert!(first(previous, next), "angle {angle}: next before previous");
-        // Each arrow points along the deck, away from the other key.
-        let along = screen(1.0, 0.0, angle);
-        assert!(arrow_sign(DeckKey::Previous, angle) * dot(along, sub(previous, next)) > 0.0, "angle {angle}: previous points inward");
-        assert!(arrow_sign(DeckKey::Next, angle) * dot(along, sub(next, previous)) > 0.0, "angle {angle}: next points inward");
-        // Optional keys come first in reading order, Spotify above the heart.
-        assert!(first(at(DeckKey::Heart), previous), "angle {angle}: heart after previous");
         assert!(first(at(DeckKey::Spotify), at(DeckKey::Heart)), "angle {angle}: Spotify after the heart");
+        assert!(first(at(DeckKey::Heart), at(DeckKey::Previous)), "angle {angle}: heart after previous");
+        assert!(first(at(DeckKey::Previous), at(DeckKey::Next)), "angle {angle}: next before previous");
     }
 }
 

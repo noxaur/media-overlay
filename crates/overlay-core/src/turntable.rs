@@ -115,15 +115,10 @@ pub fn slot_along(slot: usize) -> f64 {
     KEYS[1] - KEY_PITCH * slot as f64
 }
 
-/// Which way a key's arrow points along the deck: -1 toward the dial, 1 toward the pulley, 0 for no arrow.
-/// Previous points to where reading starts and Next to where it ends, at every angle.
-pub fn arrow_sign(key: DeckKey, angle: f64) -> f64 {
-    let toward_start = if reads_up_the_deck(angle) { 1.0 } else { -1.0 };
-    match key {
-        DeckKey::Previous => toward_start,
-        DeckKey::Next => -toward_start,
-        DeckKey::Spotify | DeckKey::Heart => 0.0,
-    }
+/// The turn, in the deck's frame, that keeps a key's legend upright on screen at any deck angle. Back
+/// always points left and forward right, however the cabinet is turned.
+pub fn upright(angle: f64) -> f64 {
+    angle - std::f64::consts::FRAC_PI_2
 }
 
 /// A point in the deck frame.
