@@ -76,32 +76,44 @@ def grain(obj):
         layer.data[loop.index].uv = tuple(np.array((w.x, w.y, 1.0)) @ fit)
 
 
+# Keycap shapes by which end of the row they sit at. Only the row's two ends are rounded.
+KEYCAPS = ("dial", "middle", "pulley")
+
+
 @contextmanager
-def symmetric_key():
-    """The modelled keycap with both ends alike.
+def keycap(shape):
+    """The modelled keycap shaped for a place in the row.
 
     The rig models Previous and Next as a split pair: each cap is rounded on its outer end and nearly
-    square where it meets the other. Every slot draws the same cap, so mirror the rounded end.
+    square where it meets the other. The Previous cap, rounded toward the dial, ends the row there; its
+    mirror image ends it at the pulley; keys between are square at both ends.
     """
     cap = bpy.data.objects["Keycap"]
     modelled = cap.data
+    if shape == "dial":
+        yield
+        return
     bm = bmesh.new()
     bm.from_mesh(modelled)
-    # The rounded end is at negative local x on the Previous cap.
-    bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=(0, 0, 0), plane_no=(1, 0, 0),
-                           clear_outer=True)
-    bmesh.ops.mirror(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], axis="X", merge_dist=1e-7)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    even = modelled.copy()
-    bm.to_mesh(even)
+    everything = lambda: bm.verts[:] + bm.edges[:] + bm.faces[:]
+    if shape == "pulley":
+        bmesh.ops.scale(bm, vec=(-1, 1, 1), verts=bm.verts[:])
+        bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+    else:
+        # The rounded end is at negative local x: keep the square end and mirror it.
+        bmesh.ops.bisect_plane(bm, geom=everything(), plane_co=(0, 0, 0), plane_no=(-1, 0, 0), clear_outer=True)
+        bmesh.ops.mirror(bm, geom=everything(), axis="X", merge_dist=1e-7)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    shaped = modelled.copy()
+    bm.to_mesh(shaped)
     bm.free()
     try:
-        cap.data = even
+        cap.data = shaped
         bpy.context.view_layer.update()
         yield
     finally:
         cap.data = modelled
-        bpy.data.meshes.remove(even)
+        bpy.data.meshes.remove(shaped)
         bpy.context.view_layer.update()
 
 

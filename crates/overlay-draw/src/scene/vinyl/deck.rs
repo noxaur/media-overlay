@@ -51,10 +51,43 @@ static KEYBED_MESH: [&[u8]; 3] = [
     include_bytes!("../../../../../assets/solstice/keybed3.mesh"),
     include_bytes!("../../../../../assets/solstice/keybed4.mesh"),
 ];
-/// One blank keycap, modelled at the Previous slot (`KEYS[0]`) and moved to each slot it fills.
-static KEY: LazyLock<Plate> =
-    LazyLock::new(|| Plate::new(include_bytes!("../../../../../assets/solstice/key.png"), t::KEYS[0] / U - 18., t::DIAL_OUT / U + 10.));
-static KEY_MESH: &[u8] = include_bytes!("../../../../../assets/solstice/key.mesh");
+/// A blank keycap, modelled at the Previous slot (`KEYS[0]`) and moved to each slot it fills. Only the
+/// row's two ends are rounded: the dial end, the pulley end, and square caps between.
+struct Keycap {
+    plate: LazyLock<Plate>,
+    mesh: &'static [u8],
+}
+
+fn key_plate(bytes: &[u8]) -> Plate {
+    Plate::new(bytes, t::KEYS[0] / U - 18., t::DIAL_OUT / U + 10.)
+}
+
+static DIAL_CAP: Keycap = Keycap {
+    plate: LazyLock::new(|| key_plate(include_bytes!("../../../../../assets/solstice/key-dial.png"))),
+    mesh: include_bytes!("../../../../../assets/solstice/key-dial.mesh"),
+};
+static MIDDLE_CAP: Keycap = Keycap {
+    plate: LazyLock::new(|| key_plate(include_bytes!("../../../../../assets/solstice/key-middle.png"))),
+    mesh: include_bytes!("../../../../../assets/solstice/key-middle.mesh"),
+};
+static PULLEY_CAP: Keycap = Keycap {
+    plate: LazyLock::new(|| key_plate(include_bytes!("../../../../../assets/solstice/key-pulley.png"))),
+    mesh: include_bytes!("../../../../../assets/solstice/key-pulley.mesh"),
+};
+
+/// The cap for a slot in a row of `len`: slot 0 ends the row at the pulley, the last slot at the dial.
+fn keycap(slot: usize, len: usize) -> &'static Keycap {
+    match slot {
+        0 => &PULLEY_CAP,
+        s if s + 1 == len => &DIAL_CAP,
+        _ => &MIDDLE_CAP,
+    }
+}
+
+/// Where a keycap's face sits in its plate, for shading it.
+fn cap_face() -> Rect {
+    Rect::new(t::KEYS[0] - t::KEY_WIDTH / 2., -t::DIAL_OUT - t::KEY_HEIGHT / 2., t::KEY_WIDTH, t::KEY_HEIGHT)
+}
 
 // The bake frames, in drawing units (`scripts/bake_solstice.py`).
 fn bed_left(count: usize) -> f64 {
@@ -98,14 +131,14 @@ fn arrow(c: &mut dyn Canvas) {
     fill(c, &Path::rect(Rect::new(2.7, -4.5, 1.8, 9.)), gray(0.08));
 }
 
-/// The heart, grey: Spotify doesn't tell other apps whether a song is in Liked Songs.
+/// The heart, printed like the arrows: Spotify doesn't tell other apps whether a song is in Liked Songs.
 fn heart(c: &mut dyn Canvas) {
     let mut p = Path::new();
     p.move_to(pt(0., 5.))
         .curve_to(pt(-11., -2.), pt(-4., -8.), pt(0., -3.))
         .curve_to(pt(4., -8.), pt(11., -2.), pt(0., 5.))
         .close();
-    fill(c, &p, gray(0.42));
+    fill(c, &p, gray(0.08));
 }
 
 /// A green disc with three dark sound waves, read as "open Spotify".
@@ -122,8 +155,8 @@ fn spotify(c: &mut dyn Canvas) {
 /// One keycap at the Previous slot's position, with its legend printed on top. Arrows point along the
 /// deck, so the cabinet's turn turns them. The heart and Spotify legends turn to stay upright at the
 /// nearest mounting position.
-fn key(c: &mut dyn Canvas, key: DeckKey, angle: f64) {
-    c.draw_image(&KEY.image, KEY.rect);
+fn key(c: &mut dyn Canvas, cap: &Keycap, key: DeckKey, angle: f64) {
+    c.draw_image(&cap.plate.image, cap.plate.rect);
     c.save();
     c.translate(t::KEYS[0], -t::DIAL_OUT);
     c.scale(U, U);
@@ -151,7 +184,7 @@ fn key_print(key: DeckKey, angle: f64) -> u64 {
 
 /// A held key's face, sunk out of the light.
 fn shade(c: &mut dyn Canvas) {
-    fill(c, &Path::rounded_rect(KEY.rect, 2. * U, false), black(0.3));
+    fill(c, &Path::rounded_rect(cap_face(), 0.6 * U, false), black(0.3));
 }
 
 /// The bed and its keys in the deck's frame, seen from straight above: a held key only darkens as it sinks
@@ -159,10 +192,11 @@ fn shade(c: &mut dyn Canvas) {
 fn flat_keys(c: &mut dyn Canvas, m: &Model) {
     let bed = &KEYBED[row_index(m)];
     c.draw_image(&bed.image, bed.rect);
-    for (slot, k) in m.deck_keys().slots(m.deck_angle.x) {
+    let row = m.deck_keys();
+    for (slot, k) in row.slots(m.deck_angle.x) {
         c.save();
         c.translate(t::slot_along(slot) - t::KEYS[0], 0.);
-        key(c, k, m.deck_angle.x);
+        key(c, keycap(slot, row.len()), k, m.deck_angle.x);
         if m.pressed_deck_button == Some(slot) {
             shade(c);
         }
@@ -306,22 +340,24 @@ impl Part {
         if !matches!(self, Self::Keys) {
             return;
         }
-        // Every key is the same keycap mesh, slid along the rail to its slot and sunk while held.
+        // Every key is a keycap mesh for its place in the row, slid along the rail to its slot and sunk while held.
         let a = m.deck_angle.x;
-        for (slot, k) in m.deck_keys().slots(a) {
+        let row = m.deck_keys();
+        for (slot, k) in row.slots(a) {
+            let cap = keycap(slot, row.len());
             let held = m.pressed_deck_button == Some(slot);
             let travel = if held { -KEY_TRAVEL } else { 0. };
             let spec = LayerSpec {
                 id: KEY_IDS[slot],
-                bounds: placed(KEY.rect, 0.),
+                bounds: placed(cap.plate.rect, 0.),
                 transform: Transform3D::translate(t::slot_along(slot) - t::KEYS[0], 0., travel).then(&deck),
                 opacity,
-                content_key: Some(mix(key_print(k, a), held as u64)),
+                content_key: Some(mix(mix(key_print(k, a), held as u64), cap.mesh.as_ptr() as u64)),
             };
             // Seen head-on, sinking alone doesn't show: the held face also falls into the bed's shade.
-            renderer.mesh_layer(&spec, KEY_MESH, center, U, &mut |c| {
+            renderer.mesh_layer(&spec, cap.mesh, center, U, &mut |c| {
                 super::at_center(c, center, |c| {
-                    key(c, k, a);
+                    key(c, cap, k, a);
                     if held {
                         shade(c);
                     }
@@ -364,20 +400,25 @@ mod tests {
     }
 
     #[test]
-    fn every_key_is_the_one_keycap_mesh_slid_to_its_slot() {
+    fn the_row_ends_are_rounded_keycaps_slid_to_their_slots() {
         let mut m = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
         m.tick(0., Vector::ZERO, None, None);
         let drawn = keys(&m);
         let ids: Vec<_> = drawn.iter().map(|(s, _)| s.id).collect();
         assert_eq!(ids, ["deck-keybed", "deck-key-0", "deck-key-1"]);
         assert_eq!(drawn[0].1, KEYBED_MESH[0].as_ptr() as usize);
-        for (spec, geometry) in &drawn[1..] {
-            assert_eq!(*geometry, KEY_MESH.as_ptr() as usize);
-            assert_eq!(spec.bounds, drawn[1].0.bounds, "the keycap's texture is drawn where it was modelled");
-        }
+        assert_eq!(drawn[1].1, PULLEY_CAP.mesh.as_ptr() as usize);
+        assert_eq!(drawn[2].1, DIAL_CAP.mesh.as_ptr() as usize);
+        assert_eq!(drawn[1].0.bounds, drawn[2].0.bounds, "the keycap's texture is drawn where it was modelled");
         // The deck is upright, so slots run left (screen x) toward the dial, one pitch apart.
         let x = |i: usize| drawn[i].0.transform.apply(pt(0., 0.)).x;
         assert!((x(1) - x(2) - t::KEY_PITCH).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_the_ends_of_a_longer_row_are_rounded() {
+        let caps: Vec<_> = (0..4).map(|slot| keycap(slot, 4).mesh.as_ptr()).collect();
+        assert_eq!(caps, [PULLEY_CAP.mesh.as_ptr(), MIDDLE_CAP.mesh.as_ptr(), MIDDLE_CAP.mesh.as_ptr(), DIAL_CAP.mesh.as_ptr()]);
     }
 
     #[test]

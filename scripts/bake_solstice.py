@@ -10,7 +10,7 @@ import bpy
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "scripts"))
-from solstice_parts import KEY_COUNTS, key_row, part, symmetric_key
+from solstice_parts import KEYCAPS, KEY_COUNTS, key_row, keycap, part
 
 output = root / "assets" / "solstice"
 unit = 0.000762
@@ -99,8 +99,9 @@ def bake(name, left, top, width, height, file=None):
 
 bake("cradle", -144, 263, 286, 62)
 # One keycap, centred on the Previous slot. The renderer places it at every slot and prints its legend.
-with symmetric_key():
-    bake("key", previous[0] - 18, previous[1] + 10, 36, 20)
+for shape in KEYCAPS:
+    with keycap(shape):
+        bake("key", previous[0] - 18, previous[1] + 10, 36, 20, file=f"key-{shape}")
 for count in KEY_COUNTS:
     reach = (following[0] - previous[0]) * (count - 2)
     with key_row(count):
