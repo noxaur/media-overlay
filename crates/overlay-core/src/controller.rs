@@ -12,7 +12,7 @@ use crate::platform::{
     Display, InputRef, KeyPress, MenuEntry, OverlayInputHandler, OverlaySurface, Platform, PointerCursor, PointerEvent,
     ScrollEvent, StatusAreaItem, StatusPanel, SurfaceLevel, Token,
 };
-use crate::turntable;
+use crate::turntable::{self, DeckKey};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grab {
@@ -24,7 +24,8 @@ enum Grab {
     Arm { start: f64 },
     DeckBody { offset: f64 },
     Pulley,
-    DeckButton(usize),
+    /// The physical slot pressed and the key it held then, so a turning cabinet cannot change the action.
+    DeckButton { slot: usize, key: DeckKey },
     Volume { last_y: f64 },
 }
 
@@ -385,8 +386,8 @@ impl OverlayController {
             || self.deck_button(rel).is_some()
     }
 
-    fn deck_button(&self, rel: Vector) -> Option<usize> {
-        turntable::button(rel, self.model.deck_angle.x, self.model.show_spotify_heart())
+    fn deck_button(&self, rel: Vector) -> Option<(usize, DeckKey)> {
+        turntable::button(rel, self.model.deck_angle.x, &self.model.deck_keys())
     }
 
     fn tab_item(&self, p: Point) -> Option<tab_layout::Item> {
@@ -766,9 +767,9 @@ impl OverlayInputHandler for OverlayController {
         if self.deck_shown() && !e.alt_held {
             let a = self.model.deck_angle.x;
             if self.model.dock.has_cabinet() {
-                if let Some(b) = self.deck_button(rel) {
-                    self.grab = Grab::DeckButton(b);
-                    self.model.pressed_deck_button = Some(b);
+                if let Some((slot, key)) = self.deck_button(rel) {
+                    self.grab = Grab::DeckButton { slot, key };
+                    self.model.pressed_deck_button = Some(slot);
                     return;
                 }
                 if turntable::hits_dial(rel, a) {
@@ -887,8 +888,8 @@ impl OverlayInputHandler for OverlayController {
                     self.grab = Grab::Volume { last_y: p.y };
                 }
             }
-            Grab::DeckButton(b) => {
-                self.model.pressed_deck_button = self.deck_button(rel).filter(|&i| i == b);
+            Grab::DeckButton { slot, .. } => {
+                self.model.pressed_deck_button = self.deck_button(rel).map(|(s, _)| s).filter(|&s| s == slot);
             }
             Grab::Tab { side, start, start_center, .. } if self.moved => {
                 self.model.pressed_button = None;
@@ -968,15 +969,18 @@ impl OverlayInputHandler for OverlayController {
                 self.model.deck_angle_goal = (self.model.deck_angle_goal / q).round() * q;
             }
             Grab::Pulley | Grab::Volume { .. } => {}
-            Grab::DeckButton(b) => {
+            Grab::DeckButton { slot, key } => {
                 self.model.pressed_deck_button = None;
-                if self.deck_button(self.local(p - self.center())) == Some(b) {
-                    if b == turntable::HEART {
-                        self.model.deck.media.toggle_like()
-                    } else if b == turntable::previous_key(self.model.deck_angle.x) {
-                        self.model.deck.previous()
-                    } else {
-                        self.model.deck.next()
+                // Released over the same slot, and the key is still on the cabinet (the heart can vanish mid-press).
+                // The player may have changed since the last frame: Spotify must still be the one `show_app` reaches.
+                let row = self.model.deck_keys();
+                let live = key != DeckKey::Spotify || self.model.deck.media.is_spotify();
+                if self.deck_button(self.local(p - self.center())).is_some_and(|(s, _)| s == slot) && row.contains(key) && live {
+                    match key {
+                        DeckKey::Spotify => self.model.deck.media.show_app(),
+                        DeckKey::Heart => self.model.deck.media.toggle_like(),
+                        DeckKey::Previous => self.model.deck.previous(),
+                        DeckKey::Next => self.model.deck.next(),
                     }
                 }
             }

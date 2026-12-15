@@ -7,5 +7,9 @@ pub const REST: f64 = 240.61587645041215 * UNIT;
 pub const DIAL_ALONG: f64 = -110.0 * UNIT;
 pub const DIAL_OUT: f64 = 232.0 * UNIT;
 pub const KEYS: [f64; 2] = [39.5 * UNIT, 72.5 * UNIT];
+/// Centre-to-centre spacing of the front keys.
+pub const KEY_PITCH: f64 = 33.0 * UNIT;
+/// The longest key row the bed is baked for (`keybed<N>.png`).
+pub const MAX_KEYS: usize = 4;
 pub const PULLEY_ALONG: f64 = 180.0 * UNIT;
 pub const PULLEY_OUT: f64 = 155.0 * UNIT;

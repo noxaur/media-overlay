@@ -293,7 +293,7 @@ fn solstice_moves_rigid_parts_without_repainting_them() {
     // The carved upper rail occludes the hinge but leaves the parked beam and
     // headshell visible. The felt lining must always be underneath the pickup.
     let stack: Vec<_> = first.iter().map(|l| l.spec.id).filter(|id| id.starts_with("deck-")).collect();
-    assert_eq!(stack, ["deck-drive", "deck-hub", "deck-cradle", "deck-arm", "deck-body"]);
+    assert_eq!(stack, ["deck-drive", "deck-hub", "deck-cradle", "deck-arm", "deck-body", "deck-keybed"]);
     let top = first.iter().find(|l| l.spec.id == "deck-body").unwrap();
     let image = top.image.as_ref().unwrap();
     let bounds = top.spec.bounds;
@@ -632,4 +632,24 @@ fn nested_snapshot_can_sample_a_pending_upload_before_the_outer_frame() {
     assert_eq!(outer.pixels, reference.pixels);
     let [r, g, _, a] = centre(&reference);
     assert!(r.abs_diff(99) <= 3 && g.abs_diff(104) <= 4 && a == 255);
+}
+
+#[test]
+fn the_flat_key_row_repaints_only_when_its_keys_change_or_turn() {
+    let mut r = common::renderer();
+    let mut m = model(true);
+    let size = window_size();
+    let bed = |drawn: Vec<DrawnLayer>| drawn.into_iter().find(|l| l.spec.id == "deck-keybed").unwrap();
+    let first = bed(layers(&mut r, &m, size));
+    assert!(first.image.is_some());
+    // Unchanged keys are not drawn again.
+    assert!(bed(layers(&mut r, &m, size)).image.is_none());
+    // The legends turn against the cabinet to stay upright, so a turned deck repaints its row.
+    m.deck_angle.x += 0.3;
+    assert!(bed(layers(&mut r, &m, size)).image.is_some());
+    m.deck_angle.x -= 0.3;
+    layers(&mut r, &m, size);
+    m.pressed_deck_button = Some(1);
+    let held = bed(layers(&mut r, &m, size));
+    assert!(held.image.is_some_and(|i| i.pixels != first.image.unwrap().pixels), "a held key looks the same");
 }

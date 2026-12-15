@@ -29,16 +29,96 @@ pub const KEY_WIDTH: f64 = 32.0 * UNIT;
 pub const KEY_HEIGHT: f64 = 16.0 * UNIT;
 pub const PULLEY_RADIUS: f64 = 22.0 * UNIT;
 
-pub const HEART: usize = 2;
-
-/// The first key in reading order is previous, even when the cabinet is inverted.
-pub fn previous_key(angle: f64) -> usize {
-    let (x, down) = angle.sin_cos();
-    usize::from(if x.abs() > down.abs() { x < 0. } else { down < 0. })
+/// A front key on the cabinet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeckKey {
+    /// Brings the Spotify app to the front.
+    Spotify,
+    /// Toggles the current song in Spotify's Liked Songs.
+    Heart,
+    Previous,
+    Next,
 }
 
-pub fn button_along(i: usize) -> f64 {
-    if i == HEART { 3.5 * UNIT } else { KEYS[i] }
+/// The front keys in screen reading order (left to right, or top to bottom). Optional keys stack
+/// before Previous and Next, which are always last. To add a key, add a `DeckKey`, decide when it
+/// shows in `Model::deck_keys`, print its legend in `scene::vinyl::deck` and handle it in the
+/// controller. Rows longer than `MAX_KEYS` need a longer bed baked (`scripts/solstice_parts.py`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct KeyRow {
+    keys: [DeckKey; MAX_KEYS],
+    len: usize,
+}
+
+impl KeyRow {
+    pub fn new(extras: &[DeckKey]) -> KeyRow {
+        assert!(extras.len() + 2 <= MAX_KEYS, "the cabinet has room for {MAX_KEYS} keys");
+        let mut keys = [DeckKey::Next; MAX_KEYS];
+        keys[..extras.len()].copy_from_slice(extras);
+        keys[extras.len()] = DeckKey::Previous;
+        KeyRow { keys, len: extras.len() + 2 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn keys(&self) -> &[DeckKey] {
+        &self.keys[..self.len]
+    }
+
+    pub fn contains(&self, key: DeckKey) -> bool {
+        self.keys().contains(&key)
+    }
+
+    /// The key in physical slot `slot` (see `slot_along`) with the cabinet at `angle`.
+    pub fn key_in_slot(&self, slot: usize, angle: f64) -> DeckKey {
+        self.keys[reading_index(slot, self.len, angle)]
+    }
+
+    /// The physical slot of `key` with the cabinet at `angle`.
+    pub fn slot_of(&self, key: DeckKey, angle: f64) -> Option<usize> {
+        let i = self.keys().iter().position(|&k| k == key)?;
+        Some(reading_index(i, self.len, angle))
+    }
+
+    /// Each occupied slot with its key, in slot order.
+    pub fn slots(&self, angle: f64) -> impl Iterator<Item = (usize, DeckKey)> + '_ {
+        (0..self.len).map(move |slot| (slot, self.key_in_slot(slot, angle)))
+    }
+}
+
+/// Reading order runs toward higher slots while the cabinet is upright or on the right, and toward
+/// lower slots when it is inverted. The map is its own inverse.
+fn reading_index(i: usize, len: usize, angle: f64) -> usize {
+    if reads_up_the_deck(angle) { i } else { len - 1 - i }
+}
+
+/// Whether screen reading order runs toward the dial (decreasing "along"), as it does with the cabinet on the
+/// left or bottom.
+fn reads_up_the_deck(angle: f64) -> bool {
+    legend_turn(angle) >= 2
+}
+
+/// Quarter turns needed to keep the legends upright at the nearest mounting position.
+pub fn legend_turn(angle: f64) -> u8 {
+    ((angle / std::f64::consts::FRAC_PI_2).round() as i64).rem_euclid(4) as u8
+}
+
+/// Where a physical key slot sits along the deck. Slots 0 and 1 are where the rig models Next and
+/// Previous; extra slots continue toward the volume dial at the same pitch, where the bed is stretched.
+pub fn slot_along(slot: usize) -> f64 {
+    KEYS[1] - KEY_PITCH * slot as f64
+}
+
+/// The turn, in the deck's frame, that keeps a key's legend upright on screen at any deck angle. Back
+/// always points left and forward right, however the cabinet is turned.
+pub fn upright(angle: f64) -> f64 {
+    angle - std::f64::consts::FRAC_PI_2
 }
 
 /// A point in the deck frame.
@@ -92,16 +172,18 @@ pub fn cue_radius(start: f64, delta: Vector, deck_angle: f64) -> f64 {
     point.along.hypot(point.out).clamp(GROOVE_INNER, REST)
 }
 
-pub fn button(rel: Vector, angle: f64, heart: bool) -> Option<usize> {
+/// The physical slot and key under a screen offset from the record's centre.
+pub fn button(rel: Vector, angle: f64, row: &KeyRow) -> Option<(usize, DeckKey)> {
     let p = local(rel, angle);
     if (p.out - DIAL_OUT).abs() > KEY_HEIGHT / 2.0 + 3.0 {
         return None;
     }
-    if heart && (p.along - button_along(HEART)).abs() <= 18.0 * UNIT {
-        return Some(HEART);
+    let slot = ((KEYS[1] - p.along) / KEY_PITCH).round();
+    if !(0.0..row.len() as f64).contains(&slot) {
+        return None;
     }
-    let i = usize::from(p.along >= (button_along(0) + button_along(1)) / 2.0);
-    ((p.along - button_along(i)).abs() <= KEY_WIDTH / 2.0 + 2.0).then_some(i)
+    let slot = slot as usize;
+    ((p.along - slot_along(slot)).abs() <= KEY_WIDTH / 2.0 + 2.0).then(|| (slot, row.key_in_slot(slot, angle)))
 }
 
 pub fn hits_body(rel: Vector, angle: f64) -> bool {

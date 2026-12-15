@@ -7,6 +7,8 @@
 //!   ... --example scene -- --damage                                      measure frame differences offscreen
 //! Environment: MO_FLAG_vinyl=0 for the CD, MO_SCALE (default 2), MO_TILT="x,y" (degrees), MO_PICTURE=1.
 //! MO_CUE=0.38 previews a song at 38%, MO_SIDE=0 puts the cabinet on the right, MO_WALL=1 holds it still against the wall.
+//! MO_SPOTIFY=1 plays from Spotify, which adds the Spotify key. MO_SPOTIFY=heart adds the heart too.
+//! MO_PRESS=1 holds down the key in slot 1 (slots count from the pulley end).
 
 #[path = "../../overlay-draw/examples/support/fixture.rs"]
 mod fixture;

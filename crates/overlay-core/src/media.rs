@@ -105,6 +105,10 @@ pub trait MediaController {
     fn toggle_like(&self) {}
     /// Bring the player to the front.
     fn show_app(&self);
+    /// Whether the current player is Spotify. Called every frame.
+    fn is_spotify(&self) -> bool {
+        self.app_name().is_some_and(|name| name.eq_ignore_ascii_case("spotify"))
+    }
 
     /// Called every frame: adapters override it when they can answer without copying the track.
     fn has_track(&self) -> bool {
@@ -175,7 +179,7 @@ impl PlaybackClock {
     /// Clamp a seek target to the track.
     pub fn clamp_seek(&self, seconds: f64) -> f64 {
         if self.duration > 0.0 {
-            seconds.max(0.0).min(self.duration - 0.5)
+            seconds.max(0.0).min((self.duration - 0.5).max(0.0))
         } else {
             seconds.max(0.0)
         }
