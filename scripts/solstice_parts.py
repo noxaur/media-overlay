@@ -1,6 +1,7 @@
 """Shared partition of the parked Solstice rig for texture and mesh exports."""
 from contextlib import contextmanager
 
+import bmesh
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -73,6 +74,35 @@ def grain(obj):
     for loop in obj.data.loops:
         w = obj.matrix_world @ obj.data.vertices[loop.vertex_index].co
         layer.data[loop.index].uv = tuple(np.array((w.x, w.y, 1.0)) @ fit)
+
+
+@contextmanager
+def symmetric_key():
+    """The modelled keycap with both ends alike.
+
+    The rig models Previous and Next as a split pair: each cap is rounded on its outer end and nearly
+    square where it meets the other. Every slot draws the same cap, so mirror the rounded end.
+    """
+    cap = bpy.data.objects["Keycap"]
+    modelled = cap.data
+    bm = bmesh.new()
+    bm.from_mesh(modelled)
+    # The rounded end is at negative local x on the Previous cap.
+    bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=(0, 0, 0), plane_no=(1, 0, 0),
+                           clear_outer=True)
+    bmesh.ops.mirror(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], axis="X", merge_dist=1e-7)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    even = modelled.copy()
+    bm.to_mesh(even)
+    bm.free()
+    try:
+        cap.data = even
+        bpy.context.view_layer.update()
+        yield
+    finally:
+        cap.data = modelled
+        bpy.data.meshes.remove(even)
+        bpy.context.view_layer.update()
 
 
 @contextmanager

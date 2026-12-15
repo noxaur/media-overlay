@@ -8,7 +8,7 @@ import bpy
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "scripts"))
-from solstice_parts import KEY_COUNTS, key_row, part
+from solstice_parts import KEY_COUNTS, key_row, part, symmetric_key
 
 bpy.context.scene.frame_set(1)
 unit = 0.000762
@@ -60,10 +60,11 @@ def add(group, obj):
 
 
 groups = {}
-for obj in bpy.context.scene.objects:
-    name = part(obj) if obj.type in {"MESH", "CURVE", "FONT"} else None
-    if name and name not in {"cabinet", "keybed"}:
-        add(groups.setdefault(name, Mesh()), obj)
+with symmetric_key():
+    for obj in bpy.context.scene.objects:
+        name = part(obj) if obj.type in {"MESH", "CURVE", "FONT"} else None
+        if name and name not in {"cabinet", "keybed"}:
+            add(groups.setdefault(name, Mesh()), obj)
 # The cabinet and bed for each row length: the bed stretched toward the dial, the pocket carved to fit.
 for count in KEY_COUNTS:
     with key_row(count):
