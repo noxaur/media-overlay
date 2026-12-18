@@ -193,12 +193,12 @@ impl Gpu {
     }
 
     /// The picture of the frame on the GPU, if it has finished, with its pixels per point.
-    pub fn finished(&mut self) -> Option<(gdk::Texture, f64)> {
+    pub fn finished(&mut self) -> Option<Picture> {
         self.take(self.sent)
     }
 
     /// The finished picture of the frame `sent`, unless the overlay forgot it meanwhile (it is dropped then).
-    fn take(&mut self, sent: Sent) -> Option<(gdk::Texture, f64)> {
+    fn take(&mut self, sent: Sent) -> Option<Picture> {
         let presented = match self.renderer.presented(false) {
             Ok(p) => p?,
             Err(e) => {
@@ -211,8 +211,8 @@ impl Gpu {
         if sent.generation != overlay_generation() {
             return None;
         }
-        let texture = match presented {
-            Presented::Pixels(img) => memory_texture(img),
+        let (texture, origin) = match presented {
+            Presented::Pixels(img) => (memory_texture(img), (0, 0)),
             Presented::Dmabuf(f) => {
                 let display = gdk::Display::default()?;
                 let builder = gdk::DmabufTextureBuilder::new()
@@ -231,7 +231,7 @@ impl Gpu {
                 let (fd, release) = (f.fd, f.release);
                 let raw = fd.as_raw_fd();
                 match unsafe { builder.set_fd(0, raw).build_with_release_func(move || drop((fd, release))) } {
-                    Ok(t) => t,
+                    Ok(t) => (t, (f.region.x, f.region.y)),
                     Err(e) => {
                         eprintln!("media-overlay: GTK can't take frames as DMA-BUFs ({e}); reading them back instead");
                         self.output = Output::Pixels;
@@ -240,7 +240,7 @@ impl Gpu {
                 }
             }
         };
-        Some((texture, sent.scale))
+        Some(Picture { texture, origin, scale: sent.scale })
     }
 
     /// A scene's frame as pixels (for files: the shared renderer's next frame is drawn in full again).
@@ -303,15 +303,21 @@ pub trait GpuView {
     fn show(&self, img: Image);
 }
 
-/// Shows a finished picture of the overlay, drawn at the given pixels per point.
-type ShowOverlay = Box<dyn Fn(&gdk::Texture, f64)>;
+/// The texture and its position travel together, even across asynchronous delivery.
+pub struct Picture {
+    pub texture: gdk::Texture,
+    pub origin: (u32, u32),
+    pub scale: f64,
+}
+
+type ShowOverlay = Box<dyn Fn(&Picture)>;
 
 /// The overlay's scene, handing its layers to a compositor (false when it couldn't draw).
 type Scene<'a> = &'a mut dyn FnMut(&mut dyn Compositor) -> bool;
 
 #[derive(Default)]
 struct Pumped {
-    overlay: Option<(gdk::Texture, f64)>,
+    overlay: Option<Picture>,
     views: Vec<overlay_gpu::DrawnLayer>,
     drew_views: bool,
     busy: bool,
@@ -359,13 +365,13 @@ fn queue_pump() {
 }
 
 /// Where the overlay's pictures go when they arrive between frames.
-pub fn set_overlay(show: impl Fn(&gdk::Texture, f64) + 'static) {
+pub fn set_overlay(show: impl Fn(&Picture) + 'static) {
     OVERLAY.with(|o| *o.borrow_mut() = Some(Box::new(show)));
 }
 
 /// One frame of the overlay, with the views waiting to be drawn: sends it to the GPU without waiting and
 /// returns the newest finished picture of the overlay (with its pixels per point), if there is one.
-pub fn frame(size: Size, scale: f64, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Option<(gdk::Texture, f64)> {
+pub fn frame(size: Size, scale: f64, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Option<Picture> {
     let mut scene = Some(scene);
     pump(Some((size, scale, &mut |c: &mut dyn Compositor| scene.take().is_some_and(|f| f(c)))))
 }
@@ -408,7 +414,7 @@ fn waiting_views() -> Vec<Waiting> {
 /// Collects what the GPU finished, then sends the overlay's frame (when given) and the waiting views as one
 /// batch. The views' pictures are handed over here; the overlay's is returned when drawing a frame, and
 /// otherwise shown through `set_overlay`.
-fn pump(overlay: Option<(Size, f64, Scene<'_>)>) -> Option<(gdk::Texture, f64)> {
+fn pump(overlay: Option<(Size, f64, Scene<'_>)>) -> Option<Picture> {
     let framed = overlay.is_some();
     let views = waiting_views();
     let Some(out) = with(|g| g.pump(overlay, &views)) else {
@@ -451,11 +457,11 @@ fn deliver(done: Vec<overlay_gpu::DrawnLayer>) {
     }
 }
 
-fn show_overlay(picture: Option<(gdk::Texture, f64)>) {
-    if let Some((t, s)) = picture {
+fn show_overlay(picture: Option<Picture>) {
+    if let Some(frame) = picture {
         OVERLAY.with(|o| {
             if let Some(show) = o.borrow().as_ref() {
-                show(&t, s);
+                show(&frame);
             }
         });
     }

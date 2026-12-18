@@ -34,6 +34,8 @@ pub trait TrayContent: ViewContent {
 /// Runs right after each controller frame; the app redraws the window there.
 pub type AfterFrame = Rc<dyn Fn()>;
 
+type FrameTick = Box<dyn FnMut(f64)>;
+
 pub struct LinuxPlatform {
     pub desktop: LinuxDesktop,
     prefs: Rc<FilePreferences>,
@@ -56,7 +58,7 @@ pub struct LinuxPlatform {
     timer: RefCell<Option<glib::SourceId>>,
     /// The core's per-frame function, run by the compositor's frame clock while the window is on screen
     /// and by a 60 Hz timer otherwise.
-    tick: RefCell<Option<Box<dyn FnMut(f64)>>>,
+    tick: RefCell<Option<FrameTick>>,
     /// When the frame clock last ran a frame, and how many of its ticks make one frame.
     vsync: Cell<Option<Instant>>,
     vsync_count: Cell<u32>,
@@ -373,7 +375,7 @@ impl LinuxPlatform {
         self.vsync_count.set(n);
         // Every tick counts as the clock being alive, so the timer stays out of the way.
         self.vsync.set(Some(Instant::now()));
-        if n % every == 0 {
+        if n.is_multiple_of(every) {
             self.run_frame();
         }
     }

@@ -16,6 +16,8 @@ use crate::platform::LinuxPlatform;
 
 pub use overlay_draw::compose::{ContentRef, ViewContent, ViewOf};
 
+type KeyHandler = Box<dyn Fn(&gtk4::gdk::Key) -> bool>;
+
 /// A widget showing `content`, with pointer input wired to it.
 pub struct ViewArea {
     pub widget: SceneWidget,
@@ -26,7 +28,7 @@ pub struct ViewArea {
     /// Where "show the record's context menu" requests go (the dropdown card only).
     input: RefCell<Option<InputRef>>,
     /// Called with a key press the content didn't take (Escape closes the settings page).
-    on_key: RefCell<Option<Box<dyn Fn(&gtk4::gdk::Key) -> bool>>>,
+    on_key: RefCell<Option<KeyHandler>>,
     popover: RefCell<Option<gtk4::Popover>>,
 }
 
@@ -170,6 +172,6 @@ impl crate::gpu::GpuView for ViewArea {
 
     fn show(&self, img: overlay_draw::Image) {
         let scale = img.width as f64 / self.content.size().width.ceil().max(1.0);
-        self.widget.show_texture(&crate::gpu::memory_texture(img), scale);
+        self.widget.show_texture(&crate::gpu::memory_texture(img), (0, 0), scale);
     }
 }
