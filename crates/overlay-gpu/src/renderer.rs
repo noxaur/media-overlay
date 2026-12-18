@@ -149,9 +149,11 @@ pub struct Renderer {
     meshes: HashMap<(usize, usize), Rc<Mesh>>,
     #[cfg(target_os = "macos")]
     surface_failed: bool,
-    #[cfg(target_os = "macos")]
     last_crop: Option<IRect>,
     slots: Vec<Slot>,
+    /// One free DMA-BUF from the previous crop size, for alternating sizes.
+    #[cfg(target_os = "linux")]
+    spare: Option<Slot>,
     slots_for: Option<(u32, u32, Output)>,
     /// Output images of an earlier size that the consumer still holds: kept (with their memory and file
     /// descriptor) until it lets go.
@@ -169,6 +171,8 @@ const SUPERSAMPLE: f64 = 1.5;
 const LAYER_STEP: u32 = 16;
 /// ...unless that would make them bigger than this many pixels a side.
 const SUPERSAMPLE_LIMIT: f64 = 2048.0;
+
+const MAX_SLOTS: usize = 6;
 
 impl Renderer {
     pub fn new() -> Result<Renderer, String> {
@@ -196,9 +200,10 @@ impl Renderer {
             meshes: HashMap::new(),
             #[cfg(target_os = "macos")]
             surface_failed: false,
-            #[cfg(target_os = "macos")]
             last_crop: None,
             slots: Vec::new(),
+            #[cfg(target_os = "linux")]
+            spare: None,
             slots_for: None,
             retired: Vec::new(),
             readback: None,
@@ -261,13 +266,7 @@ impl Renderer {
     ) -> Result<Option<PendingFrame>, String> {
         let t0 = std::time::Instant::now();
         let (scale, w, h) = pixels(size.width, size.height, if scale.is_finite() && scale > 0.0 { scale } else { 1.0 });
-        // DMA-BUF consumers can hold the entire output pool. Avoid recording a scene
-        // that cannot be submitted. macOS needs the projected bounds before acquisition.
-        #[cfg(not(target_os = "macos"))]
-        let Some(out) = self.slot(w, h, output)? else {
-            self.last_print = 0;
-            return Ok(None);
-        };
+        self.retired.retain(|s| s.busy.load(Ordering::Acquire));
         if self.scene_scale.replace(scale).is_some_and(|old| old != scale) {
             // Let go before allocating at the new scale. Holding both sets through
             // recording can double the attachment cost during a continuous resize.
@@ -276,7 +275,7 @@ impl Renderer {
             self.depth = None;
             self.multisample = None;
             self.readback = None;
-            // macOS acquires its output after recording. Linux already has its slot.
+            self.last_crop = None;
             #[cfg(target_os = "macos")]
             self.slots.clear();
             self.last_print = 0;
@@ -300,6 +299,8 @@ impl Renderer {
         self.layers.retain(|_, l| l.seen);
         let changed = print != self.last_print || self.slots_for.as_ref().is_none_or(|(_, _, kind)| kind != output);
         if !changed && rec.steps.len() == mark.steps {
+            #[cfg(target_os = "linux")]
+            self.spare.take();
             return Ok(None);
         }
         let has_mesh = placements.iter().any(|p| p.geometry.is_some());
@@ -318,40 +319,42 @@ impl Renderer {
         }
         // Keep the original viewport and fragment coordinates. Moving the viewport even
         // by whole pixels changes floating point interpolation along the mesh edges.
-        let (scene_w, scene_h) = (w, h);
-        #[cfg(target_os = "macos")]
-        let crop = if *output == Output::Surface && self.gpu.metal_objects && !self.surface_failed {
-            crate::iosurface::crop(&commands, &rec.data.words, w, h, self.last_crop)
-        } else {
-            IRect::new(0, 0, w as i32, h as i32)
+        let shared = match output {
+            Output::Pixels => false,
+            #[cfg(target_os = "linux")]
+            Output::Dmabuf(_) => true,
+            #[cfg(target_os = "macos")]
+            Output::Surface => self.gpu.metal_objects && !self.surface_failed,
         };
+        let full = IRect::new(0, 0, w as i32, h as i32);
+        let crop = if shared {
+            crate::crop::crop(&commands, &rec.data.words, w, h, self.last_crop)
+        } else {
+            full
+        };
+        let slot = self.slot(crop.width() as u32, crop.height() as u32, output);
         #[cfg(target_os = "macos")]
-        let region = crate::iosurface::Region { x: crop.x0 as u32, y: crop.y0 as u32, width: w, height: h };
-        #[cfg(target_os = "macos")]
-        let slot = match self.slot(crop.width() as u32, crop.height() as u32, output) {
-            Err(e) if *output == Output::Surface && !self.surface_failed => {
+        let (slot, crop) = match slot {
+            Err(e) if shared => {
                 self.surface_failed = true;
                 eprintln!("media-overlay: IOSurface unavailable ({e}), using pixel readback");
-                self.slot(w, h, output)?
+                (self.slot(w, h, output), full)
             }
-            result => result?,
+            result => (result, crop),
         };
-        #[cfg(target_os = "macos")]
-        let Some(out) = slot else {
+        let Some(out) = slot? else {
             // Changes recorded above have not actually been painted.
             self.res.rewind(rec, mark, journal);
             self.layers.clear();
             self.last_print = 0;
             return Ok(None);
         };
-        // Leave the viewport anchored at zero. Trim only the unused right and bottom
-        // strips of the attachments, in coarse steps to avoid reallocating on small tilts.
-        #[cfg(target_os = "macos")]
-        let (scene_w, scene_h) = if out.tex.surface.is_some() {
-            ((crop.x1 as u32).next_multiple_of(128).min(w), (crop.y1 as u32).next_multiple_of(128).min(h))
-        } else {
-            (scene_w, scene_h)
-        };
+        self.last_crop = shared.then_some(crop);
+        let region = crate::Region { x: crop.x0 as u32, y: crop.y0 as u32, width: w, height: h };
+        let (scene_w, scene_h) = (
+            crate::crop::attachment(crop.x1 as u32, w, self.accum.as_ref().map(|t| t.width)),
+            crate::crop::attachment(crop.y1 as u32, h, self.accum.as_ref().map(|t| t.height)),
+        );
         let (w, h) = (out.tex.width, out.tex.height);
         let accum = match &self.accum {
             Some(a) if a.width == scene_w && a.height == scene_h => a.clone(),
@@ -377,19 +380,13 @@ impl Renderer {
             self.multisample = None;
         }
         pass.cmds = commands;
-        #[cfg(target_os = "macos")]
-        if out.tex.surface.is_some() {
-            self.last_crop = Some(crop);
+        if crop != full {
             pass.crop = Some((ash::vk::Rect2D {
                 offset: ash::vk::Offset2D { x: region.x as i32, y: region.y as i32 },
                 extent: ash::vk::Extent2D { width: w, height: h },
             }, ash::vk::Extent2D { width: region.width, height: region.height }));
         }
-        rec.resolve(accum, &out.tex, true);
-        #[cfg(target_os = "macos")]
-        if out.tex.surface.is_some() {
-            rec.pass(&out.tex, (0, 0)).origin = (region.x as i32, region.y as i32);
-        }
+        rec.resolve(accum, &out.tex, true).origin = (crop.x0, crop.y0);
         let readback = match output {
             #[cfg(target_os = "macos")]
             Output::Surface if out.tex.surface.is_some() => None,
@@ -418,7 +415,6 @@ impl Renderer {
         }
         Ok(Some(PendingFrame {
             out, readback, w, h,
-            #[cfg(target_os = "macos")]
             region,
         }))
     }
@@ -464,11 +460,25 @@ impl Renderer {
 
     /// A free output image for a `w × h` frame.
     fn slot(&mut self, w: u32, h: u32, output: &Output) -> Result<Option<Slot>, String> {
-        let want = Some((w, h, output.clone()));
-        self.retired.retain(|s| s.busy.load(Ordering::Acquire));
-        if self.slots_for != want {
+        // Check capacity only after projection. Even when every current image
+        // is busy, a resize or a different crop can use a different pool.
+        let changed = self.slots_for.as_ref().is_none_or(|(width, height, kind)| (*width, *height, kind) != (w, h, output));
+        #[cfg(target_os = "linux")]
+        let reuse = self.spare.take().filter(|s| (s.tex.width, s.tex.height) == (w, h));
+        if changed {
+            #[cfg(target_os = "linux")]
+            let alternating = matches!(output, Output::Dmabuf(_)) && self.last_crop.is_some()
+                && self.slots_for.as_ref().is_some_and(|(_, _, kind)| kind == output);
+            #[cfg(target_os = "linux")]
+            if alternating {
+                self.spare = self.slots.iter().find(|s| !s.busy.load(Ordering::Acquire)).cloned();
+            }
             self.retired.extend(self.slots.drain(..).filter(|s| s.busy.load(Ordering::Acquire)));
-            self.slots_for = want;
+            #[cfg(target_os = "linux")]
+            if alternating {
+                self.slots.extend(reuse);
+            }
+            self.slots_for = Some((w, h, output.clone()));
             // A new kind of output shows the next frame whatever it is.
             self.last_print = 0;
         }
@@ -481,7 +491,7 @@ impl Renderer {
         }) {
             return Ok(Some(s.clone()));
         }
-        if self.slots.len() >= 6 {
+        if self.slots.len() >= MAX_SLOTS {
             return Ok(None);
         }
         let tex = match output {
@@ -619,8 +629,7 @@ impl Renderer {
 /// A frame on the GPU: the output image it finishes into, and where it is read back to (or None when it is
 /// handed over as a DMA-BUF).
 struct PendingFrame {
-    #[cfg(target_os = "macos")]
-    region: crate::iosurface::Region,
+    region: crate::Region,
     out: Slot,
     readback: Option<Rc<Buffer>>,
     w: u32,
@@ -632,8 +641,7 @@ impl PendingFrame {
     fn finish(self) -> Option<Presented> {
         #[cfg(target_os = "linux")]
         if self.readback.is_none() {
-            self.out.busy.store(true, Ordering::Release);
-            return crate::dmabuf::DmabufFrame::of(&self.out.tex, self.out.busy.clone()).map(Presented::Dmabuf);
+            return crate::dmabuf::DmabufFrame::of(&self.out.tex, self.region, self.out.busy.clone()).map(Presented::Dmabuf);
         }
         #[cfg(target_os = "macos")]
         if let Some(surface) = &self.out.tex.surface {
@@ -1080,4 +1088,139 @@ fn plane_clip_accounts_for_texture_border_density_and_minification() {
     assert_eq!(projected_clip(&spec, ink, 3., 2., plane_footprint(&spec, 2.)), Some(IRect::new(42, 58, 226, 262)));
     let small = spec.transform(Transform3D::scale(0.1, 0.1));
     assert_eq!(projected_clip(&small, ink, 3., 2., plane_footprint(&small, 2.)), None);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn dmabuf_matches_full_live_scene() {
+    use overlay_core::{Model, NullMedia, SilentAudio, Vector};
+    use overlay_core::geom::Rect;
+    use overlay_draw::scene::draw_overlay;
+
+    let mut r = Renderer::new().unwrap();
+    let modifiers = r.dmabuf_modifiers();
+    if modifiers.is_empty() { return }
+    let output = Output::Dmabuf(modifiers);
+    let mut model = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
+    for _ in 0..30 {
+        model.tick(1.0 / 60.0, Vector::ZERO, None, None);
+    }
+    let size = overlay_core::platform::window_size();
+    for (scale, vinyl, tilt) in [(1., true, 0.), (1.25, true, 0.24), (1.5, false, -0.3), (2., true, 0.1)] {
+        model.vinyl = vinyl;
+        model.tilt_x.x = tilt;
+        model.bob = Size::new(tilt * 160., tilt * 75.);
+        let mut render = |full: bool| {
+            let mut batch = r.batch();
+            assert!(batch.frame(size, scale, &output, |c| {
+                draw_overlay(&model, c, size);
+                // Transparent corner quads force a full viewport with identical live pipelines.
+                if full {
+                    for (id, x, y) in [("nw", 0., 0.), ("se", size.width - 1., size.height - 1.)] {
+                        c.layer(&LayerSpec::new(id, Rect::new(x, y, 1., 1.)), &mut |_| {});
+                    }
+                }
+                true
+            }).unwrap());
+            // Copy before ownership passes to the external queue.
+            let Some(Step::Release(tex)) = batch.rec.steps.pop() else { panic!("missing release") };
+            let buf = Rc::new(Buffer::new(&batch.r.gpu, u64::from(tex.width * tex.height * 4), ash::vk::BufferUsageFlags::TRANSFER_DST).unwrap());
+            batch.rec.steps.push(Step::Readback(tex.clone(), buf.clone()));
+            batch.rec.steps.push(Step::Release(tex));
+            batch.submit().unwrap();
+            let Some(Presented::Dmabuf(f)) = r.presented(true).unwrap() else { panic!("missing export") };
+            let a = r.accum.as_ref().unwrap();
+            assert!(f.region.x + f.width <= a.width && f.region.y + f.height <= a.height);
+            if !full {
+                assert!(a.width < f.region.width);
+            }
+            (buf.image(f.width, f.height), f.region)
+        };
+        let (part, pos) = render(false);
+        let (reference, _) = render(true);
+        assert_eq!((pos.width, pos.height), (reference.width, reference.height));
+        assert!(part.width < pos.width);
+        let mut expanded = vec![0; reference.pixels.len()];
+        for (y, row) in part.pixels.chunks_exact(part.width as usize * 4).enumerate() {
+            let start = ((pos.y as usize + y) * pos.width as usize + pos.x as usize) * 4;
+            expanded[start..start + row.len()].copy_from_slice(row);
+        }
+        assert_eq!(expanded.iter().zip(reference.pixels.iter()).filter(|(a, b)| a != b).count(), 0);
+        let Some(Presented::Pixels(img)) = r.frame(size, scale, &Output::Pixels, |c| {
+            draw_overlay(&model, c, size);
+            true
+        }).unwrap() else { panic!("missing pixel fallback") };
+        assert_eq!((img.width, img.height), (pos.width, pos.height));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn dmabuf_motion_reuses_released_slots_and_respects_held_frames() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::{Color, Path, Transform3D};
+
+    let mut r = Renderer::new().unwrap();
+    let modifiers = r.dmabuf_modifiers();
+    if modifiers.is_empty() { return }
+    let output = Output::Dmabuf(modifiers);
+    let size = Size::new(660., 360.);
+    let draw = |r: &mut Renderer, x| {
+        r.frame(size, 1.25, &output, |c| {
+            let bounds = Rect::new(0., 0., 48., 48.);
+            let spec = LayerSpec::new("moving", bounds).key(1).transform(Transform3D::translate(x, 50., 0.));
+            c.layer(&spec, &mut |canvas| overlay_draw::canvas::fill(canvas, &Path::rect(bounds), Color::rgb(1., 0., 0.)));
+            true
+        }).unwrap()
+    };
+    let mut held: Vec<crate::dmabuf::DmabufFrame> = Vec::new();
+    for i in 0..MAX_SLOTS {
+        let Some(Presented::Dmabuf(f)) = draw(&mut r, 20. + 80. * i as f64) else { panic!("missing frame") };
+        if let Some(prev) = held.last() {
+            assert!(prev.region.x < f.region.x);
+            assert_eq!((prev.width, prev.height), (f.width, f.height));
+        }
+        held.push(f);
+    }
+    assert!(draw(&mut r, 550.).is_none());
+    let last = held.pop().unwrap();
+    let released = last.release.0.clone();
+    drop(last);
+    let Some(Presented::Dmabuf(next)) = draw(&mut r, 550.) else { panic!("missing retry") };
+    assert!(Arc::ptr_eq(&released, &next.release.0));
+    drop(next);
+    assert!(draw(&mut r, 550.).is_none());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn dmabuf_pool_follows_resizes_and_reuses_alternating_crops() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::{Color, Path};
+
+    let mut r = Renderer::new().unwrap();
+    let modifiers = r.dmabuf_modifiers();
+    if modifiers.is_empty() { return }
+    let output = Output::Dmabuf(modifiers);
+    let mut draw = |width, layer_width, height| {
+        r.show_next_frame();
+        let frame = r.frame(Size::new(width, 360.), 1., &output, |c| {
+            let bounds = Rect::new(0., 0., layer_width, height);
+            c.layer(&LayerSpec::new("resizing", bounds), &mut |canvas| {
+                overlay_draw::canvas::fill(canvas, &Path::rect(bounds), Color::rgb(1., 0., 0.));
+            });
+            true
+        }).unwrap();
+        let Some(Presented::Dmabuf(f)) = frame else { panic!("blocked at {width} with layer {layer_width}") };
+        f
+    };
+    let held: Vec<_> = (0..MAX_SLOTS).map(|_| draw(660., 660., 360.)).collect();
+    assert_eq!(draw(720., 720., 360.).width, 720);
+    drop(held);
+    let small = draw(660., 48., 48.).release.0.clone();
+    let large = draw(660., 260., 48.).release.0.clone();
+    for _ in 0..3 {
+        assert!(Arc::ptr_eq(&small, &draw(660., 48., 48.).release.0));
+        assert!(Arc::ptr_eq(&large, &draw(660., 260., 48.).release.0));
+    }
 }

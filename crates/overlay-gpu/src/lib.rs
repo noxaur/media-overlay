@@ -17,6 +17,8 @@
 mod cache;
 mod canvas;
 mod cells;
+mod crop;
+pub use crop::Region;
 mod device;
 mod flatten;
 mod frame;

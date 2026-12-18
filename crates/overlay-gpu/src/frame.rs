@@ -194,9 +194,11 @@ impl Recording {
     }
 
     /// Finishes `src` into the 8-bit image `out`, dithered or not.
-    pub fn resolve(&mut self, src: Rc<Texture>, out: &Rc<Texture>, dither: bool) {
+    pub fn resolve(&mut self, src: Rc<Texture>, out: &Rc<Texture>, dither: bool) -> &mut Pass {
         self.clear(out, (0, 0));
-        self.pass(out, (0, 0)).cmds.push(Cmd::Resolve { src, dither });
+        let pass = self.pass(out, (0, 0));
+        pass.cmds.push(Cmd::Resolve { src, dither });
+        pass
     }
 
     pub fn read_back(&mut self, gpu: &Rc<Gpu>, src: Rc<Texture>) -> Result<Readback, String> {
@@ -510,10 +512,18 @@ impl Encoder {
                 }
                 let t = &p.target;
                 self.transition(t, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, p.clear);
+                // Resolve is an unblended full-screen triangle, including transparent pixels.
+                let load = if matches!(p.cmds.first(), Some(Cmd::Resolve { .. })) {
+                    vk::AttachmentLoadOp::DONT_CARE
+                } else if p.clear {
+                    vk::AttachmentLoadOp::CLEAR
+                } else {
+                    vk::AttachmentLoadOp::LOAD
+                };
                 let mut attach = [vk::RenderingAttachmentInfo::default()
                     .image_view(t.attach_view())
                     .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                    .load_op(if p.clear { vk::AttachmentLoadOp::CLEAR } else { vk::AttachmentLoadOp::LOAD })
+                    .load_op(load)
                     .store_op(vk::AttachmentStoreOp::STORE)
                     .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
                 if let Some(color) = &p.multisample {

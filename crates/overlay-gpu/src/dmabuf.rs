@@ -102,6 +102,7 @@ pub fn exportable(gpu: &Rc<Gpu>, width: u32, height: u32, allowed: &[u64]) -> Re
 /// (when the consumer is done with it). `fd` is the consumer's own copy of the image's file descriptor:
 /// keep it open as long as the consumer may read the image, even if the renderer itself goes away.
 pub struct DmabufFrame {
+    pub region: crate::Region,
     pub width: u32,
     pub height: u32,
     pub fourcc: u32,
@@ -122,10 +123,12 @@ impl Drop for Release {
 }
 
 impl DmabufFrame {
-    pub(crate) fn of(tex: &Texture, busy: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Option<DmabufFrame> {
+    pub(crate) fn of(tex: &Texture, region: crate::Region, busy: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Option<DmabufFrame> {
         let e = tex.export.as_ref()?;
         let fd = e.fd.as_fd().try_clone_to_owned().ok()?;
+        busy.store(true, std::sync::atomic::Ordering::Release);
         Some(DmabufFrame {
+            region,
             width: tex.width,
             height: tex.height,
             fourcc: FOURCC_ABGR8888,
