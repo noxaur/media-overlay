@@ -170,6 +170,6 @@ impl crate::gpu::GpuView for ViewArea {
 
     fn show(&self, img: overlay_draw::Image) {
         let scale = img.width as f64 / self.content.size().width.ceil().max(1.0);
-        self.widget.show_texture(&crate::gpu::memory_texture(img), scale);
+        self.widget.show_texture(&crate::gpu::memory_texture(img), (0, 0), scale);
     }
 }

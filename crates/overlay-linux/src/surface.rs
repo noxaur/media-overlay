@@ -108,9 +108,9 @@ impl LayerSurface {
         install_input(&st);
         // Pictures the GPU finishes between frames go straight to the window, while it is shown.
         let weak = Rc::downgrade(&st);
-        crate::gpu::set_overlay(move |t, s| {
+        crate::gpu::set_overlay(move |picture| {
             if let Some(st) = weak.upgrade() {
-                st.show_picture(t, s);
+                st.show_picture(picture);
             }
         });
         let weak = Rc::downgrade(&st);
@@ -223,15 +223,15 @@ impl State {
     /// renderer's poll.
     fn paint(&self) {
         let scale = self.window.surface().map(|s| s.scale()).unwrap_or(1.0);
-        if let Some((t, s)) = crate::gpu::frame(self.size, scale * self.zoom.get(), |comp| (self.scene)(comp)) {
-            self.show_picture(&t, s);
+        if let Some(picture) = crate::gpu::frame(self.size, scale * self.zoom.get(), |comp| (self.scene)(comp)) {
+            self.show_picture(&picture);
         }
     }
 
     /// Shows a finished frame, unless the window was hidden since it was asked for.
-    fn show_picture(&self, texture: &gdk::Texture, scale: f64) {
+    fn show_picture(&self, picture: &crate::gpu::Picture) {
         if self.visible.get() {
-            self.area.show_texture(texture, scale / self.zoom.get());
+            self.area.show_texture(&picture.texture, picture.origin, picture.scale / self.zoom.get());
         }
     }
 

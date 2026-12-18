@@ -13,7 +13,6 @@ pub struct Mesh {
     /// Consecutive index ranges with the same opacity. Keep the acrylic in its
     /// original draw order, including when a solid primitive follows it.
     pub runs: Vec<(std::ops::Range<u32>, bool)>,
-    #[cfg(target_os = "macos")]
     pub bounds: [[i16; 2]; 3],
 }
 
@@ -42,7 +41,6 @@ impl Mesh {
         }
         let buffer = Buffer::new(gpu, bytes.len() as u64, vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER)?;
         buffer.write(0, bytes);
-        #[cfg(target_os = "macos")]
         let bounds = {
             let mut bounds = [[i16::MAX, i16::MIN]; 3];
             for vertex in bytes[..index_offset as usize].as_chunks::<8>().0 {
@@ -55,7 +53,6 @@ impl Mesh {
         };
         Ok(Self {
             buffer, runs, index_offset, count: (indices.len() / 2) as u32,
-            #[cfg(target_os = "macos")]
             bounds,
         })
     }

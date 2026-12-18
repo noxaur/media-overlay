@@ -76,14 +76,26 @@ impl SceneWidget {
     }
 
     /// Shows a finished picture drawn at `scale` pixels per point, from the widget's top left.
-    pub fn show_texture(&self, texture: &gdk::Texture, scale: f64) {
+    pub fn show_texture(&self, texture: &gdk::Texture, origin: (u32, u32), scale: f64) {
         let snap = gtk4::Snapshot::new();
-        let (w, h) = (texture.width() as f64 / scale, texture.height() as f64 / scale);
-        snap.append_texture(texture, &graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+        let [x, y, w, h] = placement(origin, (texture.width(), texture.height()), scale);
+        snap.append_texture(texture, &graphene::Rect::new(x, y, w, h));
         if let Some(node) = snap.to_node() {
             let (width, height) = self.imp().size.get();
             *self.imp().node.borrow_mut() = Some((node, width, height));
             self.queue_draw();
         }
     }
+}
+
+// Keep the fractional position. Rounding to widget points shifts the sampling grid.
+fn placement((x, y): (u32, u32), (w, h): (i32, i32), scale: f64) -> [f32; 4] {
+    [x as f64, y as f64, w as f64, h as f64].map(|v| (v / scale) as f32)
+}
+
+#[test]
+fn cropped_texture_follows_full_frame_through_fractional_scale_and_zoom() {
+    let scale = 1.25 * 1.5 / 1.5;
+    assert_eq!(placement((31, 49), (256, 128), scale), [24.8, 39.2, 204.8, 102.4]);
+    assert_eq!(placement((0, 0), (800, 600), scale), [0., 0., 640., 480.]);
 }
