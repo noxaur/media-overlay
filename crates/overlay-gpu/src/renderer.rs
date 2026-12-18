@@ -698,9 +698,18 @@ impl Compositor for GpuCompositor<'_> {
     }
 
     fn vinyl_layer(&mut self, spec: &LayerSpec, material: &overlay_draw::VinylMaterial, draw: &mut dyn FnMut(&mut dyn Canvas)) {
-        // Only the cut and the choice of clear or black vinyl affect the cached channels.
+        // Coarse mips can span both the grooved band and the rim bead,
+        // which share a signed channel. Apply lighting before filtering in that case.
+        let footprint = plane_footprint(spec, self.scale);
+        let Some(lit_key) = spec.content_key else { return self.layer(spec, draw) };
+        if footprint != Footprint::Near || self.scale < 1.0 {
+            return self.layer(spec, draw);
+        }
+        // Keep the original lighting precision for idle-frame detection.
+        // Only the cut and clear/black choice affect the cached channels.
+        self.print = mix(self.print, lit_key);
         let spec = spec.clone().key(mix(material.table_id, material.picture as u64));
-        let footprint = if self.live { plane_footprint(&spec, self.scale) } else { Footprint::Unbounded };
+        let footprint = if self.live { footprint } else { Footprint::Unbounded };
         self.paint_layer(&spec, draw, footprint, Kind::Target, Some(material));
     }
 
@@ -894,13 +903,9 @@ impl GpuCompositor<'_> {
         }
         if let Some(material) = vinyl {
             // Map UVs back to points, including the border and allocation padding.
-            let start = self.rec.data.words.len();
             self.rec.data.words_f(&[(tex.width as f64 * px) as f32, (tex.height as f64 * px) as f32,
                 (b.width * 0.5 + px) as f32, (b.height * 0.5 + px) as f32]);
             self.rec.data.vinyl_params(material);
-            for &word in &self.rec.data.words[start..] {
-                h = mix(h, word as u64);
-            }
         }
         self.print = h;
         let mode = if spec.opacity < 1.0 {
@@ -1278,6 +1283,10 @@ fn spinning_vinyl_relights_without_repainting_the_pressing() {
     m.tilt_y.x += 5.;
     let Some(Presented::Pixels(b)) = draw(&mut r, &m) else { panic!("relit frame") };
     assert!(a.pixels != b.pixels);
+    m.light.ambient = 0.4;
+    draw(&mut r, &m);
+    m.light.ambient = 0.40000004;
+    assert!(draw(&mut r, &m).is_none(), "imperceptible ambient drift woke an idle frame");
     m.light.direction.x += 0.3;
     assert!(draw(&mut r, &m).is_some());
     assert_eq!(r.layers["record-surface"].generation, 0);
@@ -1288,4 +1297,12 @@ fn spinning_vinyl_relights_without_repainting_the_pressing() {
     m.info.title.push('!');
     assert!(draw(&mut r, &m).is_some());
     assert_eq!(r.layers["record-surface"].generation, 2);
+
+    // At icon scale, light the full-resolution vinyl before mip filtering.
+    m.menubar.x = 0.85;
+    assert!(draw(&mut r, &m).is_some());
+    assert_eq!(r.layers["record-surface"].generation, 3);
+    m.tilt_y.x += 2.;
+    assert!(draw(&mut r, &m).is_some());
+    assert_eq!(r.layers["record-surface"].generation, 4);
 }
