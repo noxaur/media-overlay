@@ -290,9 +290,17 @@ impl MprisMedia {
                 eprintln!("media-overlay: {method} on {instance}: {e}");
             }
             if let (Ok(all), Some(m)) = (read_player(&bus, &name).await, me.upgrade()) {
-                m.update(&instance, Some(Player::read(&instance, &all)));
+                m.command_reply(&instance, Player::read(&instance, &all));
             }
         });
+    }
+
+    fn command_reply(&self, instance: &str, player: Player) {
+        // A GetAll reply can still be queued when NameOwnerChanged removes
+        // the player. Only its bus watcher may add it back and wake the tray.
+        if self.state.borrow().players.contains_key(instance) {
+            self.update(instance, Some(player));
+        }
     }
 }
 
@@ -515,6 +523,7 @@ mod tests {
             assert!(!m.has_track() && m.duration() == 0.0 && m.elapsed() == 0.0);
             assert_eq!(m.app_name().as_deref(), Some("Mpv"), "still running: the record says nothing plays, not that it went");
             m.update("mpv", None);
+            m.command_reply("mpv", player(true, "Late reply"));
             assert_eq!(m.app_name(), None);
         })
     }
