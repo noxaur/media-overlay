@@ -393,6 +393,18 @@ fn controller_starts_visible_near_the_right_edge() {
 }
 
 #[test]
+fn hidden_surface_keeps_time_and_resumes_hit_testing_on_show() {
+    let (controller, platform, surface, _) = rig();
+    surface.hide();
+    let time = run_frames(&platform, 0.0, 10);
+    assert!(controller.borrow().model.t > 0.15);
+    assert!(!surface.through.get());
+    surface.show();
+    run_frames(&platform, time, 1);
+    assert!(surface.through.get());
+}
+
+#[test]
 fn clicking_the_label_toggles_play_and_a_deep_drag_compacts_it() {
     let (c, p, _s, media) = rig();
     run_frames(&p, 0.0, 2);

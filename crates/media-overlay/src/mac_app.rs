@@ -1,11 +1,13 @@
 //! The macOS composition root: builds the platform, the model and the controller, and draws the scenes
 //! after every controller frame.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
 use overlay_core::platform::window_size;
-use overlay_core::{FeatureFlag, OutputVolume, OverlaySurface as _, Platform as _};
+use overlay_core::{FeatureFlag, OutputVolume, OverlayController, OverlaySurface as _, Platform as _};
+use overlay_draw::menubar::{IconState, PanelState};
 use overlay_draw::scene::draw_overlay;
 use overlay_draw::settings::SettingsView;
 use overlay_gpu::{Output, Presented, Renderer};
@@ -66,6 +68,33 @@ fn render_scene(path: &str) {
     img.write_png(std::path::Path::new(path)).expect("write the scene");
 }
 
+/// AppKit independently requests draws for input, appearance and backing changes.
+#[derive(Default)]
+struct MenuRedraw {
+    icon: Option<IconState>,
+    panel: Option<PanelState>,
+}
+
+impl MenuRedraw {
+    fn update(&mut self, controller: &OverlayController, platform: &MacPlatform, card: &Card) {
+        let icon = IconState::visible(&controller.model);
+        if self.icon != icon {
+            self.icon = icon;
+            platform.redraw_status_icon();
+        }
+
+        if !controller.status_panel_visible() {
+            self.panel = None;
+            return;
+        }
+        let panel = PanelState::new(&controller.model);
+        if self.panel.as_ref() != Some(&panel) || card.animating() {
+            self.panel = Some(panel);
+            platform.redraw_status_panel();
+        }
+    }
+}
+
 fn run() {
     let mtm = objc2::MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);
@@ -91,7 +120,8 @@ fn run() {
     let (model, flags) = new_model(&*platform);
 
     platform.set_status_icon(Rc::new(Icon(slot.clone())));
-    platform.set_status_panel(Rc::new(Card::new(slot.clone())));
+    let card = Rc::new(Card::new(slot.clone()));
+    platform.set_status_panel(card.clone());
     let f = flags.clone();
     platform.set_prefers_glass(move || f.is_on(FeatureFlag::LIQUID_GLASS));
     let settings = ViewOf::new(SettingsView::new(flags.clone()));
@@ -101,20 +131,13 @@ fn run() {
     let size = window_size();
     let surface = Rc::new(MacSurface::new(size));
 
-    // After every controller frame: redraw the scene, the menu bar icon and the card from the model.
     {
         let (surface, slot, weak_platform) = (surface.clone(), slot.clone(), Rc::downgrade(&platform));
-        let icon_was_visible = std::cell::Cell::new(true);
+        let menu = RefCell::new(MenuRedraw::default());
         platform.set_after_frame(Box::new(move || {
-            // The icon and the card first, so they go to the GPU in the same batch as the scene.
+            // Queue changed views first so they share the scene submission.
             if let Some(p) = weak_platform.upgrade() {
-                // Clear the last visible frame once when the record leaves the menu bar.
-                if let Some(visible) = read(&slot, |c| c.model.menubar_icon_opacity > 0.001) {
-                    if icon_was_visible.replace(visible) || visible {
-                        p.redraw_status_icon();
-                    }
-                }
-                p.redraw_status_panel();
+                read(&slot, |c| menu.borrow_mut().update(c, &p, &card));
                 if settings.0.try_borrow().is_ok_and(|view| view.animating()) {
                     p.redraw_settings();
                 }

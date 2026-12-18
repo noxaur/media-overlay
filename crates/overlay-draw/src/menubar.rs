@@ -12,12 +12,41 @@ use crate::compose::{Response, ViewEvent};
 use crate::paint::{BlendMode, Color, FillRule, Paint, Path, StrokeStyle};
 use crate::scene::cover::draw_cover;
 use crate::sketch::{self, lap, Presses, Tween};
-use overlay_core::tuning::{ENERGY, WEIGHT, WOBBLE};
+use overlay_core::tuning::{ENERGY, SPACING, WEIGHT, WOBBLE};
 
 /// The status item's view, `metrics::MENUBAR_ITEM_WIDTH` × 22 points.
 pub const ICON_SIZE: Size = Size::new(28.0, 22.0);
 
 // MARK: icon
+
+/// Inputs that change the icon between host redraws. The host owns appearance and scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IconState {
+    opacity: f64,
+    angle: f64,
+    artwork: u64,
+    bass: f64,
+    weight: f64,
+    // Only the sound ring follows the clock.
+    ring: Option<(f64, f64, f64)>,
+}
+
+impl IconState {
+    pub fn visible(m: &Model) -> Option<Self> {
+        if m.menubar_icon_opacity <= 0.001 {
+            return None;
+        }
+        let level = ENERGY.get() * m.analyzer.level as f64;
+        Some(Self {
+            opacity: m.menubar_icon_opacity,
+            angle: m.disc_angle,
+            artwork: crate::scene::cover::art_id(&m.info),
+            bass: ENERGY.get() * m.analyzer.bass as f64,
+            weight: WEIGHT.get(),
+            ring: (level > 0.02).then(|| (m.t, level, WOBBLE.get())),
+        })
+    }
+}
 
 /// The record shrunk into the menu bar: the cover keeps spinning, and a pencil ring breathes with the music.
 /// Draws into `size` (normally `ICON_SIZE`), with `model.menubar_icon_opacity` applied.
@@ -83,6 +112,39 @@ pub fn draw_icon(c: &mut dyn Canvas, m: &Model, size: Size, dark: bool) {
 }
 
 // MARK: panel
+
+/// Model inputs for the card. Pointer events and the card's own animations
+/// can also request a draw while these are unchanged.
+#[derive(Debug, PartialEq)]
+pub struct PanelState {
+    title: String,
+    artist: String,
+    player: Option<String>,
+    has_track: bool,
+    playing: bool,
+    position: f64,
+    duration: f64,
+    weight: f64,
+    wobble: f64,
+    spacing: f64,
+}
+
+impl PanelState {
+    pub fn new(m: &Model) -> Self {
+        Self {
+            title: m.info.title.clone(),
+            artist: m.info.artist.clone(),
+            player: m.deck.media.app_name(),
+            has_track: m.deck.media.has_track(),
+            playing: m.deck.is_playing(),
+            position: m.deck.position(),
+            duration: m.deck.duration(),
+            weight: WEIGHT.get(),
+            wobble: WOBBLE.get(),
+            spacing: SPACING.get(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Btn {
@@ -536,6 +598,36 @@ mod tests {
     fn tap(p: &mut MenubarPanel, m: &mut Model, at: Point) -> Response {
         p.event(ViewEvent::Down(at), m);
         p.event(ViewEvent::Up(at), m)
+    }
+
+    #[test]
+    fn icon_follows_motion_and_clears_when_hidden() {
+        let (mut m, _) = model("Song", None);
+        m.menubar_icon_opacity = 1.0;
+        let still = IconState::visible(&m).unwrap();
+        m.t += 1.0;
+        assert_eq!(IconState::visible(&m), Some(still));
+        m.disc_angle += 0.01;
+        assert_ne!(IconState::visible(&m), Some(still));
+        m.analyzer.level = 0.5;
+        let ring = IconState::visible(&m);
+        m.t += 0.01;
+        assert_ne!(IconState::visible(&m), ring);
+        m.menubar_icon_opacity = 0.0;
+        assert_eq!(IconState::visible(&m), None);
+    }
+
+    #[test]
+    fn panel_tracks_seeks_and_metadata_but_ignores_disc_motion() {
+        let (mut m, player) = model("Song", None);
+        let initial = PanelState::new(&m);
+        m.disc_angle += 1.0;
+        assert_eq!(PanelState::new(&m), initial);
+        player.elapsed.set(30.01);
+        let sought = PanelState::new(&m);
+        assert_ne!(sought, initial);
+        m.info.artist.push('!');
+        assert_ne!(PanelState::new(&m), sought);
     }
 
     #[test]

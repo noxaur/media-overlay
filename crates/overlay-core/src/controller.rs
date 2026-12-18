@@ -238,7 +238,10 @@ impl OverlayController {
 
     /// Whether the record (or its tab) is under `p`, the way `frame` decides click-through.
     pub fn hit(&self, p: Point) -> bool {
-        let rel = self.local(p - self.center());
+        self.hit_local(p, self.local(p - self.center()))
+    }
+
+    fn hit_local(&self, p: Point, rel: Vector) -> bool {
         let dist = rel.length();
         let r = metrics::DISC_RADIUS;
         match self.model.dock {
@@ -247,6 +250,10 @@ impl OverlayController {
             Dock::Menubar => self.menubar_open && self.model.menubar.x < 0.3 && dist < r * 1.18 && !self.over_menu_bar(p),
             Dock::Compact => self.tab_rect().contains(p),
         }
+    }
+
+    pub fn status_panel_visible(&self) -> bool {
+        self.status_panel.as_ref().is_some_and(|panel| panel.is_visible())
     }
 
     // MARK: frame loop
@@ -260,11 +267,46 @@ impl OverlayController {
             self.flags_changed();
         }
 
+        let visible = self.surface.is_visible();
+        self.advance_window(dt, visible);
+
+        // Keep the knob where the system volume is (it changes from the keyboard too), unless a hand is on it.
+        if self.model.vinyl && self.now - self.last_volume_read > 0.3 {
+            self.last_volume_read = self.now;
+            if !matches!(self.grab, Grab::Volume { .. }) {
+                self.model.output_level = self.volume().and_then(|v| v.level());
+            }
+        }
+
+        if self.now > self.scroll_release_at {
+            self.release_scroll_wind();
+        }
+
+        let mouse = self.platform.mouse_location();
+        let rel = self.local(mouse - self.center());
+
+        if visible && !self.dragging {
+            let hit = self.hit_local(mouse, rel);
+            if self.surface.passes_clicks_through() == hit {
+                self.surface.set_passes_clicks_through(!hit);
+            }
+        }
+
+        if visible {
+            self.model.dark = self.surface.prefers_dark();
+        }
+        let lean = self.edge_lean(self.center());
+        let cursor = if self.model.dock == Dock::Compact || self.over_deck_controls(rel) { None } else { Some(rel) };
+        let press = self.press_point;
+        self.model.tick(dt, lean, cursor, press);
+    }
+
+    fn advance_window(&mut self, dt: f64, visible: bool) {
         if self.model.dock == Dock::Menubar && !self.menubar_open {
             if let Some(a) = self.status_item.as_ref().and_then(|s| s.anchor()) {
                 // Home is the icon; follow it if the menu bar rearranges.
                 self.target = a;
-                if !self.surface.is_visible() {
+                if !visible {
                     self.cx = Spring::new(a.x);
                     self.cy = Spring::new(a.y);
                 }
@@ -276,7 +318,7 @@ impl OverlayController {
             self.cx.step1(self.target.x, dt, 29.0);
             self.cy.step1(self.target.y, dt, 29.0);
             self.place();
-        } else if !self.dragging && self.surface.is_visible() {
+        } else if !self.dragging && visible {
             let omega_x = match self.model.dock {
                 Dock::Free => 13.0,
                 Dock::Menubar => 15.0,
@@ -295,7 +337,7 @@ impl OverlayController {
             if !self.menubar_open
                 && !self.dragging
                 && self.model.menubar.x > 0.985
-                && self.surface.is_visible()
+                && visible
                 && pt(self.cx.x, self.cy.x).distance(self.target) < 2.0
             {
                 self.surface.hide();
@@ -303,35 +345,6 @@ impl OverlayController {
         } else {
             self.model.menubar_icon_opacity = 0.0;
         }
-
-        // Keep the knob where the system volume is (it changes from the keyboard too), unless a hand is on it.
-        if self.model.vinyl && self.now - self.last_volume_read > 0.3 {
-            self.last_volume_read = self.now;
-            if !matches!(self.grab, Grab::Volume { .. }) {
-                self.model.output_level = self.volume().and_then(|v| v.level());
-            }
-        }
-
-        if self.now > self.scroll_release_at {
-            self.release_scroll_wind();
-        }
-
-        let mouse = self.platform.mouse_location();
-        let rel = self.local(mouse - self.center());
-
-        // Clicks fall through everywhere except on the disc (or the tab when stashed).
-        if !self.dragging {
-            let hit = self.hit(mouse);
-            if self.surface.passes_clicks_through() == hit {
-                self.surface.set_passes_clicks_through(!hit);
-            }
-        }
-
-        self.model.dark = self.surface.prefers_dark();
-        let lean = self.edge_lean(self.center());
-        let cursor = if self.model.dock == Dock::Compact || self.over_deck_controls(rel) { None } else { Some(rel) };
-        let press = self.press_point;
-        self.model.tick(dt, lean, cursor, press);
     }
 
     fn place(&mut self) {

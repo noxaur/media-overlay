@@ -668,7 +668,7 @@ struct GpuCompositor<'a> {
 impl MeshCompositor for GpuCompositor<'_> {
     fn mesh_layer(&mut self, spec: &LayerSpec, geometry: &'static [u8], origin: Point, unit: f64, paint: &mut dyn FnMut(&mut dyn Canvas)) {
         let index = self.placements.len();
-        self.paint_layer(spec, paint, u32::MAX, Kind::Target);
+        self.paint_layer(spec, paint, Footprint::Unbounded, Kind::Target);
         if let Some(placement) = self.placements.get_mut(index) {
             placement.geometry = Some(geometry);
             placement.clip = None;
@@ -687,10 +687,8 @@ impl Compositor for GpuCompositor<'_> {
     }
 
     fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) {
-        // Only unkeyed planes are repainted on every change, so they can select
-        // their mip chain from this frame's projection. Keep offline renders as a reference.
-        let levels = if self.live && spec.content_key.is_none() { plane_levels(spec, self.scale) } else { u32::MAX };
-        self.paint_layer(spec, draw, levels, Kind::Target);
+        let footprint = if self.live { plane_footprint(spec, self.scale) } else { Footprint::Unbounded };
+        self.paint_layer(spec, draw, footprint, Kind::Target);
     }
 
     fn shapes(&mut self, spec: &LayerSpec, shapes: &[(overlay_draw::Path, overlay_draw::Color)]) {
@@ -702,17 +700,34 @@ impl Compositor for GpuCompositor<'_> {
         if self.live && spec.content_key.is_none() && self.r.res.supports_ink()
             && shapes.iter().all(|(_, c)| c.r == c.g && c.g == c.b)
         {
-            self.paint_layer(spec, &mut draw, plane_levels(spec, self.scale), Kind::Ink);
+            self.paint_layer(spec, &mut draw, plane_footprint(spec, self.scale), Kind::Ink);
         } else {
             self.layer(spec, &mut draw);
         }
     }
 }
 
-/// Bound the largest texture footprint over the entire quad. Keep both levels
-/// needed for trilinear sampling, with a margin before each cutoff.
-/// A live halo otherwise generates ten levels, down to a 1×1 pixel it never samples.
-fn plane_levels(spec: &LayerSpec, scale: f64) -> u32 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Footprint {
+    Near,
+    Minified,
+    Unbounded,
+}
+
+impl Footprint {
+    fn mip_levels(self, keyed: bool) -> u32 {
+        // Kept planes may be supersampled 1.5×. Four levels cover the
+        // near bound (1.75 × 1.5 texels) with room for trilinear filtering.
+        match (self, keyed) {
+            (Self::Near, false) => 2,
+            (Self::Near, true) | (Self::Minified, false) => 4,
+            _ => u32::MAX,
+        }
+    }
+}
+
+/// Bound the largest texture footprint over the entire quad.
+fn plane_footprint(spec: &LayerSpec, scale: f64) -> Footprint {
     let m = &spec.transform.m;
     let [a, b, _, p] = m[0];
     let [c, d, _, q] = m[1];
@@ -728,7 +743,7 @@ fn plane_levels(spec: &LayerSpec, scale: f64) -> u32 {
         for y in [bounds.min_y() - pad, bounds.max_y() + pad] {
             let w = p * x + q * y + r;
             if w <= 0.001 {
-                return u32::MAX;
+                return Footprint::Unbounded;
             }
             let u = a * x + c * y + e;
             let v = b * x + d * y + f;
@@ -739,11 +754,11 @@ fn plane_levels(spec: &LayerSpec, scale: f64) -> u32 {
     }
     let footprint_sq = norm_sq * max_w * max_w / (det * det);
     if footprint_sq < 1.75 * 1.75 {
-        2
+        Footprint::Near
     } else if footprint_sq < 16. {
-        4
+        Footprint::Minified
     } else {
-        u32::MAX
+        Footprint::Unbounded
     }
 }
 
@@ -767,8 +782,8 @@ fn painted_region(steps: &[Step], tex: &Rc<Texture>) -> Option<IRect> {
 // Leave the original vertices and UV interpolation intact. At up to 1.75x
 // minification (2.625x for supersampled art) the 24-texel border comfortably
 // covers the mip filter. Steeper projections retain the whole texture.
-fn projected_clip(spec: &LayerSpec, rect: IRect, density: f64, scale: f64) -> Option<IRect> {
-    if plane_levels(spec, scale) != 2 { return None }
+fn projected_clip(spec: &LayerSpec, rect: IRect, density: f64, scale: f64, footprint: Footprint) -> Option<IRect> {
+    if footprint != Footprint::Near { return None }
     let project = |(x, y): (i32, i32)| {
         let p = spec.transform.apply(Point {
             x: spec.bounds.x + (x - 1) as f64 / density,
@@ -781,12 +796,22 @@ fn projected_clip(spec: &LayerSpec, rect: IRect, density: f64, scale: f64) -> Op
     (!r.is_empty()).then(|| r.outset(2))
 }
 
+impl Layer {
+    fn reusable(&self, key: u64, drawn_for: (f64, f64, f64), levels: u32) -> bool {
+        self.key == Some(key)
+            && self.drawn_for == drawn_for
+            && self.tex.format == ash::vk::Format::R16G16B16A16_SFLOAT
+            && self.tex.mips >= levels.min(crate::mem::mip_levels(self.tex.width, self.tex.height))
+    }
+}
+
 impl GpuCompositor<'_> {
-    fn paint_layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas), levels: u32, kind: Kind) {
+    fn paint_layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas), footprint: Footprint, kind: Kind) {
         let b = spec.bounds;
         if spec.opacity <= 0.001 || b.width <= 0.0 || b.height <= 0.0 {
             return;
         }
+        let levels = footprint.mip_levels(spec.content_key.is_some());
         let mut s = self.scale;
         if spec.content_key.is_some() && b.width.max(b.height) * s * SUPERSAMPLE <= SUPERSAMPLE_LIMIT {
             s *= SUPERSAMPLE;
@@ -796,7 +821,7 @@ impl GpuCompositor<'_> {
         let drawn_for = (b.width, b.height, s);
         let r = &mut *self.r;
         let old = r.layers.get(spec.id);
-        let reuse = spec.content_key.is_some() && old.is_some_and(|l| l.key == spec.content_key && l.drawn_for == drawn_for && l.tex.format == ash::vk::Format::R16G16B16A16_SFLOAT);
+        let reuse = spec.content_key.zip(old).is_some_and(|(key, layer)| layer.reusable(key, drawn_for, levels));
         if !reuse {
             // A layer that grows or shrinks by a pixel as it moves keeps its texture: sizes go up in steps.
             let fits = |t: &Texture| {
@@ -861,7 +886,7 @@ impl GpuCompositor<'_> {
         } else {
             MeshDraw::Standard
         };
-        let clip = if self.live { l.painted.and_then(|r| projected_clip(spec, r, s, self.scale)) } else { None };
+        let clip = if self.live { l.painted.and_then(|r| projected_clip(spec, r, s, self.scale, footprint)) } else { None };
         self.placements.push(Placement { tex, words, geometry: None, mode, clip });
     }
 }
@@ -1040,12 +1065,12 @@ fn dynamic_planes_keep_the_full_mip_chain_when_minified_or_edge_on() {
     use overlay_draw::Transform3D;
 
     let layer = LayerSpec::new("test", Rect::new(0., 0., 320., 320.));
-    assert_eq!(plane_levels(&layer, 2.), 2);
-    assert_eq!(plane_levels(&layer.clone().transform(Transform3D::scale(0.1, 0.1)), 2.), u32::MAX);
+    assert_eq!(plane_footprint(&layer, 2.), Footprint::Near);
+    assert_eq!(plane_footprint(&layer.clone().transform(Transform3D::scale(0.1, 0.1)), 2.), Footprint::Unbounded);
     let edge = Transform3D::rotate(89_f64.to_radians(), 1., 0., 0.);
-    assert_eq!(plane_levels(&layer.clone().transform(edge), 2.), u32::MAX);
+    assert_eq!(plane_footprint(&layer.clone().transform(edge), 2.), Footprint::Unbounded);
     let crossing = edge.then(&Transform3D::perspective(100.));
-    assert_eq!(plane_levels(&layer.transform(crossing), 2.), u32::MAX);
+    assert_eq!(plane_footprint(&layer.transform(crossing), 2.), Footprint::Unbounded);
 }
 
 #[test]
@@ -1055,7 +1080,7 @@ fn plane_clip_accounts_for_texture_border_density_and_minification() {
 
     let spec = LayerSpec::new("test", Rect::new(12., 10., 240., 220.));
     let ink = IRect::new(31, 61, 301, 361);
-    assert_eq!(projected_clip(&spec, ink, 3., 2.), Some(IRect::new(42, 58, 226, 262)));
+    assert_eq!(projected_clip(&spec, ink, 3., 2., plane_footprint(&spec, 2.)), Some(IRect::new(42, 58, 226, 262)));
     let small = spec.transform(Transform3D::scale(0.1, 0.1));
-    assert_eq!(projected_clip(&small, ink, 3., 2.), None);
+    assert_eq!(projected_clip(&small, ink, 3., 2., plane_footprint(&small, 2.)), None);
 }

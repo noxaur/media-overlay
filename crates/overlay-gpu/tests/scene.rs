@@ -477,21 +477,55 @@ fn surface_differences(first: &overlay_gpu::SurfaceFrame, expected: &Image) -> u
 
 #[cfg(target_os = "macos")]
 #[test]
+fn kept_plane_gains_mips_when_it_shrinks_and_reuses_them_when_it_grows() {
+    use overlay_draw::Transform3D;
+
+    let mut live = common::renderer();
+    let mut reference = common::renderer();
+    let size = Size::new(256., 256.);
+    let center = pt(128., 128.);
+    let bounds = Rect::new(28., 28., 200., 200.);
+    let mut paints = 0;
+    for (scale, expected_paints) in [(1., 1), (0.95, 1), (0.05, 2), (1., 2)] {
+        let spec = LayerSpec::new("pattern", bounds).key(1).transform(Transform3D::scale_about(center, scale));
+        let draw = |r: &mut Renderer, output, count: &mut usize| {
+            r.frame(size, 2., &output, |comp| {
+                comp.layer(&spec, &mut |c| {
+                    *count += 1;
+                    for x in (28..228).step_by(2) {
+                        let stripe = Path::rect(Rect::new(x as f64, 28., 1., 200.));
+                        c.fill(&stripe, FillRule::NonZero, &Paint::Solid(Color::WHITE));
+                    }
+                });
+                true
+            }).unwrap()
+        };
+        let Some(Presented::Surface(actual)) = draw(&mut live, Output::Surface, &mut paints) else { panic!("missing surface") };
+        let Some(Presented::Pixels(expected)) = draw(&mut reference, Output::Pixels, &mut 0) else { panic!("missing reference") };
+        assert_eq!(paints, expected_paints);
+        assert_eq!(surface_differences(&actual, &expected), 0, "scale {scale}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "offscreen comparison of 900 frames over three complete turns"]
 fn shared_surfaces_match_a_full_turn_at_each_scale() {
-    let mut renderer = common::renderer();
+    // Keep reference textures out of the live layer cache.
+    let mut reference = common::renderer();
+    let mut live = common::renderer();
     let size = window_size();
     for scale in [1.375, 2., 3.1] {
         for frame in 0..300 {
             let m = moving_deck(frame);
-            let mut draw = |output| {
+            let draw = |renderer: &mut Renderer, output| {
                 renderer.frame(size, scale, &output, |c| {
                     draw_overlay(&m, c, size);
                     true
                 }).unwrap()
             };
-            let Some(Presented::Pixels(expected)) = draw(Output::Pixels) else { panic!("missing reference") };
-            let Some(Presented::Surface(actual)) = draw(Output::Surface) else { panic!("missing shared surface") };
+            let Some(Presented::Pixels(expected)) = draw(&mut reference, Output::Pixels) else { panic!("missing reference") };
+            let Some(Presented::Surface(actual)) = draw(&mut live, Output::Surface) else { panic!("missing shared surface") };
             assert_eq!(surface_differences(&actual, &expected), 0, "frame {frame} at {scale}x");
         }
     }

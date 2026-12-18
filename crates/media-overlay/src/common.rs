@@ -112,6 +112,11 @@ impl Card {
         Card { ctl, card: RefCell::new(MenubarPanel::new()) }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn animating(&self) -> bool {
+        self.card.try_borrow().is_ok_and(|card| card.animating())
+    }
+
     /// Draws the card, after `backdrop` has drawn what it sits on.
     pub fn draw_over(&self, canvas: &mut dyn Canvas, dark: bool, backdrop: impl FnOnce(&mut dyn Canvas, Size)) {
         read(&self.ctl, |c| {
