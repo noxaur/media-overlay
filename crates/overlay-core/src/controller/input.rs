@@ -88,8 +88,7 @@ impl OverlayInputHandler for OverlayController {
                     bar.highlight(armed);
                 }
                 if self.model.vinyl && self.model.dock != Dock::Menubar && !armed {
-                    let screen_point = if mounted { point } else { raw };
-                    if let Some(display) = self.platform.display_at(screen_point) {
+                    if let Some(display) = self.platform.display_at(raw) {
                         self.drag_edge(raw, display.visible_frame);
                         return;
                     }
@@ -139,7 +138,7 @@ impl OverlayInputHandler for OverlayController {
                 let raw = pt(start_center.x, start_center.y + point.y - self.drag.origin.y);
                 if self.model.vinyl {
                     let x = start_center.x + side.sign() * self.policy.pickup_depth(Dock::Compact) + point.x - self.drag.origin.x;
-                    if let Some(display) = self.platform.display_at(pt(point.x, raw.y)) {
+                    if let Some(display) = self.platform.display_at(point) {
                         self.drag_edge(pt(x, raw.y), display.visible_frame);
                     }
                 } else {

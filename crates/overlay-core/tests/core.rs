@@ -812,9 +812,49 @@ fn tucked_cd_uses_the_visible_tab_even_when_its_center_crosses_displays() {
     p.second_display.set(Some(Rect::new(1440., 0., 1440., 900.)));
     c.borrow_mut().toggle_vinyl();
     c.borrow_mut().toggle_stash();
-    run_frames(&p, 0., 90);
+    let mut t = run_frames(&p, 0., 90);
     assert!(c.borrow().center().x > 1440.);
     assert_eq!(surface.display_point.get().x, 1439.);
+
+    let y = c.borrow().center().y;
+    c.borrow_mut().pointer_down(hub_event(1430., y, t));
+    c.borrow_mut().pointer_up(hub_event(1370., y, t + 0.1));
+    assert_eq!(c.borrow().model.dock, Dock::Free);
+    for _ in 0..60 {
+        t = run_frames(&p, t, 1);
+        assert!(surface.display_point.get().x < 1440.);
+    }
+}
+
+#[test]
+fn mounted_display_follows_the_cabinet_regardless_of_grab_offset() {
+    for offset in [0., 60.] {
+        let (c, p, surface, _) = rig();
+        p.second_display.set(Some(Rect::new(1440., 0., 1440., 900.)));
+        let wall = 1440. - turntable::BODY_OUTER;
+        drag_hub(&c, wall, 420., 0.);
+        let t = run_frames(&p, 0.01, 60);
+        let press = PointerEvent { alt_held: true, ..hub_event(wall + offset, 420., t) };
+        c.borrow_mut().pointer_down(press);
+        c.borrow_mut().pointer_up(hub_event(wall + offset + 65., 420., t + 0.1));
+        run_frames(&p, t + 0.1, 60);
+        assert_eq!(c.borrow().model.dock, Dock::Compact);
+        assert!(surface.display_point.get().x < 1440., "offset {offset}");
+    }
+}
+
+#[test]
+fn off_center_tab_drop_uses_the_display_under_the_pointer() {
+    let (c, p, surface, _) = rig();
+    p.second_display.set(Some(Rect::new(0., 900., 1440., 900.)));
+    c.borrow_mut().toggle_stash();
+    let t = run_frames(&p, 0., 90);
+    let grab = hub_event(1430., c.borrow().center().y + 70., t);
+    assert!(c.borrow().hit(grab.location));
+    c.borrow_mut().pointer_down(grab);
+    c.borrow_mut().pointer_up(hub_event(1430., 910., t + 0.1));
+    run_frames(&p, t + 0.1, 60);
+    assert!(surface.display_point.get().y >= 900.);
 }
 
 #[test]
