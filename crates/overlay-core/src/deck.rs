@@ -45,6 +45,10 @@ impl Deck {
         self.angle
     }
 
+    pub(crate) fn spinning(&self) -> bool {
+        self.is_playing() || self.spin.x.abs() > 0.0001 || self.spin.v.abs() > 0.0001
+    }
+
     pub fn advance(&mut self, dt: f64) {
         if self.scrubbing {
             return;

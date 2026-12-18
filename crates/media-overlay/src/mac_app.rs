@@ -136,13 +136,19 @@ fn run() {
         let menu = RefCell::new(MenuRedraw::default());
         platform.set_after_frame(Box::new(move || {
             // Queue changed views first so they share the scene submission.
+            let visible = surface.is_visible();
             if let Some(p) = weak_platform.upgrade() {
-                read(&slot, |c| menu.borrow_mut().update(c, &p, &card));
-                if settings.0.try_borrow().is_ok_and(|view| view.animating()) {
+                let idle = read(&slot, |c| {
+                    menu.borrow_mut().update(c, &p, &card);
+                    !visible && c.menu_idle()
+                });
+                let animating = settings.0.try_borrow().is_ok_and(|view| view.animating());
+                if animating {
                     p.redraw_settings();
                 }
+                p.set_menu_idle(idle == Some(true) && !animating);
             }
-            if surface.is_visible() {
+            if visible {
                 read(&slot, |c| surface.render(|comp| draw_overlay(&c.model, comp, size)));
             }
         }));

@@ -252,8 +252,18 @@ impl OverlayController {
         }
     }
 
+    fn accepts_menu_click(&self) -> bool {
+        self.now - self.closed_by_click_away_at > 0.35
+    }
+
+    /// Click-away suppression uses frame time, so finish that interval before stopping the clock.
+    pub fn menu_idle(&self) -> bool {
+        self.model.dock == Dock::Menubar && !self.menubar_open && self.accepts_menu_click()
+            && self.scroll_release_at == 0.0 && !self.model.icon_animating()
+    }
+
     pub fn status_panel_visible(&self) -> bool {
-        self.status_panel.as_ref().is_some_and(|panel| panel.is_visible())
+        self.menubar_open && self.status_panel.as_ref().is_some_and(|panel| panel.is_visible())
     }
 
     // MARK: frame loop
@@ -267,7 +277,15 @@ impl OverlayController {
             self.flags_changed();
         }
 
+        if self.now > self.scroll_release_at {
+            self.release_scroll_wind();
+        }
+
         let visible = self.surface.is_visible();
+        if !visible && self.model.dock == Dock::Menubar && !self.menubar_open {
+            self.model.tick_icon(dt);
+            return;
+        }
         self.advance_window(dt, visible);
 
         // Keep the knob where the system volume is (it changes from the keyboard too), unless a hand is on it.
@@ -276,10 +294,6 @@ impl OverlayController {
             if !matches!(self.grab, Grab::Volume { .. }) {
                 self.model.output_level = self.volume().and_then(|v| v.level());
             }
-        }
-
-        if self.now > self.scroll_release_at {
-            self.release_scroll_wind();
         }
 
         let mouse = self.platform.mouse_location();
@@ -306,10 +320,6 @@ impl OverlayController {
             if let Some(a) = self.status_item.as_ref().and_then(|s| s.anchor()) {
                 // Home is the icon; follow it if the menu bar rearranges.
                 self.target = a;
-                if !visible {
-                    self.cx = Spring::new(a.x);
-                    self.cy = Spring::new(a.y);
-                }
             }
         }
 
@@ -566,6 +576,13 @@ impl OverlayController {
     }
 
     fn leave_menubar(&mut self) {
+        if !self.surface.is_visible() {
+            if let Some(anchor) = self.status_item.as_ref().and_then(|item| item.anchor()) {
+                self.cx = Spring::new(anchor.x);
+                self.cy = Spring::new(anchor.y);
+                self.place();
+            }
+        }
         self.click_away = None;
         if let Some(p) = &self.status_panel {
             p.hide();
@@ -587,7 +604,7 @@ impl OverlayController {
     fn menubar_clicked(&mut self) {
         if self.menubar_open {
             self.close_to_menubar();
-        } else if self.now - self.closed_by_click_away_at > 0.35 {
+        } else if self.accepts_menu_click() {
             self.open_from_menubar();
         }
     }

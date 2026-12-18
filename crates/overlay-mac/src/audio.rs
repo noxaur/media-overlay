@@ -41,6 +41,7 @@ struct TapState {
 /// State shared with the audio thread and the control queue.
 struct Shared {
     ring: SampleRing,
+    wake: crate::idle::AudioWake,
     sample_rate: AtomicU64,
     state: Mutex<TapState>,
     /// What went wrong last time listening started (`TROUBLE_*`), written on the control queue.
@@ -58,6 +59,7 @@ impl ProcessTapAudio {
     pub fn new() -> ProcessTapAudio {
         let shared = Arc::new(Shared {
             ring: SampleRing::new(),
+            wake: crate::idle::AudioWake::new(),
             sample_rate: AtomicU64::new(48_000f64.to_bits()),
             state: Mutex::new(TapState { tap: kAudioObjectUnknown, aggregate: kAudioObjectUnknown, proc_id: None }),
             trouble: AtomicU8::new(TROUBLE_NONE),
@@ -208,11 +210,13 @@ impl Shared {
                   _out: NonNull<AudioBufferList>,
                   _out_time: NonNull<AudioTimeStamp>| {
                 // SAFETY: Core Audio hands a valid list for the duration of the call.
-                unsafe { feed(&me.ring, input, interleaved, channels) }
+                if unsafe { feed(&me.ring, input, interleaved, channels) } {
+                    me.wake.sound();
+                }
             },
         );
         // SAFETY: Core Audio copies the block. With no dispatch queue it calls feed
-        // directly on the audio thread. The callback only mixes into the atomic ring.
+        // directly on the audio thread. The callback must not allocate or lock.
         let status = unsafe {
             AudioDeviceCreateIOProcIDWithBlock(
                 NonNull::from(&mut st.proc_id),
@@ -252,16 +256,17 @@ impl Shared {
 ///
 /// # Safety
 /// `input` must point to a valid `AudioBufferList` with `mNumberBuffers` buffers.
-unsafe fn feed(ring: &SampleRing, input: NonNull<AudioBufferList>, interleaved: bool, channels: usize) {
+unsafe fn feed(ring: &SampleRing, input: NonNull<AudioBufferList>, interleaved: bool, channels: usize) -> bool {
     let list = input.as_ptr();
     let count = (*list).mNumberBuffers as usize;
     let buffers = (*list).mBuffers.as_ptr();
     if count == 0 {
-        return;
+        return false;
     }
     let first = &*buffers;
-    let Some(d0) = NonNull::new(first.mData as *mut f32) else { return };
+    let Some(d0) = NonNull::new(first.mData as *mut f32) else { return false };
     let d0 = d0.as_ptr();
+    let mut audible = false;
     if interleaved || count == 1 {
         let ch = if interleaved { channels } else { 1 };
         let frames = first.mDataByteSize as usize / 4 / ch;
@@ -271,14 +276,20 @@ unsafe fn feed(ring: &SampleRing, input: NonNull<AudioBufferList>, interleaved: 
             for c in 0..mixed {
                 s += *d0.add(f * ch + c);
             }
+            audible |= s != 0.0;
             s / mixed as f32
         }));
     } else {
         let d1 = (&*buffers.add(1)).mData as *mut f32;
         let d1 = if d1.is_null() { d0 } else { d1 };
         let frames = first.mDataByteSize as usize / 4;
-        ring.append_block((0..frames).map(|f| (*d0.add(f) + *d1.add(f)) * 0.5));
+        ring.append_block((0..frames).map(|f| {
+            let sample = (*d0.add(f) + *d1.add(f)) * 0.5;
+            audible |= sample != 0.0;
+            sample
+        }));
     }
+    audible
 }
 
 fn cstr(s: &std::ffi::CStr) -> Retained<NSString> {

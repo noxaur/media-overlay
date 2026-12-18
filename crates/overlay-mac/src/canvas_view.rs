@@ -219,6 +219,7 @@ impl CanvasView {
             }
         }
         if r.redraw {
+            crate::idle::wake();
             self.redraw();
         }
         let mtm = mtm();

@@ -199,6 +199,7 @@ impl OverlaySurface for MacSurface {
     }
 
     fn show(&self) {
+        crate::idle::wake();
         self.panel.orderFrontRegardless();
     }
 

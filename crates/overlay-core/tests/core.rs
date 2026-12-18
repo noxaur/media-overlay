@@ -305,7 +305,32 @@ impl OverlaySurface for FakeSurface {
 
 type Tick = Box<dyn FnMut(f64)>;
 
+#[derive(Default)]
+struct FakeStatus {
+    click: RefCell<Option<Box<dyn Fn()>>>,
+    highlighted: Cell<bool>,
+}
+
+struct FakeItem(Rc<FakeStatus>);
+
+impl StatusAreaItem for FakeItem {
+    fn anchor(&self) -> Option<Point> {
+        Some(pt(720., 890.))
+    }
+    fn set_highlighted(&self, on: bool) {
+        self.0.highlighted.set(on);
+    }
+    fn set_on_click(&self, click: Box<dyn Fn()>) {
+        *self.0.click.borrow_mut() = Some(click);
+    }
+    fn set_on_context_menu(&self, _: Box<dyn Fn() -> Vec<MenuEntry>>) {}
+}
+
+#[derive(Default)]
 struct FakePlatform {
+    status: Rc<FakeStatus>,
+    pointer_reads: Cell<usize>,
+    display_reads: Cell<usize>,
     settings: Cell<bool>,
     second_display: Cell<Option<Rect>>,
     mouse: Cell<Point>,
@@ -323,6 +348,7 @@ impl Platform for FakePlatform {
         c
     }
     fn displays(&self) -> Vec<Display> {
+        self.display_reads.set(self.display_reads.get() + 1);
         let f = Rect::new(0.0, 0.0, 1440.0, 900.0);
         let mut screens = vec![Display { frame: f, visible_frame: Rect::new(0.0, 0.0, 1440.0, 875.0), menu_bar_bottom: Some(875.0) }];
         if let Some(frame) = self.second_display.get() {
@@ -331,6 +357,7 @@ impl Platform for FakePlatform {
         screens
     }
     fn mouse_location(&self) -> Point {
+        self.pointer_reads.set(self.pointer_reads.get() + 1);
         self.mouse.get()
     }
     fn preferences(&self) -> Rc<dyn PreferenceStore> {
@@ -343,7 +370,7 @@ impl Platform for FakePlatform {
         Rc::new(SilentAudio)
     }
     fn make_status_item(&self) -> Option<Box<dyn StatusAreaItem>> {
-        None
+        Some(Box::new(FakeItem(self.status.clone())))
     }
     fn monitor_clicks_elsewhere(&self, _handler: Box<dyn Fn()>) -> Option<Token> {
         None
@@ -358,7 +385,7 @@ impl Platform for FakePlatform {
 }
 
 fn rig() -> (ControllerRef, Rc<FakePlatform>, Rc<FakeSurface>, Rc<FakeMedia>) {
-    let platform = Rc::new(FakePlatform { second_display: Cell::new(None), settings: Cell::new(true), mouse: Cell::new(Point::ZERO), prefs: Rc::new(MemoryPreferences::new()), tick: RefCell::new(None) });
+    let platform = Rc::new(FakePlatform { settings: Cell::new(true), ..Default::default() });
     let surface = Rc::new(FakeSurface {
         visible: Cell::new(false),
         through: Cell::new(false),
@@ -1054,4 +1081,33 @@ fn a_rotating_skip_key_cannot_reverse_an_in_flight_click() {
     c.model.deck_angle.x += 0.02;
     c.pointer_up(press);
     assert_eq!(media.actions.take(), ["previous"]);
+}
+
+#[test]
+fn closed_menu_only_tracks_playback_until_reopened() {
+    let (controller, platform, surface, media) = rig();
+    controller.borrow_mut().policy.capabilities.status_area = true;
+    controller.borrow_mut().toggle_menubar();
+    let time = run_frames(&platform, 0., 120);
+    assert!(!surface.is_visible());
+    let reads = || (platform.pointer_reads.get(), platform.display_reads.get());
+    let before = reads();
+    let angle = controller.borrow().model.disc_angle;
+    let time = run_frames(&platform, time, 30);
+    assert!(controller.borrow().model.disc_angle > angle);
+    assert!(!controller.borrow().menu_idle());
+    media.playing.set(false);
+    let time = run_frames(&platform, time, 1);
+    assert!(!controller.borrow().menu_idle(), "let the platter coast");
+    let time = run_frames(&platform, time, 360);
+    assert!(controller.borrow().menu_idle());
+    media.info.borrow_mut().title = "New track".into();
+    let time = run_frames(&platform, time, 1);
+    assert_eq!(controller.borrow().model.info.title, "New track");
+    assert_eq!(reads(), before);
+    platform.status.click.borrow().as_ref().unwrap()();
+    run_frames(&platform, time, 1);
+    assert!(surface.is_visible());
+    assert!(!controller.borrow().menu_idle());
+    assert!(platform.pointer_reads.get() > before.0);
 }
