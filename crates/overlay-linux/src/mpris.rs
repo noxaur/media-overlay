@@ -15,8 +15,15 @@ use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 use zbus::Connection;
 
-use crate::hyprland::HyprlandIpc;
 use crate::mainloop::spawn;
+
+mod heart;
+
+struct Heart {
+    instance: String,
+    target: Cell<Option<heart::Target>>,
+    checked: Cell<Option<std::time::Instant>>,
+}
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -39,8 +46,6 @@ pub struct Player {
     pub track_id: String,
     /// When it last started playing (a running count), and when it reported `position` (seconds since 1970).
     started: u64,
-    /// Owner of the Spotify bus name, when its window can receive shortcuts.
-    like_pid: Option<u32>,
     at: f64,
 }
 
@@ -132,68 +137,12 @@ impl State {
     }
 }
 
-/// MPRIS has no library command. Only use transports that can address Spotify
-/// directly, even when another application has keyboard focus.
-#[derive(Clone)]
-enum LikeShortcut {
-    Hyprland(std::path::PathBuf),
-    X11(std::path::PathBuf),
-}
-
-impl LikeShortcut {
-    fn detect() -> Option<Self> {
-        if let Some(ipc) = HyprlandIpc::current() {
-            return Some(Self::Hyprland(ipc.socket_path));
-        }
-        std::env::var_os("DISPLAY")?;
-        glib::find_program_in_path("xdotool").map(Self::X11)
-    }
-
-    fn search(tool: &std::path::Path, pid: u32) -> std::process::Command {
-        let mut command = std::process::Command::new(tool);
-        command.args(["search", "--all", "--pid", &pid.to_string(), "--class", "^spotify$"]);
-        command
-    }
-
-    async fn target(&self, bus: &Connection, name: &str) -> Option<u32> {
-        let dbus = DBusProxy::new(bus).await.ok()?;
-        let pid = dbus.get_connection_unix_process_id(name.try_into().ok()?).await.ok().filter(|pid| *pid > 0)?;
-        // DISPLAY may be set even when Spotify itself runs on native Wayland.
-        if let Self::X11(tool) = self {
-            let mut search = Self::search(tool, pid);
-            let result = gio::spawn_blocking(move || search.output()).await.ok()?.ok()?;
-            if !result.status.success() || result.stdout.is_empty() {
-                return None;
-            }
-        }
-        Some(pid)
-    }
-
-    fn send(&self, pid: u32) {
-        match self {
-            Self::Hyprland(path) => {
-                let ipc = HyprlandIpc { socket_path: path.clone() };
-                // Probe first. Retrying a toggle after a lost reply could undo it.
-                if ipc.eval("assert(hl.dsp.send_shortcut)").trim() == "ok" {
-                    ipc.eval(&format!(r#"hl.dispatch(hl.dsp.send_shortcut({{mods="ALT SHIFT", key="B", window="pid:{pid}"}}))"#));
-                } else {
-                    ipc.request(&format!("dispatch sendshortcut ALT SHIFT,B,pid:{pid}"), 0.2);
-                }
-            }
-            Self::X11(tool) => {
-                // %1 names the first matching window in xdotool's own search stack.
-                let _ = Self::search(tool, pid).args(["key", "--window", "%1", "alt+shift+b"]).output();
-            }
-        }
-    }
-}
-
 /// The MPRIS player the record follows, and a remote control for it.
 pub struct MprisMedia {
     me: Weak<MprisMedia>,
     state: RefCell<State>,
     bus: RefCell<Option<Connection>>,
-    like: Option<LikeShortcut>,
+    heart: RefCell<Option<Rc<Heart>>>,
     /// The session bus couldn't be reached.
     no_bus: Cell<bool>,
     changed: RefCell<Option<Box<dyn Fn()>>>,
@@ -213,15 +162,11 @@ impl MprisMedia {
 
     /// Follows the players on the bus that `bus` connects to (one that never connects, in tests, follows nothing).
     pub fn following(bus: impl Future<Output = zbus::Result<Connection>> + 'static) -> Rc<MprisMedia> {
-        Self::with_shortcut(bus, LikeShortcut::detect())
-    }
-
-    fn with_shortcut(bus: impl Future<Output = zbus::Result<Connection>> + 'static, like: Option<LikeShortcut>) -> Rc<Self> {
         let media = Rc::new_cyclic(|me| MprisMedia {
             me: me.clone(),
             state: RefCell::default(),
             bus: RefCell::new(None),
-            like,
+            heart: RefCell::default(),
             no_bus: Cell::new(false),
             changed: RefCell::default(),
         });
@@ -342,6 +287,33 @@ impl MprisMedia {
         });
     }
 
+    // Only look for windows when the vinyl heart is enabled. Keep both D-Bus
+    // discovery and blocking window-system calls out of the metadata watcher.
+    fn resolve_heart(&self, heart: Rc<Heart>, send: Option<heart::Target>) {
+        let Some(bus) = self.bus.borrow().clone() else { return };
+        let me = self.me.clone();
+        spawn(async move {
+            let name = format!("{PREFIX}{}", heart.instance);
+            let lookup = async {
+                let dbus = DBusProxy::new(&bus).await.ok()?;
+                let pid = dbus.get_connection_unix_process_id(name.as_str().try_into().ok()?).await.ok()?;
+                let media = me.upgrade()?;
+                if !media.heart.borrow().as_ref().is_some_and(|h| Rc::ptr_eq(h, &heart))
+                    || media.state.borrow().current.as_ref() != Some(&heart.instance) || !media.has_track() {
+                    return None;
+                }
+                gio::spawn_blocking(move || heart::locate(pid, crate::hyprland::HyprlandIpc::current().as_ref(), send)).await.ok()?
+            };
+            let target = lookup.await;
+            heart.checked.set(Some(std::time::Instant::now()));
+            if heart.target.replace(target) != target {
+                if let Some(media) = me.upgrade() {
+                    media.notify();
+                }
+            }
+        });
+    }
+
     /// Calls `method` on the followed player (or, with none, on any running one, as a stopped player has no track),
     /// without waiting for the answer. The player is read again afterwards, so the record shows what it did, even when
     /// it refused or quietly ignored the command (a seek in a player that can't seek).
@@ -360,12 +332,10 @@ impl MprisMedia {
         });
     }
 
-    fn command_reply(&self, instance: &str, mut player: Player) {
+    fn command_reply(&self, instance: &str, player: Player) {
         // A GetAll reply can still be queued when NameOwnerChanged removes
         // the player. Only its bus watcher may add it back and wake the tray.
-        let target = self.state.borrow().players.get(instance).map(|p| p.like_pid);
-        if let Some(pid) = target {
-            player.like_pid = pid;
+        if self.state.borrow().players.contains_key(instance) {
             self.update(instance, Some(player));
         }
     }
@@ -382,6 +352,9 @@ async fn follow(media: Weak<MprisMedia>, bus: Connection) -> zbus::Result<()> {
     let mut events = futures_lite::stream::iter(names).chain(changes);
     while let Some((name, running)) = events.next().await {
         let Some(instance) = name.strip_prefix(PREFIX) else { continue };
+        if let Some(m) = media.upgrade() {
+            m.heart.borrow_mut().take_if(|h| h.instance == instance);
+        }
         watching.remove(&name).inspect(|t| t.abort());
         if running {
             watching.insert(name.clone(), spawn(watch(media.clone(), bus.clone(), instance.to_string())));
@@ -413,21 +386,9 @@ async fn watch(media: Weak<MprisMedia>, bus: Connection, instance: String) {
         let player = zbus::proxy::Builder::<zbus::Proxy>::new(&bus).destination(name.as_str())?.path(PATH)?.interface(PLAYER)?;
         let player = player.cache_properties(CacheProperties::No).build().await?;
         let mut news = props.receive_properties_changed().await?.map(drop).or(player.receive_signal("Seeked").await?.map(drop));
-        // A new owner starts a new watcher. Never transfer the previous owner's PID.
-        let mut like_pid = None;
         loop {
             let Some(m) = media.upgrade() else { return Ok(()) };
-            let read = read_player(&bus, &name).await;
-            if let Ok(all) = &read {
-                let mut p = Player::read(&instance, all);
-                if like_pid.is_none() && p.name.eq_ignore_ascii_case("spotify") && !p.title.is_empty() {
-                    if let Some(shortcut) = &m.like {
-                        like_pid = shortcut.target(&bus, &name).await;
-                    }
-                }
-                p.like_pid = like_pid;
-                m.update(&instance, Some(p));
-            }
+            let read = read_player(&bus, &name).await.inspect(|all| m.update(&instance, Some(Player::read(&instance, all))));
             drop(m);
             let retry = async {
                 glib::timeout_future(Duration::from_secs(if read.is_ok() { 3600 } else { 2 })).await;
@@ -490,13 +451,30 @@ impl MediaController for MprisMedia {
     }
 
     fn can_toggle_like(&self) -> bool {
-        self.state.borrow().track().is_some_and(|p| p.like_pid.is_some())
+        let s = self.state.borrow();
+        let Some(instance) = s.current.as_ref() else { return false };
+        if !s.track().is_some_and(|p| p.name.eq_ignore_ascii_case("spotify")) || self.bus.borrow().is_none() {
+            return false;
+        }
+        let mut slot = self.heart.borrow_mut();
+        if let Some(heart) = slot.as_ref().filter(|h| h.instance == *instance) {
+            if heart.checked.get().is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
+                heart.checked.set(None);
+                self.resolve_heart(heart.clone(), None);
+            }
+            return heart.target.get().is_some();
+        }
+        let heart = Rc::new(Heart { instance: instance.clone(), target: Cell::default(), checked: Cell::default() });
+        *slot = Some(heart.clone());
+        self.resolve_heart(heart, None);
+        false
     }
 
     fn toggle_like(&self) {
-        let pid = self.state.borrow().track().and_then(|p| p.like_pid);
-        if let (Some(pid), Some(shortcut)) = (pid, self.like.clone()) {
-            std::thread::spawn(move || shortcut.send(pid));
+        if self.can_toggle_like() {
+            if let Some(heart) = self.heart.borrow().as_ref() {
+                self.resolve_heart(heart.clone(), heart.target.get());
+            }
         }
     }
 
@@ -700,43 +678,27 @@ mod tests {
     }
 
     #[test]
-    fn heart_targets_only_the_followed_spotify_process() {
-        use std::io::{Read, Write};
-        use std::os::unix::net::UnixListener;
-
+    fn spotify_metadata_arrives_before_any_window_lookup() {
         let Some((mut daemon, address)) = private_bus() else { return eprintln!("skipped: no dbus-daemon on PATH") };
-        let path = std::env::temp_dir().join(format!("mo-heart-{}.sock", std::process::id()));
-        let listener = UnixListener::bind(&path).unwrap();
-        listener.set_nonblocking(true).unwrap();
         mainloop::in_own_context(|| {
-            let shortcut = LikeShortcut::Hyprland(path.clone());
-            let media = MprisMedia::with_shortcut(connect(address.clone()), Some(shortcut));
+            let media = MprisMedia::following(connect(address.clone()));
             let fake = Fake(Arc::default(), String::new());
             let builder = zbus::connection::Builder::address(address.as_str()).unwrap().name("org.mpris.MediaPlayer2.spotify.instance1").unwrap();
             let _player = futures_lite::future::block_on(builder.serve_at(PATH, fake).unwrap().build()).unwrap();
-            assert!(mainloop::spin_until(Duration::from_secs(5), || media.can_toggle_like()));
-            media.toggle_like();
-            let mut requests = Vec::new();
-            assert!(mainloop::spin_until(Duration::from_secs(5), || {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let mut buf = [0; 512];
-                    let n = stream.read(&mut buf).unwrap();
-                    requests.push(String::from_utf8_lossy(&buf[..n]).into_owned());
-                    stream.write_all(b"ok").unwrap();
-                }
-                requests.len() == 2
-            }));
-            assert_eq!(requests[0], "eval assert(hl.dsp.send_shortcut)");
-            assert_eq!(requests[1], format!(r#"eval hl.dispatch(hl.dsp.send_shortcut({{mods="ALT SHIFT", key="B", window="pid:{}"}}))"#, std::process::id()));
-
-            media.update("spotify.instance1", Some(Player { name: "spotify".into(), ..player(false, "") }));
+            assert!(mainloop::spin_until(Duration::from_secs(5), || media.has_track()));
+            assert!(media.heart.borrow().is_none());
+            assert!(!media.can_toggle_like());
+            let heart = media.heart.borrow().clone().unwrap();
+            assert_eq!(heart.instance, "spotify.instance1");
+            heart.target.set(Some(heart::Target::X11(123)));
+            assert!(media.can_toggle_like());
+            media.update("spotify.instance1", Some(player(false, "")));
             assert!(!media.can_toggle_like());
             media.update("browser", Some(player(true, "Song")));
             assert!(!media.can_toggle_like());
         });
         let _ = daemon.kill();
         let _ = daemon.wait();
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
