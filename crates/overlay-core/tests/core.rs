@@ -139,8 +139,6 @@ fn tab_hit_testing() {
     assert_eq!(tab_layout::item_at_y(45.0), None);
 }
 
-// MARK: turntable
-
 #[test]
 fn local_and_screen_round_trip() {
     for angle in [0.0, PI / 2.0, PI, -PI / 2.0, 0.7] {
@@ -264,8 +262,6 @@ fn progress_maps_across_the_grooves() {
     assert!(turntable::stylus(0.0) > turntable::stylus(1.0));
 }
 
-// MARK: controller, on a fake platform
-
 struct FakeSurface {
     visible: Cell<bool>,
     through: Cell<bool>,
@@ -326,11 +322,26 @@ impl StatusAreaItem for FakeItem {
     fn set_on_context_menu(&self, _: Box<dyn Fn() -> Vec<MenuEntry>>) {}
 }
 
+struct SteppedVolume(Rc<Cell<f64>>);
+
+impl OutputVolume for SteppedVolume {
+    fn level(&self) -> Option<f64> {
+        Some(self.0.get())
+    }
+    fn set(&self, level: f64) {
+        self.0.set((level * 10.).round() / 10.);
+    }
+}
+
 #[derive(Default)]
 struct FakePlatform {
     status: Rc<FakeStatus>,
     pointer_reads: Cell<usize>,
     display_reads: Cell<usize>,
+    click_away: RefCell<Option<Box<dyn Fn()>>>,
+    monitor: RefCell<std::rc::Weak<()>>,
+    volume_requests: Cell<usize>,
+    volume: RefCell<Option<Rc<Cell<f64>>>>,
     settings: Cell<bool>,
     second_display: Cell<Option<Rect>>,
     mouse: Cell<Point>,
@@ -369,11 +380,18 @@ impl Platform for FakePlatform {
     fn make_audio(&self) -> Rc<dyn AudioSource> {
         Rc::new(SilentAudio)
     }
+    fn make_volume(&self) -> Option<Box<dyn OutputVolume>> {
+        self.volume_requests.set(self.volume_requests.get() + 1);
+        Some(Box::new(SteppedVolume(self.volume.borrow().clone()?)))
+    }
     fn make_status_item(&self) -> Option<Box<dyn StatusAreaItem>> {
         Some(Box::new(FakeItem(self.status.clone())))
     }
-    fn monitor_clicks_elsewhere(&self, _handler: Box<dyn Fn()>) -> Option<Token> {
-        None
+    fn monitor_clicks_elsewhere(&self, handler: Box<dyn Fn()>) -> Option<Token> {
+        let token = Rc::new(());
+        self.monitor.replace(Rc::downgrade(&token));
+        self.click_away.replace(Some(handler));
+        Some(Box::new(token))
     }
     fn start_frame_clock(&self, tick: Box<dyn FnMut(f64)>) {
         *self.tick.borrow_mut() = Some(tick);
@@ -415,7 +433,6 @@ fn controller_starts_visible_near_the_right_edge() {
     run_frames(&p, 0.0, 5);
     let center = c.borrow().center();
     assert!(center.x > 1200.0 && center.x < 1440.0);
-    // The pointer is far away: clicks fall through.
     assert!(s.through.get());
 }
 
@@ -444,7 +461,6 @@ fn clicking_the_label_toggles_play_and_a_deep_drag_compacts_it() {
     }
     assert_eq!(media.toggles.get(), 1);
 
-    // Pick it up by the hub and push to the right bezel.
     {
         let mut c = c.borrow_mut();
         c.pointer_down(PointerEvent { location: center, timestamp: 2.0, alt_held: false });
@@ -1014,7 +1030,7 @@ fn mounted_slide_at_corner_keeps_the_wall_and_a_quick_pull_stays_free() {
 #[test]
 fn randomized_vinyl_presses_follow_screen_order() {
     use turntable::DeckKey;
-    let mut rng = SplitMix::new(0xcab1_4e7);
+    let mut rng = SplitMix::new(0x0cab_14e7);
     for percent in [50, 75, 100, 125, 150, 200] {
         let (controller, platform, _, media) = rig();
         let flags = controller.borrow().model.flags.clone();
@@ -1081,6 +1097,86 @@ fn a_rotating_skip_key_cannot_reverse_an_in_flight_click() {
     c.model.deck_angle.x += 0.02;
     c.pointer_up(press);
     assert_eq!(media.actions.take(), ["previous"]);
+}
+
+#[test]
+fn volume_probe_is_lazy_and_caches_an_unavailable_device() {
+    let (controller, platform, _, _) = rig();
+    assert_eq!(platform.volume_requests.get(), 0);
+    controller.borrow().model.flags.set(FeatureFlag::VINYL, false);
+    run_frames(&platform, 1., 30);
+    assert_eq!(platform.volume_requests.get(), 0);
+    controller.borrow().model.flags.set(FeatureFlag::VINYL, true);
+    run_frames(&platform, 2., 90);
+    assert_eq!(platform.volume_requests.get(), 1);
+    assert_eq!(controller.borrow().model.output_level, None);
+}
+
+#[test]
+fn small_knob_turns_accumulate_until_an_external_volume_change() {
+    let (controller, platform, _, _) = rig();
+    let level = Rc::new(Cell::new(0.5));
+    platform.volume.replace(Some(level.clone()));
+    let time = run_frames(&platform, 1., 90);
+    let scroll = ScrollEvent { dx: 0., dy: 5., precise: true, shift_held: false };
+    let turn = || {
+        let mut controller = controller.borrow_mut();
+        let dial = turntable::screen(turntable::DIAL_ALONG, turntable::DIAL_OUT, controller.model.deck_angle.x);
+        platform.mouse.set(controller.center() + dial);
+        controller.scrolled(scroll);
+        controller.model.output_level
+    };
+    assert_eq!(turn(), Some(0.5));
+    assert_eq!(turn(), Some(0.6));
+    level.set(0.2);
+    run_frames(&platform, time, 30);
+    assert_eq!(turn(), Some(0.2));
+    assert_eq!(platform.volume_requests.get(), 1);
+}
+
+#[test]
+fn menu_callbacks_ignore_reentry_and_release_the_monitor_on_close() {
+    let (controller, platform, _, _) = rig();
+    let click = || platform.status.click.borrow().as_ref().unwrap()();
+    let monitoring = || platform.monitor.borrow().upgrade().is_some();
+    {
+        let mut controller = controller.borrow_mut();
+        controller.policy.capabilities.status_area = true;
+        controller.toggle_menubar();
+        click();
+        assert!(!monitoring());
+    }
+    click();
+    assert!(monitoring());
+    assert!(platform.status.highlighted.get());
+    platform.click_away.borrow().as_ref().unwrap()();
+    assert!(!monitoring());
+    click();
+    assert!(!monitoring());
+    run_frames(&platform, 0., 24);
+    click();
+    assert!(monitoring());
+    controller.borrow_mut().toggle_menubar();
+    assert!(!monitoring());
+    assert_eq!(controller.borrow().model.dock, Dock::Free);
+    drop(controller);
+    click();
+    assert!(!monitoring());
+}
+
+#[test]
+fn returning_to_the_hub_after_a_drag_does_not_count_as_a_click() {
+    let (controller, _, _, media) = rig();
+    let mut controller = controller.borrow_mut();
+    let center = controller.center();
+    controller.pointer_down(hub_event(center.x, center.y, 1.));
+    controller.pointer_dragged(hub_event(center.x - 12., center.y, 1.1));
+    controller.pointer_up(hub_event(center.x, center.y, 1.2));
+    assert_eq!(media.toggles.get(), 0);
+    assert_eq!(controller.center(), center);
+    controller.pointer_down(hub_event(center.x, center.y, 1.3));
+    controller.pointer_up(hub_event(center.x, center.y, 1.4));
+    assert_eq!(media.toggles.get(), 1);
 }
 
 #[test]
