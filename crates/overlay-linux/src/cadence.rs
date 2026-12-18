@@ -35,8 +35,8 @@ pub(crate) struct Cadence {
     pub pace: Pace,
     interactive_until: Duration,
     settle_after: Duration,
-    ticks: u32,
-    pub last_frame: Option<Duration>,
+    phase: Option<Duration>,
+    last_frame: Option<Duration>,
 }
 
 impl Cadence {
@@ -91,16 +91,26 @@ impl Cadence {
     }
 
     pub fn vsync(&mut self, micros: i64, now: Duration, cap: f64) -> bool {
-        self.ticks = self.ticks.saturating_add(1);
-        let Some(last) = self.last_frame else { return true };
-        if micros <= 0 {
-            return now - last >= self.pace.period(cap).mul_f64(0.98);
+        let Some(last) = self.last_frame else {
+            self.phase = Some(now);
+            return true;
+        };
+        let (target, tolerance) = if micros > 0 {
+            let interval = Duration::from_micros(micros as u64);
+            (interval * self.divisor(micros, cap), interval / 2)
+        } else {
+            (self.pace.period(cap), Duration::from_millis(1))
+        };
+        // GTK can deliver callbacks in bursts, even more often than the display
+        // refreshes. Follow a monotonic grid of whole refresh intervals and pick
+        // the nearest callback. Carry timing error forward instead of drifting.
+        let due = self.phase.unwrap_or(last) + target;
+        if now + tolerance < due || now - last < target / 2 {
+            return false;
         }
-        let divisor = self.divisor(micros, cap);
-        let interval = Duration::from_micros(micros as u64);
-        let target = interval.mul_f64(f64::from(divisor));
-        // On waking, use the very first refresh after a long gap.
-        now - last >= target + interval || (self.ticks >= divisor && now - last >= target.mul_f64(0.7))
+        // A stalled display or an idle probe must not create a catch-up burst.
+        self.phase = Some(if now > due + tolerance { now } else { due });
+        true
     }
 
     /// The core limits a simulation step to 50 ms. Low caps and slow displays
@@ -122,7 +132,6 @@ impl Cadence {
     }
 
     fn presented(&mut self, now: Duration) {
-        self.ticks = 0;
         self.last_frame = Some(now);
     }
 }
@@ -163,6 +172,24 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn extra_callbacks_do_not_raise_playback_rate_or_break_the_cap() {
+        for (cap, expected) in [(120., 60), (30., 30)] {
+            let mut c = Cadence::default();
+            c.presented(D::ZERO);
+            let mut frames = 0;
+            // Four callbacks per 14 ms used to push a nominal 60 Hz clock past 70.
+            for tick in 1..=2857 {
+                let now = D::from_micros(tick * 3500);
+                if c.vsync(4167, now, cap) {
+                    frames += 1;
+                    c.presented(now);
+                }
+            }
+            assert_eq!(frames, expected * 10);
         }
     }
 
