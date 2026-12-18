@@ -1,0 +1,289 @@
+//! Display pacing and the slower clocks used when the layer surface doesn't need frames.
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Pace {
+    #[default]
+    Playback,
+    Interaction,
+    Settled,
+    Tray,
+    QuietTray,
+}
+
+impl Pace {
+    pub fn uses_display(self) -> bool {
+        matches!(self, Self::Playback | Self::Interaction)
+    }
+
+    pub fn period(self, cap: f64) -> Duration {
+        let hz: f64 = match self {
+            Self::Interaction => 120.0,
+            Self::Playback => 60.0,
+            // Leave headroom under the controller's 50 ms maximum step.
+            Self::Tray => 25.0,
+            // Probe for audio, volume and global pointer changes without painting.
+            Self::Settled => 10.0,
+            Self::QuietTray => 5.0,
+        };
+        Duration::from_secs_f64(1.0 / hz.min(cap))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Cadence {
+    pub pace: Pace,
+    interactive_until: Duration,
+    settle_after: Duration,
+    phase: Option<Duration>,
+    last_frame: Option<Duration>,
+}
+
+impl Cadence {
+    pub fn interact(&mut self, now: Duration) {
+        self.interactive_until = now + Duration::from_millis(750);
+        self.wake(now);
+        self.pace = Pace::Interaction;
+    }
+
+    pub fn wake(&mut self, now: Duration) {
+        self.settle_after = now + Duration::from_millis(1500);
+        if matches!(self.pace, Pace::Settled | Pace::QuietTray) {
+            // A new event cannot have affected the model before it arrived.
+            self.last_frame = None;
+            self.phase = None;
+        }
+        if !self.pace.uses_display() {
+            self.pace = Pace::Playback;
+        }
+    }
+
+    pub fn update(&mut self, now: Duration, visible: bool, moving: bool, menu_idle: bool) {
+        self.pace = if !visible {
+            if menu_idle {
+                Pace::QuietTray
+            } else {
+                Pace::Tray
+            }
+        } else if now < self.interactive_until {
+            Pace::Interaction
+        } else if moving || now < self.settle_after {
+            Pace::Playback
+        } else {
+            Pace::Settled
+        };
+    }
+
+    /// Prefer a constant whole number of refreshes. GDK reports integer microseconds:
+    /// even 240.001 Hz may read as 4166 µs. Allow 0.1% for nominal display rates.
+    fn divisor(&self, micros: i64, cap: f64) -> u32 {
+        let hz = 1_000_000.0 / micros as f64;
+        let minimum = (hz / (cap.min(120.0) * 1.001)).ceil();
+        let preferred = if self.pace == Pace::Playback {
+            // The same tolerance around half-divisors prevents 90 Hz
+            // alternating between one and two refreshes as timings round.
+            (hz * 1.001 / 60.0).round()
+        } else {
+            1.0
+        };
+        preferred.max(minimum).max(1.0) as u32
+    }
+
+    /// An external event can advance the next timer, up to the current cap.
+    pub fn remaining(&self, now: Duration, cap: f64) -> Duration {
+        let Some(last) = self.last_frame else {
+            return Duration::ZERO;
+        };
+        self.pace.period(cap).saturating_sub(now - last)
+    }
+
+    pub fn vsync(&mut self, micros: i64, now: Duration, cap: f64) -> bool {
+        let Some(last) = self.last_frame else {
+            self.phase = Some(now);
+            return true;
+        };
+        let (target, tolerance) = if micros > 0 {
+            let interval = Duration::from_micros(micros as u64);
+            (interval * self.divisor(micros, cap), interval / 2)
+        } else {
+            (self.pace.period(cap), Duration::from_millis(1))
+        };
+        // GTK can deliver callbacks in bursts, even more often than the display
+        // refreshes. Follow a monotonic grid of whole refresh intervals and pick
+        // the nearest callback. Carry timing error forward instead of drifting.
+        let due = self.phase.unwrap_or(last) + target;
+        if now + tolerance < due || now - last < target / 2 {
+            return false;
+        }
+        // A stalled display or an idle probe must not create a catch-up burst.
+        self.phase = Some(if now > due + tolerance { now } else { due });
+        true
+    }
+
+    /// The core limits a simulation step to 50 ms. Low caps and slow displays
+    /// can need several steps per paint. Never replay an idle gap or suspension.
+    pub fn steps(&mut self, now: Duration) -> impl Iterator<Item = f64> + use<> {
+        let mut steps = 1;
+        let mut span = 0.0;
+        if let Some(last) = self.last_frame {
+            let dt = now - last;
+            if self.pace != Pace::Settled && self.pace != Pace::QuietTray && dt <= Duration::from_millis(150) {
+                span = dt.as_secs_f64();
+                steps = (span / 0.05).ceil().max(1.0) as u32;
+            }
+        }
+        self.presented(now);
+        (0..steps)
+            .rev()
+            .map(move |i| now.as_secs_f64() - span * f64::from(i) / f64::from(steps))
+    }
+
+    fn presented(&mut self, now: Duration) {
+        self.last_frame = Some(now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Duration as D;
+
+    #[test]
+    fn refresh_divisors_are_even_at_fractional_rates_and_caps() {
+        for (micros, cap, playing, interactive) in [
+            (4166, 120., 4, 2),
+            (4167, 120., 4, 2), // 240.001, rounded in either direction
+            (4171, 120., 4, 2), // 239.76
+            (8333, 120., 2, 1),
+            (16683, 120., 1, 1),
+            (6944, 120., 2, 2),
+            (5556, 120., 3, 2),
+            (4166, 60., 4, 4),
+            (4166, 30., 8, 8),
+            (4166, 90., 4, 3),
+            (4000, 120., 4, 3),
+            (4166, 240., 4, 2),
+        ] {
+            for (pace, every) in [(Pace::Playback, playing), (Pace::Interaction, interactive)] {
+                let mut c = Cadence {
+                    pace,
+                    ..Default::default()
+                };
+                c.presented(D::ZERO);
+                for tick in 1..=240 {
+                    let now = D::from_micros(tick * micros);
+                    let due = c.vsync(micros as i64, now, cap);
+                    assert_eq!(due, tick % every == 0, "{pace:?} {micros} {cap} tick {tick}");
+                    if due {
+                        c.presented(now);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_ninety_hz_keeps_the_same_divider() {
+        let mut c = Cadence::default();
+        c.presented(D::ZERO);
+        for tick in 1..=90 {
+            let micros = 11111 + tick % 2;
+            let now = D::from_micros((tick * 11111) as u64);
+            assert_eq!(c.vsync(micros, now, 120.), tick % 2 == 0);
+            if tick % 2 == 0 {
+                c.presented(now);
+            }
+        }
+    }
+
+    #[test]
+    fn waking_does_not_simulate_time_before_the_event() {
+        for pace in [Pace::QuietTray, Pace::Settled] {
+            let mut c = Cadence {
+                pace,
+                ..Default::default()
+            };
+            c.presented(D::from_secs(1));
+            c.wake(D::from_millis(1120));
+            assert_eq!(c.steps(D::from_millis(1120)).collect::<Vec<_>>(), [1.12]);
+        }
+    }
+
+    #[test]
+    fn extra_callbacks_do_not_raise_playback_rate_or_break_the_cap() {
+        for (cap, expected) in [(120., 60), (30., 30)] {
+            let mut c = Cadence::default();
+            c.presented(D::ZERO);
+            let mut frames = 0;
+            // Four callbacks per 14 ms used to push a nominal 60 Hz clock past 70.
+            for tick in 1..=2857 {
+                let now = D::from_micros(tick * 3500);
+                if c.vsync(4167, now, cap) {
+                    frames += 1;
+                    c.presented(now);
+                }
+            }
+            assert_eq!(frames, expected * 10);
+        }
+    }
+
+    #[test]
+    fn input_accelerates_without_restarting_the_divider() {
+        let mut c = Cadence::default();
+        c.presented(D::ZERO);
+        assert!(!c.vsync(4167, D::from_micros(4167), 120.));
+        c.interact(D::from_millis(5));
+        c.interact(D::from_millis(6));
+        assert!(c.vsync(4167, D::from_micros(8334), 120.));
+        c.update(D::from_millis(751), true, false, false);
+        assert_eq!(c.pace, Pace::Interaction);
+        c.update(D::from_secs(1), true, false, false);
+        assert_eq!(c.pace, Pace::Playback);
+        c.update(D::from_secs(2), true, true, false);
+        assert_eq!(c.pace, Pace::Playback);
+        c.update(D::from_secs(3), true, false, false);
+        assert_eq!(c.pace, Pace::Settled);
+        c.wake(D::from_secs(4));
+        assert!(c.vsync(4167, D::from_secs(4), 120.));
+        assert_eq!(c.pace, Pace::Playback);
+    }
+
+    #[test]
+    fn hiding_overrides_input_until_the_surface_reopens() {
+        let mut c = Cadence::default();
+        c.interact(D::ZERO);
+        c.update(D::ZERO, false, false, false);
+        assert_eq!(c.pace, Pace::Tray);
+        assert_eq!(c.pace.period(120.), D::from_millis(40));
+        c.update(D::from_secs(1), false, false, true);
+        assert_eq!(c.pace, Pace::QuietTray);
+        assert!(!c.pace.uses_display());
+        c.update(D::from_secs(2), false, false, false);
+        assert_eq!(c.pace, Pace::Tray);
+        c.interact(D::from_secs(3));
+        c.update(D::from_secs(3), true, false, false);
+        assert_eq!(c.pace, Pace::Interaction);
+    }
+
+    #[test]
+    fn fallback_and_unknown_refresh_honor_the_cap() {
+        let mut c = Cadence::default();
+        c.presented(D::ZERO);
+        assert_eq!(c.remaining(D::from_millis(10), 10.), D::from_millis(90));
+        assert!(!c.vsync(0, D::from_millis(50), 10.));
+        assert!(c.vsync(0, D::from_millis(100), 10.));
+        c.presented(D::from_millis(100));
+        assert!(!c.vsync(16667, D::from_millis(101), 120.));
+        assert!(c.vsync(16667, D::from_millis(118), 120.));
+    }
+
+    #[test]
+    fn slow_paints_preserve_model_time_without_replaying_sleep() {
+        let mut c = Cadence::default();
+        c.presented(D::ZERO);
+        assert_eq!(c.steps(D::from_millis(100)).collect::<Vec<_>>(), [0.05, 0.1]);
+        assert_eq!(c.steps(D::from_secs(10)).collect::<Vec<_>>(), [10.]);
+        c.pace = Pace::Settled;
+        assert_eq!(c.steps(D::from_millis(10100)).count(), 1);
+    }
+}

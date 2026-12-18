@@ -195,9 +195,10 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
     // After every controller frame: ask for a new picture of the scene.
     {
         let surface = Rc::downgrade(&surface);
+        let slot = slot.clone();
         platform.set_after_frame(Rc::new(move || {
             if let Some(s) = surface.upgrade() {
-                s.redraw();
+                read(&slot, |c| s.redraw(c));
             }
         }));
     }

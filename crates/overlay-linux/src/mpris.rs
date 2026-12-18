@@ -136,6 +136,7 @@ pub struct MprisMedia {
     bus: RefCell<Option<Connection>>,
     /// The session bus couldn't be reached.
     no_bus: Cell<bool>,
+    changed: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 /// Whether there is a session bus to find players on.
@@ -152,7 +153,13 @@ impl MprisMedia {
 
     /// Follows the players on the bus that `bus` connects to (one that never connects, in tests, follows nothing).
     pub fn following(bus: impl Future<Output = zbus::Result<Connection>> + 'static) -> Rc<MprisMedia> {
-        let media = Rc::new_cyclic(|me| MprisMedia { me: me.clone(), state: RefCell::default(), bus: RefCell::new(None), no_bus: Cell::new(false) });
+        let media = Rc::new_cyclic(|me| MprisMedia {
+            me: me.clone(),
+            state: RefCell::default(),
+            bus: RefCell::new(None),
+            no_bus: Cell::new(false),
+            changed: RefCell::default(),
+        });
         let me = media.me.clone();
         spawn(async move {
             let bus = bus.await;
@@ -174,16 +181,27 @@ impl MprisMedia {
         media
     }
 
+    pub(crate) fn on_change(&self, wake: impl Fn() + 'static) {
+        *self.changed.borrow_mut() = Some(Box::new(wake));
+    }
+
+    fn notify(&self) {
+        if let Some(wake) = self.changed.borrow().as_ref() {
+            wake();
+        }
+    }
+
     /// One player's news (None: it quit). Only the followed player's own news, or a new choice, moves the record:
     /// the followed track goes into the clock, and its cover is fetched when it points at a new one.
     fn update(&self, instance: &str, news: Option<Player>) {
-        let s = &mut *self.state.borrow_mut();
+        let mut state = self.state.borrow_mut();
+        let s = &mut *state;
         let before = s.current.clone();
         let old = s.players.remove(instance).filter(|o| !o.title.is_empty());
         if let Some(mut p) = news {
             let starts = p.playing && !p.title.is_empty() && !old.as_ref().is_some_and(|o| o.playing);
             s.starts += u64::from(starts);
-            p.started = if starts { s.starts } else { old.map_or(0, |o| o.started) };
+            p.started = if starts { s.starts } else { old.as_ref().map_or(0, |o| o.started) };
             p.at = epoch_now();
             s.players.insert(instance.into(), p);
         }
@@ -193,8 +211,21 @@ impl MprisMedia {
         }
         let Some(p) = s.track().cloned() else {
             (s.clock, s.art) = Default::default();
+            drop(state);
+            self.notify();
             return;
         };
+        // A repeated properties signal still rebases the clock, but a timestamp alone
+        // shouldn't wake a settled record or rebuild the tray menu.
+        let changed = s.current != before || s.clock.playing != p.playing || old.is_none_or(|mut old| {
+            old.at = p.at;
+            // While playing, the model already samples the rebased position.
+            // A seek on a paused record still needs an immediate redraw.
+            if p.playing {
+                old.position = p.position;
+            }
+            old != p
+        });
         s.clock.playing = p.playing;
         s.clock.duration = p.duration;
         s.clock.set_rate(p.rate);
@@ -205,6 +236,10 @@ impl MprisMedia {
                 self.load_art(p.art_url);
             }
         }
+        drop(state);
+        if changed {
+            self.notify();
+        }
     }
 
     /// A cover came back. Ignored when the player has moved on to another one since.
@@ -213,6 +248,8 @@ impl MprisMedia {
         let fits = !data.is_empty() && s.art.0 == url;
         if fits {
             s.art.1 = Some(Artwork::new(data));
+            drop(s);
+            self.notify();
         }
         fits
     }
@@ -253,9 +290,17 @@ impl MprisMedia {
                 eprintln!("media-overlay: {method} on {instance}: {e}");
             }
             if let (Ok(all), Some(m)) = (read_player(&bus, &name).await, me.upgrade()) {
-                m.update(&instance, Some(Player::read(&instance, &all)));
+                m.command_reply(&instance, Player::read(&instance, &all));
             }
         });
+    }
+
+    fn command_reply(&self, instance: &str, player: Player) {
+        // A GetAll reply can still be queued when NameOwnerChanged removes
+        // the player. Only its bus watcher may add it back and wake the tray.
+        if self.state.borrow().players.contains_key(instance) {
+            self.update(instance, Some(player));
+        }
     }
 }
 
@@ -355,6 +400,7 @@ impl MediaController for MprisMedia {
             clock.rebase();
             clock.playing = !clock.playing;
         }
+        self.notify();
         self.call(PLAYER, "PlayPause", ());
     }
     fn next(&self) {
@@ -477,7 +523,45 @@ mod tests {
             assert!(!m.has_track() && m.duration() == 0.0 && m.elapsed() == 0.0);
             assert_eq!(m.app_name().as_deref(), Some("Mpv"), "still running: the record says nothing plays, not that it went");
             m.update("mpv", None);
+            m.command_reply("mpv", player(true, "Late reply"));
             assert_eq!(m.app_name(), None);
+        })
+    }
+
+    #[test]
+    fn position_reports_rebase_without_invalidating_the_spinning_tray() {
+        offline(|m| {
+            let count = Rc::new(Cell::new(0));
+            let n = count.clone();
+            m.on_change(move || n.set(n.get() + 1));
+            for i in 0..20 {
+                m.update("x", Some(Player { position: f64::from(i) / 20.0, ..player(true, "T") }));
+            }
+            assert_eq!(count.get(), 1);
+            m.update("x", Some(player(false, "T")));
+            m.update("x", Some(Player { position: 5.0, ..player(false, "T") }));
+            assert_eq!(count.get(), 3);
+        })
+    }
+
+    #[test]
+    fn changes_wake_the_clock_but_duplicate_reports_and_stale_art_do_not() {
+        offline(|m| {
+            let count = Rc::new(Cell::new(0));
+            let n = count.clone();
+            m.on_change(move || n.set(n.get() + 1));
+            let song = Player { art_url: "file:///nonexistent/a.jpg".into(), ..player(false, "T") };
+            m.update("x", Some(song.clone()));
+            m.update("x", Some(song.clone()));
+            assert_eq!(count.get(), 1);
+            assert!(!m.set_artwork("other", vec![1]));
+            assert_eq!(count.get(), 1);
+            assert!(m.set_artwork(&song.art_url, vec![1]));
+            assert_eq!(count.get(), 2);
+            m.update("x", Some(Player { playing: true, ..song }));
+            assert_eq!(count.get(), 3);
+            m.update("x", None);
+            assert_eq!(count.get(), 4);
         })
     }
 
