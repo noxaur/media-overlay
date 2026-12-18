@@ -130,7 +130,7 @@ fn pump(mut from: impl Read, ring: &SampleRing, heard: impl Fn()) -> bool {
                 (any, have) = (true, have + n);
                 heard();
                 let whole = have / 4 * 4;
-                buf[..whole].as_chunks::<4>().0.iter().for_each(|s| ring.append(f32::from_le_bytes(*s)));
+                ring.append_block(buf[..whole].as_chunks::<4>().0.iter().copied().map(f32::from_le_bytes));
                 buf.copy_within(whole..have, 0);
                 have -= whole;
             }
@@ -154,6 +154,10 @@ impl Drop for MonitorAudio {
 impl AudioSource for MonitorAudio {
     fn sample_rate(&self) -> f64 {
         SAMPLE_RATE
+    }
+
+    fn sample_ring(&self) -> Option<&SampleRing> {
+        Some(&self.ring)
     }
 
     fn latest_samples(&self, dst: &mut [f32]) {

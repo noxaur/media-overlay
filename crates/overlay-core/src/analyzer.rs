@@ -18,12 +18,19 @@ pub struct Analyzer {
     samples: Vec<f32>,
     windowed: Vec<f32>,
     mags: Vec<f32>,
-    previous: Vec<f32>,
+    target_bands: [f32; Self::BAND_COUNT],
+    target_wave: [f32; Self::WAVE_COUNT],
+    target_level: f32,
+    position: Option<usize>,
+    valid_samples: usize,
+    stalled_for: f64,
+    pending: bool,
+    fft_credit: f64,
     /// The FFT bin range of each band, for the sample rate in `edges_rate`.
     edges: [(usize, usize); Analyzer::BAND_COUNT],
     edges_rate: f64,
 
-    /// Exact silence in the last frame's samples (denied audio is all zeros, a quiet track never is).
+    /// The latest window is exactly zero, or the live source has stopped publishing.
     pub silent: bool,
     pub bands: [f32; Analyzer::BAND_COUNT],
     pub wave: [f32; Analyzer::WAVE_COUNT],
@@ -58,7 +65,14 @@ impl Analyzer {
             samples: vec![0.0; n],
             windowed: vec![0.0; n],
             mags: vec![0.0; n / 2],
-            previous: vec![0.0; Self::BAND_COUNT],
+            target_bands: [0.0; Self::BAND_COUNT],
+            target_wave: [0.0; Self::WAVE_COUNT],
+            target_level: 0.0,
+            position: None,
+            valid_samples: Self::N,
+            stalled_for: 0.0,
+            pending: false,
+            fft_credit: 1.0,
             edges: [(1, 2); Self::BAND_COUNT],
             edges_rate: 0.0,
             silent: true,
@@ -71,33 +85,117 @@ impl Analyzer {
     }
 
     pub fn update(&mut self, source: &dyn AudioSource, dt: f64) {
-        let n = Self::N;
-        source.latest_samples(&mut self.samples);
-
-        // Waveform: the most recent ~20 ms, lightly smoothed.
-        let span = 960;
-        let start = n - span;
-        let step = span / Self::WAVE_COUNT;
-        for i in 0..Self::WAVE_COUNT {
-            let acc: f32 = self.samples[start + i * step..start + i * step + step].iter().sum();
-            let v = acc / step as f32;
-            self.wave[i] += (v - self.wave[i]) * 0.6;
+        let rate = source.sample_rate();
+        if self.read_samples(source, dt) {
+            self.stalled_for = 0.0;
+            if self.samples.iter().all(|&s| s == 0.0) {
+                self.quiet();
+            } else {
+                self.silent = false;
+                self.pending = true;
+                // Follow every callback even between spectra (~20 ms of waveform).
+                let step = 960 / Self::WAVE_COUNT;
+                for (target, chunk) in self.target_wave.iter_mut().zip(self.samples[Self::N - 960..].chunks_exact(step)) {
+                    *target = chunk.iter().sum::<f32>() / step as f32;
+                }
+            }
         }
 
-        self.silent = self.samples.iter().all(|&s| s == 0.0);
-        let rms = if self.silent {
-            0.0
-        } else {
-            let mut sq: f32 = 0.0;
-            for i in 0..n {
-                sq += self.samples[i] * self.samples[i];
-                self.windowed[i] = self.samples[i] * self.window[i];
+        // Carry fractional periods at e.g. 144 Hz, but never bank missed transforms.
+        // A final callback between deadlines stays pending even if the stream stops.
+        if self.fft_credit < 1.0 {
+            self.fft_credit += dt * 60.0;
+        }
+        let mut onset = 0.0;
+        if self.fft_credit >= 1.0 - 1e-9 {
+            if !self.silent && (self.pending || rate != self.edges_rate) {
+                self.fft_credit = if self.fft_credit >= 2.0 { 0.0 } else { (self.fft_credit - 1.0).max(0.0) };
+                if self.pending {
+                    self.transform();
+                    self.pending = false;
+                }
+                onset = self.update_bands(rate);
+            } else {
+                self.fft_credit = 1.0;
             }
-            self.fft.magnitudes(&self.windowed, &mut self.mags);
-            (sq / n as f32).sqrt()
-        };
+        }
 
-        let rate = source.sample_rate();
+        self.smooth(dt, onset);
+    }
+
+    fn smooth(&mut self, dt: f64, onset: f32) {
+        // Preserve the original 60 Hz response, including on frames reusing a spectrum.
+        let frames = (dt * 60.0) as f32;
+        let blend = |k: f32| 1.0 - (1.0 - k).powf(frames);
+        let wave = blend(0.6);
+        for (v, target) in self.wave.iter_mut().zip(&self.target_wave) {
+            *v += (target - *v) * wave;
+        }
+        let (attack, release) = (blend(0.55), blend(0.10));
+        for (v, target) in self.bands.iter_mut().zip(&self.target_bands) {
+            *v += (target - *v) * if target > v { attack } else { release };
+        }
+        self.level += (self.target_level - self.level) * blend(if self.target_level > self.level { 0.5 } else { 0.08 });
+        let bass = self.bands[..5].iter().sum::<f32>() / 5.0;
+        self.bass += (bass - self.bass) * blend(if bass > self.bass { 0.6 } else { 0.12 });
+        self.onset = onset.max(self.onset - dt as f32 * 4.0);
+    }
+
+    fn read_samples(&mut self, source: &dyn AudioSource, dt: f64) -> bool {
+        if let Some(ring) = source.sample_ring() {
+            let pos = ring.position();
+            if self.position == Some(pos) {
+                // A stopped monitor or disconnected tap can leave a loud window in the ring.
+                self.stalled_for += dt;
+                if self.stalled_for >= 0.1 {
+                    self.valid_samples = 0;
+                    self.quiet();
+                }
+                false
+            } else {
+                if let Some(last) = self.position {
+                    // Exclude pre-stall samples until a full new window has arrived.
+                    self.valid_samples = self.valid_samples.saturating_add(pos.wrapping_sub(last)).min(Self::N);
+                }
+                ring.latest_at(pos, &mut self.samples);
+                self.samples[..Self::N - self.valid_samples].fill(0.0);
+                self.position = Some(pos);
+                true
+            }
+        } else {
+            // Without a publication counter, compare the window using the FFT scratch space.
+            source.latest_samples(&mut self.windowed);
+            if self.position.is_none() && self.windowed == self.samples {
+                return false;
+            }
+            self.position = None;
+            self.valid_samples = Self::N;
+            std::mem::swap(&mut self.samples, &mut self.windowed);
+            true
+        }
+    }
+
+    fn quiet(&mut self) {
+        self.silent = true;
+        self.pending = false;
+        self.target_wave.fill(0.0);
+        self.target_bands.fill(0.0);
+        self.target_level = 0.0;
+    }
+
+    fn transform(&mut self) {
+        let n = Self::N;
+        let mut sq = 0.0;
+        for i in 0..n {
+            sq += self.samples[i] * self.samples[i];
+            self.windowed[i] = self.samples[i] * self.window[i];
+        }
+        self.target_level = ((sq / n as f32).sqrt() * 3.2).clamp(0.0, 1.0);
+        self.fft.magnitudes(&self.windowed, &mut self.mags);
+    }
+
+    fn update_bands(&mut self, rate: f64) -> f32 {
+        let n = Self::N;
         if rate != self.edges_rate {
             self.edges_rate = rate;
             let bin_hz = rate as f32 / n as f32;
@@ -109,33 +207,20 @@ impl Analyzer {
                 *e = (i0, (i0 + 1).max((n / 2).min(bin(b + 1) as usize)));
             }
         }
-        let frame_scale = (dt * 60.0) as f32;
         let mut flux: f32 = 0.0;
         let bc = Self::BAND_COUNT as f32;
         for b in 0..Self::BAND_COUNT {
-            let v = if self.silent {
-                0.0 // what the formula below gives for no signal, without the FFT
-            } else {
-                let (i0, i1) = self.edges[b];
-                let peak = self.mags[i0..i1].iter().fold(0f32, |m, &v| m.max(v));
-                // Rough normalisation: a full-scale sine peaks at ≈ n/2 (FFT ×n/2, Hann ×0.5, then ×2 below).
-                let db = 20.0 * (peak / (n / 2) as f32 + 1e-7).log10();
-                // Tilt so highs count about as much as lows.
-                let tilt = b as f32 / bc * 14.0;
-                ((db + tilt + 62.0) / 54.0).clamp(0.0, 1.0)
-            };
-            let k: f32 = if v > self.bands[b] { 0.55 } else { 0.10 };
-            self.bands[b] += (v - self.bands[b]) * (k * frame_scale).min(1.0);
-            flux += (v - self.previous[b]).max(0.0);
-            self.previous[b] = v;
+            let (i0, i1) = self.edges[b];
+            let peak = self.mags[i0..i1].iter().fold(0f32, |m, &v| m.max(v));
+            // Rough normalisation: a full-scale sine peaks at ≈ n/2 (FFT ×n/2, Hann ×0.5, then ×2 below).
+            let db = 20.0 * (peak / (n / 2) as f32 + 1e-7).log10();
+            // Tilt so highs count about as much as lows.
+            let tilt = b as f32 / bc * 14.0;
+            let v = ((db + tilt + 62.0) / 54.0).clamp(0.0, 1.0);
+            flux += (v - self.target_bands[b]).max(0.0);
+            self.target_bands[b] = v;
         }
-
-        let lv = (rms * 3.2).clamp(0.0, 1.0);
-        self.level += (lv - self.level) * ((if lv > self.level { 0.5 } else { 0.08 }) * frame_scale).min(1.0);
-        let b = self.bands[..5].iter().sum::<f32>() / 5.0;
-        self.bass += (b - self.bass) * ((if b > self.bass { 0.6 } else { 0.12 }) * frame_scale).min(1.0);
-        let o = (flux / 4.0).min(1.0);
-        self.onset = o.max(self.onset - dt as f32 * 4.0);
+        (flux / 4.0).min(1.0)
     }
 
     /// Smoothly interpolated band value, x in 0...1.
@@ -300,6 +385,125 @@ mod tests {
         }
     }
 
+    struct Live {
+        ring: crate::SampleRing,
+        rate: f64,
+    }
+
+    impl AudioSource for Live {
+        fn sample_rate(&self) -> f64 {
+            self.rate
+        }
+        fn sample_ring(&self) -> Option<&crate::SampleRing> {
+            Some(&self.ring)
+        }
+        fn latest_samples(&self, dst: &mut [f32]) {
+            self.ring.latest(dst);
+        }
+    }
+
+    use std::{cell::Cell, rc::Rc};
+
+    fn live_analyzer() -> (Live, Analyzer, Rc<Cell<usize>>) {
+        struct Count(Fft, Rc<Cell<usize>>);
+        impl Spectrum for Count {
+            fn magnitudes(&mut self, input: &[f32], out: &mut [f32]) {
+                self.1.set(self.1.get() + 1);
+                self.0.magnitudes(input, out);
+            }
+        }
+        let calls = Rc::new(Cell::new(0));
+        let spectrum = Count(Fft::new(Analyzer::N), calls.clone());
+        let live = Live { ring: crate::SampleRing::new(), rate: 48_000.0 };
+        (live, Analyzer::with_spectrum(Some(Box::new(spectrum))), calls)
+    }
+
+    #[test]
+    fn spectrum_tracks_audio_and_is_bounded_across_display_rates() {
+        for fps in [30, 60, 90, 120, 144, 240] {
+            let (live, mut a, calls) = live_analyzer();
+            for frame in 0..fps {
+                let start = frame * 48_000 / fps;
+                let end = (frame + 1) * 48_000 / fps;
+                live.ring.append_block((start..end).map(|i| (i as f32 * std::f32::consts::TAU * 2.0 / Analyzer::N as f32).sin() * 0.2));
+                a.update(&live, 1.0 / fps as f64);
+            }
+            assert_eq!(calls.get(), fps.min(60), "{fps} fps");
+            assert!(a.bass > 0.6 && a.level > 0.4);
+        }
+    }
+
+    #[test]
+    fn waveform_leads_pending_spectrum_and_flux_only_fires_once() {
+        let (mut live, mut a, calls) = live_analyzer();
+        let dt = 1.0 / 240.0;
+        live.ring.append_block([0.1; Analyzer::N]);
+        a.update(&live, dt);
+        let first = a.wave[0];
+        live.ring.append_block([-0.5; crate::SampleRing::SIZE]);
+        a.update(&live, dt);
+        assert!(a.wave[0] < first);
+        assert_eq!(calls.get(), 1);
+        for _ in 0..3 {
+            a.update(&live, dt);
+        }
+        assert_eq!(calls.get(), 2);
+        let spike = a.onset;
+        assert!(spike > 0.0);
+        for _ in 0..4 {
+            a.update(&live, dt);
+        }
+        assert_eq!(calls.get(), 2);
+        assert!(a.onset < spike);
+        live.rate = 44_100.0;
+        a.update(&live, dt);
+        assert_eq!(a.edges_rate, live.rate);
+        assert_eq!(calls.get(), 2, "rate changes only remap the cached bins");
+    }
+
+    #[test]
+    fn stopped_callbacks_and_published_zeros_both_clear_and_rearm() {
+        let (live, mut a, calls) = live_analyzer();
+        let dt = 1.0 / 120.0;
+        for zeros in [false, true] {
+            live.ring.append_block([0.25; Analyzer::N]);
+            a.update(&live, dt);
+            assert!(!a.silent && a.onset > 0.0);
+            let before = calls.get();
+            if zeros {
+                live.ring.append_block([0.0; Analyzer::N]);
+                a.update(&live, dt);
+                assert!(a.silent);
+            }
+            for _ in 0..240 {
+                a.update(&live, dt);
+            }
+            assert!(a.silent && a.level < 0.001 && a.bass < 0.001 && a.onset == 0.0);
+            live.ring.append_block([0.0; 128]);
+            a.update(&live, dt);
+            assert!(a.silent);
+            assert_eq!(calls.get(), before);
+        }
+    }
+
+    #[test]
+    fn release_depends_on_elapsed_time() {
+        for fps in [30, 60, 120, 240] {
+            let (live, mut a, _) = live_analyzer();
+            a.level = 1.0;
+            a.bands.fill(1.0);
+            a.wave.fill(1.0);
+            a.onset = 1.0;
+            for _ in 0..fps / 10 {
+                a.update(&live, 1.0 / fps as f64);
+            }
+            assert!((a.level - 0.92f32.powi(6)).abs() < 1e-5);
+            assert!((a.bands[0] - 0.90f32.powi(6)).abs() < 1e-5);
+            assert!((a.wave[0] - 0.40f32.powi(6)).abs() < 1e-5);
+            assert!((a.onset - 0.6).abs() < 1e-5);
+        }
+    }
+
     struct Sine;
     impl AudioSource for Sine {
         fn sample_rate(&self) -> f64 {
@@ -310,6 +514,20 @@ mod tests {
                 *d = (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin() as f32;
             }
         }
+    }
+
+    #[test]
+    fn unchanged_windows_without_a_ring_reuse_the_spectrum() {
+        let (_, mut a, calls) = live_analyzer();
+        for _ in 0..30 {
+            a.update(&Sine, 1.0 / 60.0);
+        }
+        assert_eq!(calls.get(), 1);
+        assert!(!a.silent && a.level > 0.9);
+        a.update(&SilentAudio, 1.0 / 60.0);
+        assert!(a.silent);
+        a.update(&Sine, 1.0 / 60.0);
+        assert_eq!(calls.get(), 2);
     }
 
     /// A full-scale sine lands in the top of the band range, silence at the bottom.
