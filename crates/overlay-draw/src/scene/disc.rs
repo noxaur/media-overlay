@@ -10,8 +10,7 @@ use overlay_core::{Model, Vec3};
 
 use crate::canvas::{Canvas, Font, Image};
 use crate::paint::{sampled_stops, stop, BlendMode, Color, FillRule, Paint, Path, Shadow, Stop, StrokeStyle};
-use crate::scene::Lru;
-use crate::scene::cover::{self, adjusted, cover_image, draw_image_fill, grain_image};
+use crate::scene::cover::{self, adjusted_owned, draw_image_fill, grain_image};
 
 /// The disc's surface normal for a tilt (degrees about each axis), for lighting.
 pub fn surface_normal(tilt_x_deg: f64, tilt_y_deg: f64) -> Vec3 {
@@ -43,10 +42,8 @@ fn adjust_color(col: Color, saturation: f64, contrast: f64) -> Color {
     Color::rgba(f(col.r).clamp(0.0, 1.0), f(col.g).clamp(0.0, 1.0), f(col.b).clamp(0.0, 1.0), col.a)
 }
 
-/// Covers are printed with a bit more punch; adjusting pixels costs, so the result is kept per image.
-fn printed(img: &Image) -> Image {
-    static CACHE: Lru<u64, Image> = Lru::new(4);
-    CACHE.get_or(img.id, || adjusted(&shrunk(img, 768), 1.25, 1.08))
+fn printed(cover: &cover::Cover) -> &Image {
+    cover.printed.get_or_init(|| adjusted_owned(shrunk(&cover.source, 768), 1.25, 1.08))
 }
 
 /// Box-filters a big cover down so its longest side is at most `max` pixels.
@@ -84,11 +81,11 @@ fn shrunk(img: &Image, max: u32) -> Image {
 
 /// The cover as printed on the disc: adjusted pixels, plus the default cover's grain.
 fn draw_print_cover(c: &mut dyn Canvas, m: &Model, rect: Rect) {
-    match cover_image(&m.info) {
-        Some(img) => draw_image_fill(c, &printed(&img), rect),
+    match m.info.artwork.as_deref().and_then(cover::decoded) {
+        Some(cover) => draw_image_fill(c, printed(cover), rect),
         None => {
             static DEFAULT: OnceLock<Image> = OnceLock::new();
-            c.draw_image(DEFAULT.get_or_init(|| printed(cover::default_cover())), rect);
+            c.draw_image(DEFAULT.get_or_init(|| cover::adjusted(cover::default_cover(), 1.25, 1.08)), rect);
             let scale = c.pixel_scale();
             c.draw_image(&grain_image(rect.width, rect.height, scale), rect);
         }
@@ -293,4 +290,45 @@ pub fn draw_disc(c: &mut dyn Canvas, m: &Model, n: Vec3, ctr: Point, d: f64) {
 
     c.end_layer();
     c.restore();
+}
+
+#[test]
+fn printed_pixels_follow_artwork_identity_and_lifetime() {
+    use overlay_core::{Artwork, TrackInfo};
+    use std::sync::Arc;
+
+    let mut info = TrackInfo::nothing();
+    let mut last_id = 0;
+    for i in 0..32 {
+        let mut bytes = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+        image::ImageEncoder::write_image(encoder, &[i, 100, 200, 255], 1, 1, image::ExtendedColorType::Rgba8).unwrap();
+        info.artwork = Some(Artwork::new(bytes));
+        let cover = cover::decoded(info.artwork.as_deref().unwrap()).unwrap();
+        assert_ne!(cover.source.id, last_id);
+        last_id = cover.source.id;
+        let print = printed(cover);
+        assert_eq!(print.pixels, cover::adjusted(&cover.source, 1.25, 1.08).pixels);
+        assert_eq!(cover.source.pixels[0], i);
+        for _ in 0..60 {
+            assert_eq!(cover::art_id(&info), last_id);
+            assert_eq!(printed(cover).id, print.id);
+        }
+        let pixels = [Arc::downgrade(&cover.source.pixels), Arc::downgrade(&print.pixels)];
+        info.artwork = None;
+        assert!(pixels.iter().all(|p| p.upgrade().is_none()));
+        assert_eq!(cover::art_id(&info), 0);
+    }
+}
+
+#[test]
+fn large_print_reuses_the_filtered_buffer_without_changing_pixels() {
+    let source = Image::from_straight(1536, 12, [160, 80, 30, 210, 48, 0, 70, 100].repeat(768 * 12));
+    let filtered = shrunk(&source, 768);
+    assert_eq!((filtered.width, filtered.height), (768, 6));
+    let expected = cover::adjusted(&filtered, 1.25, 1.08);
+    let allocation = filtered.pixels.as_ptr();
+    let print = adjusted_owned(filtered, 1.25, 1.08);
+    assert_eq!(allocation, print.pixels.as_ptr());
+    assert_eq!(print.pixels, expected.pixels);
 }

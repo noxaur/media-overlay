@@ -538,7 +538,7 @@ mod tests {
             let player = futures_lite::future::block_on(player.serve_at(PATH, fake).unwrap().build()).unwrap();
             assert!(mainloop::spin_until(Duration::from_secs(5), || media.info().artwork.is_some()), "no track and cover arrived");
             assert_eq!((media.info().title.as_str(), media.info().artist.as_str()), ("Song", "Band, Guest"));
-            assert_eq!(media.info().artwork.unwrap().data, b"not really a png");
+            assert_eq!(media.info().artwork.unwrap().decode_once(<[u8]>::to_vec), b"not really a png");
             assert_eq!(media.app_name().as_deref(), Some("Fake"));
             assert!(media.is_playing() && media.duration() == 200.0 && media.elapsed() >= 5.0);
 
