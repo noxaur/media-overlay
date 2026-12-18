@@ -276,7 +276,6 @@ pub extern "C" fn mediaremote_bridge_run() {
             let line = line.trim().to_string();
             DispatchQueue::main().exec_async(move || handle(&line));
         }
-        // The app went away.
         std::process::exit(0);
     });
 

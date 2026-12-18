@@ -270,8 +270,6 @@ impl<'a> GpuCanvas<'a> {
         self.targets.last().expect("a target")
     }
 
-    // MARK: paints
-
     fn stops(&mut self, stops: &[Stop]) -> (u32, u32) {
         let off = self.rec.data.words.len() as u32;
         for s in stops {
@@ -354,8 +352,6 @@ impl<'a> GpuCanvas<'a> {
         };
         PaintSpec { rec, tex: Some(Sampled { tex: tex.clone(), sampler }) }
     }
-
-    // MARK: drawing
 
     fn fill_blend(&mut self, mode: BlendMode) -> FillBlend {
         let b = match mode {
@@ -572,8 +568,6 @@ impl<'a> GpuCanvas<'a> {
         let spec = GpuCanvas::texture_spec(&tex, b.x0 as f64, b.y0 as f64, self.state.alpha, SamplerKind::Clamp);
         self.fill_blended(polys, rule, spec);
     }
-
-    // MARK: layers
 
     fn begin(&mut self, alpha: f64, blend: BlendMode, bounds: Option<IRect>) {
         let frame = Frame { depth: self.stack.len(), alpha: self.state.alpha * alpha.clamp(0.0, 1.0), blend, shadow: self.state.shadow };

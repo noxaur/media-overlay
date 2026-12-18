@@ -204,8 +204,6 @@ impl SpanShader for Dream {
     }
 }
 
-// MARK: in the app
-
 /// The style a showing of an error state is pressed in: a random one, drawn afresh each time the state
 /// starts showing (`since` names the showing) and different on every launch, but steady while it shows.
 /// MO_DREAM=<style> presses everything in one style instead.

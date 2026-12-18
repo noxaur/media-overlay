@@ -413,7 +413,6 @@ fn pump(overlay: Option<(Size, f64, Scene<'_>)>) -> Option<(gdk::Texture, f64)> 
     let views = waiting_views();
     let Some(out) = with(|g| g.pump(overlay, &views)) else {
         if LOST.with(|l| l.replace(false)) {
-            // A new renderer: every view is drawn again.
             VIEWS.with(|v| {
                 let mut v = v.borrow_mut();
                 v.dirty = v.by_id.keys().copied().collect();
@@ -468,7 +467,6 @@ fn schedule_poll() {
     }
 }
 
-/// Looks in on the batch on the GPU: hands over what it finished, and draws whatever waited for it.
 fn poll() {
     POLL_QUEUED.with(|q| q.set(false));
     let Some((overlay, views, busy)) = with(|g| {

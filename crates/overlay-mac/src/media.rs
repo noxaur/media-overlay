@@ -59,6 +59,12 @@ pub struct MediaRemoteMedia {
     post_access: Cell<Option<(std::time::Instant, bool)>>,
 }
 
+impl Default for MediaRemoteMedia {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MediaRemoteMedia {
     pub fn new() -> MediaRemoteMedia {
         let media = Self::disconnected();
@@ -159,7 +165,10 @@ impl Inner {
         }
     }
 
-    fn apply(&self, o: &Value) {
+    /// The bridge refreshes every two seconds. A position report alone
+    /// updates the clock without waking a sleeping status item.
+    fn apply(&self, o: &Value) -> bool {
+        let was_playing = self.clock.borrow().playing;
         let title = o.get("title").and_then(Value::as_str).filter(|s| !s.is_empty());
         let artist = o.get("artist").and_then(Value::as_str).unwrap_or("");
         let artwork = o.get("artwork").and_then(Value::as_str);
@@ -204,7 +213,9 @@ impl Inner {
         self.spotify.set(o.get("bundle").and_then(Value::as_str) == Some("com.spotify.client"));
         self.pid.set(pid);
         *self.app_name.borrow_mut() = o.get("app").and_then(Value::as_str).map(str::to_string);
+        let changed = was_playing != self.clock.borrow().playing || !prev.same_as(&next);
         *self.info.borrow_mut() = next;
+        changed
     }
 }
 
@@ -221,8 +232,8 @@ fn deliver(id: u64, line: String) {
         inner.trouble.set(None);
         inner.spoke.set(true);
     }
-    if kind == Some("info") {
-        inner.apply(&obj);
+    if kind == Some("info") && inner.apply(&obj) {
+        crate::idle::wake();
     }
 }
 
@@ -468,4 +479,17 @@ fn spotify_updates_the_vinyl_across_track_changes_and_pause() {
     assert!(!media.has_track());
     assert!(!media.can_toggle_like());
     assert_eq!(model.info.title, NOTHING_PLAYING);
+}
+
+#[test]
+fn repeated_bridge_reports_leave_the_icon_asleep() {
+    let media = MediaRemoteMedia::disconnected();
+    let apply = |value| media.inner.apply(&value);
+    assert!(!apply(serde_json::json!({"artwork": ""})));
+    assert!(apply(serde_json::json!({"title": "Track"})));
+    assert!(!apply(serde_json::json!({"title": "Track", "elapsed": 12.0})));
+    assert!(apply(serde_json::json!({"title": "Track", "artwork": "YQ=="})));
+    assert!(!apply(serde_json::json!({"title": "Track"})));
+    assert!(apply(serde_json::json!({"title": "Track", "playing": true})));
+    assert!(apply(serde_json::json!({"title": "Track", "playing": false})));
 }

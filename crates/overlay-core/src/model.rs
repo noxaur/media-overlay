@@ -126,7 +126,6 @@ pub struct Model {
     pub t: f64,
     pub info: TrackInfo,
 
-    // Lighting
     pub light: Lighting,
     pub day_cycle_preview: bool,
     preview_clock: f64,
@@ -143,7 +142,6 @@ pub struct Model {
     /// Radians, clockwise.
     pub disc_angle: f64,
 
-    // Interaction state, written by the controller.
     pub hand_on: bool,
     pub hover_amount: Spring,
     pub dock: Dock,
@@ -172,7 +170,6 @@ pub struct Model {
     /// Stash tab control being held (`tab_layout::Item` raw values).
     pub pressed_button: Option<i32>,
 
-    // The vinyl turntable (see `turntable`).
     pub vinyl: bool,
     /// The cover printed across the whole record, not just the label.
     pub picture_disc: bool,
@@ -294,15 +291,35 @@ impl Model {
         1.0 - self.menubar.x * (1.0 - metrics::MENUBAR_DISC / metrics::DISC_DIAMETER)
     }
 
-    pub fn tick(&mut self, dt: f64, edge_lean: Vector, cursor: Option<Vector>, press_point: Option<Vector>) {
+    pub(crate) fn tick_icon(&mut self, dt: f64) {
+        self.menubar = Spring::new(1.0);
+        self.menubar_icon_opacity = 1.0;
+        // Model time stops during sleep. Refresh daylight on the first visible frame.
+        self.last_light_update = -10.0;
+        self.tick_playback(dt);
+    }
+
+    fn tick_playback(&mut self, dt: f64) {
         self.t += dt;
         self.analyzer.update(&*self.audio, dt);
+        self.deck.media.refresh_info(&mut self.info, self.builtin_art);
+        self.deck.advance(dt);
+        self.disc_angle = self.deck.angle();
+        if demo() {
+            self.info = TrackInfo::new("", "", None);
+            self.disc_angle = self.t * Deck::OMEGA;
+        }
+    }
 
-        // The track, as the player last reported it. With built-in art only, its cover is never drawn
-        // anywhere (record, picture disc, menu bar, tab): they all fall back to our default cover.
+    pub(crate) fn icon_animating(&self) -> bool {
+        demo() || self.deck.spinning() || !self.analyzer.silent
+            || self.analyzer.level > 0.0001 || self.analyzer.bass > 0.0001
+    }
+
+    pub fn tick(&mut self, dt: f64, edge_lean: Vector, cursor: Option<Vector>, press_point: Option<Vector>) {
+        self.tick_playback(dt);
         self.has_track = self.deck.media.has_track();
         self.spotify_playing = self.deck.media.is_spotify();
-        self.deck.media.refresh_info(&mut self.info, self.builtin_art);
 
         // Light: real sky, or a whole day squeezed into 40 seconds.
         if self.day_cycle_preview {
@@ -316,14 +333,6 @@ impl Model {
             self.simulated_date = epoch_now() + shift * 3600.0;
             self.light = Lighting::at(self.simulated_date, &self.place);
             self.last_light_update = self.t;
-        }
-
-        // The record spins with the music and follows your hand when you wind it.
-        self.deck.advance(dt);
-        self.disc_angle = self.deck.angle();
-        if demo() {
-            self.info = TrackInfo::new("", "", None);
-            self.disc_angle = self.t * Deck::OMEGA;
         }
 
         // Organic drift: slow incommensurate wobble, a little faster with the music.
@@ -388,7 +397,6 @@ impl Model {
         }
         if has_track {
             self.had_player = player;
-            // Whatever went away before, something is playing now.
             self.lost_track_at = -1e9;
         }
         self.had_track = has_track;

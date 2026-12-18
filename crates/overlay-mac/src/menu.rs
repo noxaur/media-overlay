@@ -27,7 +27,10 @@ pub fn make_menu(mtm: MainThreadMarker, entries: &[MenuEntry]) -> Retained<NSMen
                     item.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
                 }
                 let run = run.clone();
-                let target = Target::new(mtm, move |_| run());
+                let target = Target::new(mtm, move |_| {
+                    run();
+                    crate::idle::wake();
+                });
                 unsafe { item.setTarget(Some(&target)) };
                 // SAFETY: the represented object is only retained by the item.
                 unsafe { item.setRepresentedObject(Some(&target)) };

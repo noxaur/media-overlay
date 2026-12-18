@@ -8,6 +8,7 @@
 mod audio;
 mod canvas_view;
 mod draw;
+mod idle;
 mod layers;
 mod media;
 mod menu;

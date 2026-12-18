@@ -171,7 +171,6 @@ impl CanvasView {
         view
     }
 
-    /// Draws the view again, with the GPU's next batch.
     pub fn redraw(&self) {
         crate::draw::request(self.ivars().id.get());
     }
@@ -219,6 +218,7 @@ impl CanvasView {
             }
         }
         if r.redraw {
+            crate::idle::wake();
             self.redraw();
         }
         let mtm = mtm();

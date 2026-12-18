@@ -205,7 +205,6 @@ pub fn draw_disc(c: &mut dyn Canvas, m: &Model, n: Vec3, ctr: Point, d: f64) {
     stroke_border(c, ctr, d * 0.19, 0.6, &Paint::Solid(Color::BLACK.opacity(0.07)));
     stroke_border(c, ctr, d * 0.21, d * 0.015, &Paint::Solid(Color::white(0.6, 1.0).opacity(0.3)));
 
-    // The print, spinning with the record.
     let pd = d * 0.975;
     c.save();
     c.clip(&ring(ctr, pd, 0.27 / 0.975), FillRule::EvenOdd);
@@ -217,7 +216,6 @@ pub fn draw_disc(c: &mut dyn Canvas, m: &Model, n: Vec3, ctr: Point, d: f64) {
     draw_print_cover(c, m, Rect::new(ctr.x - pd / 2.0, ctr.y - pd / 2.0, pd, pd));
     draw_label(c, m, ctr, d);
     c.restore();
-    // colorMultiply(tint)
     c.save();
     c.set_blend_mode(BlendMode::Multiply);
     c.fill(&ring(ctr, pd, 0.27 / 0.975), FillRule::EvenOdd, &Paint::Solid(tint_color));

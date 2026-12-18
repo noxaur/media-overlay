@@ -88,7 +88,8 @@ struct CachedShape {
 }
 
 static SHAPES: LazyLock<Lru<u64, Arc<CachedShape>>> = LazyLock::new(|| Lru::new(256));
-static OUTLINES: LazyLock<Lru<(u32, u16), Option<Arc<Path>>>> = LazyLock::new(|| Lru::new(4096));
+type OutlineCache = Lru<(u32, u16), Option<Arc<Path>>>;
+static OUTLINES: LazyLock<OutlineCache> = LazyLock::new(|| Lru::new(4096));
 pub(crate) static BITMAPS: LazyLock<Lru<(u32, u16, u16), Option<Image>>> = LazyLock::new(|| Lru::new(256));
 
 /// The outline of glyph `gid` at a variation instance, cached per (instance, glyph).

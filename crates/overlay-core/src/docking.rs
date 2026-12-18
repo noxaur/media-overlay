@@ -5,13 +5,11 @@ use crate::model::{metrics, tab_layout, Dock, Side};
 use crate::platform::PlatformCapabilities;
 use crate::turntable;
 
-/// Which homes the record may have on this system, and where a throw sends it.
-/// Pure geometry: no windows, no OS calls, so it is the same everywhere and easy to test.
+/// Resolves docking targets in screen coordinates using the platform’s placement capabilities.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DockingPolicy {
     pub capabilities: PlatformCapabilities,
-    /// Disc radius.
-    pub r: f64,
+    pub disc_radius: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,7 +28,7 @@ const HIDDEN_SHIFT: f64 = turntable::BODY_OUTER - turntable::PLATTER_RADIUS;
 
 impl DockingPolicy {
     pub fn new(capabilities: PlatformCapabilities) -> DockingPolicy {
-        DockingPolicy { capabilities, r: metrics::DISC_RADIUS }
+        DockingPolicy { capabilities, disc_radius: metrics::DISC_RADIUS }
     }
 
     /// Edge tucking slides the window past the screen edge, so it needs both kinds of placement.
@@ -55,12 +53,11 @@ impl DockingPolicy {
     /// Held close enough to the menu bar that letting go drops it in.
     pub fn in_menubar_zone(&self, p: Point, menu_bar_bottom: Option<f64>) -> bool {
         match menu_bar_bottom {
-            Some(bottom) if self.can_live_in_menubar() => p.y > bottom - self.r * 0.35,
+            Some(bottom) if self.can_live_in_menubar() => p.y > bottom - self.disc_radius * 0.35,
             _ => false,
         }
     }
 
-    /// Where a flick carries the record.
     pub fn projected(&self, c: Point, v: Vector) -> Point {
         pt(c.x + v.dx * 0.12, c.y + v.dy * 0.12)
     }
@@ -72,12 +69,12 @@ impl DockingPolicy {
             Dock::Compact => COMPACT + SNAP,
             _ => return 0.0,
         };
-        (depth - HIDDEN_SHIFT) * self.r / metrics::DISC_RADIUS
+        (depth - HIDDEN_SHIFT) * self.disc_radius / metrics::DISC_RADIUS
     }
 
     /// Only the projected cabinet selects the state. Side edges own the corners.
     pub fn landing(&self, p: Point, vf: Rect, vinyl: bool) -> Landing {
-        let scale = self.r / metrics::DISC_RADIUS;
+        let scale = self.disc_radius / metrics::DISC_RADIUS;
         let reach = turntable::BODY_OUTER * scale;
         let side = Side::nearest(p, vf);
         let center = self.clamp_on_screen(p, vf, 24.0);
@@ -89,7 +86,7 @@ impl DockingPolicy {
         let depth = side.sign() * (p.x - wall) / scale;
         let (y, sign) = if p.y < vf.mid_y() { (vf.min_y() + reach, -1.) } else { (vf.max_y() - reach, 1.) };
         let dock = match (vinyl, self.can_tuck()) {
-            (false, true) if (p.x - side.edge(vf)) * side.sign() > -self.r * 0.35 => Dock::Compact,
+            (false, true) if (p.x - side.edge(vf)) * side.sign() > -self.disc_radius * 0.35 => Dock::Compact,
             (false, _) => return free,
             (_, true) if depth >= COMPACT => Dock::Compact,
             (_, true) if depth >= HIDDEN => Dock::Hidden,
@@ -102,8 +99,8 @@ impl DockingPolicy {
     }
 
     pub(crate) fn at_side(&self, dock: Dock, side: Side, y: f64, vf: Rect, vinyl: bool) -> Landing {
-        let scale = self.r / metrics::DISC_RADIUS;
-        let margin = if dock == Dock::Compact { tab_layout::HEIGHT * scale / 2.0 + 12.0 } else { self.r + 24.0 };
+        let scale = self.disc_radius / metrics::DISC_RADIUS;
+        let margin = if dock == Dock::Compact { tab_layout::HEIGHT * scale / 2.0 + 12.0 } else { self.disc_radius + 24.0 };
         let y = y.max(vf.min_y() + margin).min(vf.max_y() - margin);
         let reach = match dock {
             Dock::Mounted => turntable::BODY_OUTER * scale,
@@ -116,16 +113,16 @@ impl DockingPolicy {
     }
 
     pub fn clamp_on_screen(&self, p: Point, vf: Rect, margin: f64) -> Point {
-        let r = self.r;
+        let radius = self.disc_radius;
         pt(
-            p.x.max(vf.min_x() + r + margin).min(vf.max_x() - r - margin),
-            p.y.max(vf.min_y() + r + margin).min(vf.max_y() - r - margin),
+            p.x.max(vf.min_x() + radius + margin).min(vf.max_x() - radius - margin),
+            p.y.max(vf.min_y() + radius + margin).min(vf.max_y() - radius - margin),
         )
     }
 
     /// Distance past the screen edge the record's centre goes when tucked; the tab's strip stays visible.
     pub fn hide_distance(&self) -> f64 {
-        self.r + 44.0 * self.r / metrics::DISC_RADIUS
+        self.disc_radius + 44.0 * self.disc_radius / metrics::DISC_RADIUS
     }
 }
 
@@ -149,7 +146,7 @@ mod tests {
     fn side_depth_scales_with_the_cabinet_in_both_directions() {
         let mut policy = DockingPolicy::new(PlatformCapabilities::ALL);
         for scale in [0.5, 1., 1.25, 2.] {
-            policy.r = metrics::DISC_RADIUS * scale;
+            policy.disc_radius = metrics::DISC_RADIUS * scale;
             for sign in [-1., 1.] {
                 let x = SCREEN.mid_x() + sign * SCREEN.width / 2. - sign * turntable::BODY_OUTER * scale;
                 let land = |d: f64| policy.landing(pt(x + sign * scale * d, 400.), SCREEN, true).dock;

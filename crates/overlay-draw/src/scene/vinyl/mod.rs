@@ -67,7 +67,6 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
             part.layer(comp, m, center, pose, alpha);
         }
     }
-    // The record's turn, about its centre, before the pose.
     let spin = Transform3D::translate(-center.x, -center.y, 0.0)
         .then(&Transform3D::rotate(m.disc_angle, 0.0, 0.0, 1.0))
         .then(&Transform3D::translate(center.x, center.y, 0.0))

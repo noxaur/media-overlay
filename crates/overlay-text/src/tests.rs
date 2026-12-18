@@ -58,7 +58,6 @@ fn concurrent_shaping() {
     }
 }
 
-/// Appends 33 points along a cubic Bezier.
 fn sample_cubic(pts: &mut Vec<Point>, p0: Point, a: Point, b: Point, p3: Point) {
     for i in 0..=32 {
         let t = i as f64 / 32.0;
@@ -68,7 +67,6 @@ fn sample_cubic(pts: &mut Vec<Point>, p0: Point, a: Point, b: Point, p3: Point) 
     }
 }
 
-/// Tight bounds of a path, sampling its curves.
 fn tight_bounds(path: &Path) -> Rect {
     let mut pts: Vec<Point> = Vec::new();
     let mut cur = pt(0.0, 0.0);
@@ -153,7 +151,6 @@ fn metrics_follow_the_line_and_are_cached_per_text() {
     assert_eq!(s.glyphs.len(), 10, "the space draws nothing");
 }
 
-/// Pseudo-random bytes, so the corruption tests are repeatable.
 fn noise(seed: &mut u64) -> u64 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 7;
@@ -183,11 +180,9 @@ fn corrupt_fonts_never_panic() {
         let _ = face.family_names();
         let _ = inst.line_metrics();
     };
-    // Truncations.
     for cut in (0..original.len()).step_by(original.len() / 97 + 1) {
         probe(original[..cut].to_vec());
     }
-    // Random byte flips.
     for _ in 0..60 {
         let mut bytes = original.clone();
         for _ in 0..40 {
@@ -246,7 +241,6 @@ mod mac {
             assert!((x1 - (theirs.origin.x + theirs.size.width)).abs() < tol, "{c} x1 {x1} vs {:?}", theirs);
             assert!((y0 - theirs.origin.y).abs() < tol, "{c} y0 {y0} vs {:?}", theirs);
             assert!((y1 - (theirs.origin.y + theirs.size.height)).abs() < tol, "{c} y1 {y1} vs {:?}", theirs);
-            // And Bold really is heavier than Regular.
             let regular = tight_bounds(&glyph_path(&instance(&face, &Font::system(size, 400)), gid).unwrap());
             if c == 'H' {
                 assert!(ours.width > regular.width, "bold H is wider");

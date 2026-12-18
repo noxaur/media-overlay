@@ -67,8 +67,6 @@ pub fn draw_image_fill(c: &mut dyn Canvas, img: &Image, rect: Rect) {
     c.restore();
 }
 
-// MARK: the default cover
-
 /// A still frame of the sbrf shader: sunlit yellow and gold, a soft mauve fold, a violet corner.
 /// The build script rasterizes the 4×4 mesh once for all launches.
 pub fn default_cover() -> &'static Image {

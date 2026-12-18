@@ -43,6 +43,12 @@ pub struct MacPlatform {
     clock: RefCell<Option<FrameClock>>,
 }
 
+impl Default for MacPlatform {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MacPlatform {
     pub fn new() -> MacPlatform {
         MacPlatform {
@@ -91,7 +97,14 @@ impl MacPlatform {
         redraw(&self.panel);
     }
 
+    pub fn set_menu_idle(&self, idle: bool) {
+        if let Some(clock) = self.clock.borrow().as_ref() {
+            crate::idle::set_idle(&clock.link, idle);
+        }
+    }
+
     pub fn redraw_settings(&self) {
+        crate::idle::wake();
         if let Some(w) = self.settings.borrow().as_ref() {
             w.redraw();
         }
@@ -218,8 +231,6 @@ impl Platform for MacPlatform {
     }
 }
 
-// MARK: preferences
-
 /// Booleans in the app's own defaults domain, under the same keys the Swift version used.
 struct UserDefaultsPreferences;
 
@@ -254,8 +265,6 @@ impl PreferenceStore for UserDefaultsPreferences {
     }
 }
 
-// MARK: click monitor
-
 /// A global mouse-down monitor that lasts as long as this object.
 struct ClickMonitor(Retained<AnyObject>);
 
@@ -266,10 +275,8 @@ impl Drop for ClickMonitor {
     }
 }
 
-// MARK: frame clock
-
-/// A display link tied to the screen rather than a window, so it keeps running while the panel is hidden,
-/// and added in common modes so it keeps running while a menu is open.
+/// A screen link can animate the status item even while the window is hidden.
+/// Common modes keep it running during menu tracking.
 struct FrameClock {
     link: Retained<CADisplayLink>,
     _target: Retained<Target>,
@@ -295,6 +302,7 @@ impl FrameClock {
         let screen = NSScreen::mainScreen(mtm).or_else(|| NSScreen::screens(mtm).iter().next()).expect("no screen");
         let link = unsafe { screen.displayLinkWithTarget_selector(&target, sel!(fire:)) };
         unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
+        crate::idle::register(&link);
         FrameClock { link, _target: target }
     }
 }

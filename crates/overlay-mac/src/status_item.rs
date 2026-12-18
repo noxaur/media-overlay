@@ -18,11 +18,13 @@ use crate::canvas_view::{CanvasView, ContentRef, RedrawHandle};
 use crate::menu::make_menu;
 use crate::util::{mtm, on_main, Target};
 
+type ContextMenuBuilder = Box<dyn Fn() -> Vec<MenuEntry>>;
+
 struct Inner {
     item: Retained<NSStatusItem>,
     icon: Retained<CanvasView>,
     on_click: RefCell<Option<Box<dyn Fn()>>>,
-    on_context_menu: RefCell<Option<Box<dyn Fn() -> Vec<MenuEntry>>>>,
+    on_context_menu: RefCell<Option<ContextMenuBuilder>>,
 }
 
 impl Inner {
@@ -86,7 +88,6 @@ impl MacStatusItem {
                 button.setTarget(Some(&target));
                 button.setAction(Some(sel!(fire:)));
             }
-            // On press, like every other menu bar item.
             button.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown);
         }
         MacStatusItem { inner, _target: target }
@@ -124,7 +125,7 @@ impl StatusAreaItem for MacStatusItem {
         *self.inner.on_click.borrow_mut() = Some(f);
     }
 
-    fn set_on_context_menu(&self, f: Box<dyn Fn() -> Vec<MenuEntry>>) {
+    fn set_on_context_menu(&self, f: ContextMenuBuilder) {
         *self.inner.on_context_menu.borrow_mut() = Some(f);
     }
 }

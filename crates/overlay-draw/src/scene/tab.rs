@@ -125,7 +125,6 @@ pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
     c.save();
     c.translate(shift, 0.0);
 
-    // The record itself, spinning, as a little icon.
     let dc = pt(center.x, center.y + tab_layout::y(Item::Disc));
     c.save();
     if pressed == Some(Item::Disc) {
@@ -157,7 +156,6 @@ pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
         c.restore();
     }
 
-    // Elapsed time.
     let text = clock(m.deck.position());
     let font = Font::rounded(8.5, 500).mono_digits();
     let tm = c.measure_text(&text, &font);

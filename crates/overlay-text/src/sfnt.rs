@@ -147,12 +147,10 @@ impl Face {
         })
     }
 
-    /// Whether the face has any variation axes.
     pub fn is_variable(&self) -> bool {
         !self.font().axes().is_empty()
     }
 
-    /// Whether the face varies along `tag`.
     pub fn has_axis(&self, tag: &Tag) -> bool {
         self.font().axes().get_by_tag(read_fonts::types::Tag::new(tag)).is_some()
     }
@@ -170,7 +168,6 @@ impl Face {
         self.names(&[16, 1])
     }
 
-    /// The PostScript name, when present.
     pub fn postscript_name(&self) -> Option<&str> {
         self.ps_name.get_or_init(|| self.names(&[6]).into_iter().next()).as_deref()
     }
@@ -314,26 +311,26 @@ struct Sink {
 }
 
 impl Sink {
-    fn p(&self, x: f32, y: f32) -> overlay_core::geom::Point {
+    fn path_point(&self, x: f32, y: f32) -> overlay_core::geom::Point {
         pt(x as f64 * self.scale, -(y as f64) * self.scale)
     }
 }
 
 impl PathSink for Sink {
     fn move_to(&mut self, x: f32, y: f32) {
-        let p = self.p(x, y);
+        let p = self.path_point(x, y);
         self.path.move_to(p);
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        let p = self.p(x, y);
+        let p = self.path_point(x, y);
         self.path.line_to(p);
     }
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-        let (c, p) = (self.p(cx, cy), self.p(x, y));
+        let (c, p) = (self.path_point(cx, cy), self.path_point(x, y));
         self.path.quad_to(c, p);
     }
     fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
-        let (a, b, p) = (self.p(ax, ay), self.p(bx, by), self.p(x, y));
+        let (a, b, p) = (self.path_point(ax, ay), self.path_point(bx, by), self.path_point(x, y));
         self.path.curve_to(a, b, p);
     }
     fn close(&mut self) {

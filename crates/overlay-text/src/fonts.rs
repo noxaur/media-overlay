@@ -191,8 +191,6 @@ pub fn family_key(f: &FontFamily) -> u8 {
     }
 }
 
-// MARK: the platform UI face
-
 fn ui_family() -> &'static Mutex<Option<String>> {
     static F: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     F.get_or_init(|| Mutex::new(None))
@@ -241,7 +239,6 @@ fn find_family(reg: &mut Registry, family: &str, weight: u16) -> Option<Arc<Face
     reg.face(&path, i)
 }
 
-/// The primary face for `font`.
 pub fn primary(font: &Font) -> Option<Arc<Face>> {
     if font.family == FontFamily::Hand {
         if let Some(h) = hand() {

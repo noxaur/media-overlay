@@ -4,8 +4,7 @@ use std::rc::{Rc, Weak};
 
 use crate::platform::{PlatformKind, PreferenceStore};
 
-/// A switch for a piece of the app. Declare one as a const below and add it to `ALL`.
-/// `platforms` limits it to some operating systems; leave it empty for a flag that works everywhere.
+/// An empty `platforms` list enables the flag on every operating system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FeatureFlag {
     pub id: &'static str,
@@ -41,7 +40,6 @@ impl FeatureFlag {
 
     /// The pen loops around the record that move with the music.
     pub const SCRIBBLE: FeatureFlag = FeatureFlag::new("scribble", "Audio visualizer", &[], true);
-    /// Two-finger scroll over the record winds the song.
     pub const SCROLL_TO_WIND: FeatureFlag = FeatureFlag::new("scrollToWind", "Scroll to seek", &[], true);
     /// The record opens into a card under the menu bar instead of hanging there bare.
     pub const MENUBAR_CARD: FeatureFlag = FeatureFlag::new("menubarCard", "Menu bar popover", &[PlatformKind::MacOS, PlatformKind::Linux], true);
@@ -54,7 +52,6 @@ impl FeatureFlag {
     /// A runtime Hyprland layer rule so the compositor doesn't animate the overlay as it moves.
     pub const HYPRLAND_RULES: FeatureFlag =
         FeatureFlag::new("hyprlandRules", "Hyprland layer rules", &[PlatformKind::Linux], true);
-    /// The record as vinyl on a wall-mounted walnut turntable, instead of a CD. The shared renderer draws it everywhere.
     pub const VINYL: FeatureFlag = FeatureFlag::new("vinyl", "Vinyl turntable", &[], true);
     /// The cover printed across the whole vinyl, not just its label.
     pub const PICTURE_DISC: FeatureFlag = FeatureFlag::new("pictureDisc", "Picture disc", &[], true);
@@ -149,9 +146,13 @@ impl FeatureFlags {
 
     /// The flags that run here, agnostic ones first.
     pub fn available(&self) -> Vec<FeatureFlag> {
-        let mut out: Vec<FeatureFlag> = self.flags.iter().copied().filter(|f| f.runs_on(self.platform)).collect();
-        out.sort_by_key(|f| !f.is_platform_agnostic());
-        out
+        self.available_flags().collect()
+    }
+
+    fn available_flags(&self) -> impl Iterator<Item = FeatureFlag> + '_ {
+        let shared = self.flags.iter().filter(|flag| flag.is_platform_agnostic());
+        let specific = self.flags.iter().filter(|flag| flag.platforms.contains(&self.platform));
+        shared.chain(specific).copied()
     }
 
     fn supports(&self, f: FeatureFlag) -> bool {
@@ -160,7 +161,7 @@ impl FeatureFlags {
 
     /// Keep compositor integration out of Settings and Reset all, but honor existing overrides.
     pub fn settings(&self) -> impl Iterator<Item = FeatureFlag> + '_ {
-        self.available().into_iter().filter(|&f| f != FeatureFlag::HYPRLAND_RULES && !self.is_locked(f))
+        self.available_flags().filter(|&f| f != FeatureFlag::HYPRLAND_RULES && !self.is_locked(f))
     }
 
     /// A child preference stays saved while its parent is off.
@@ -284,10 +285,19 @@ mod tests {
         assert!(f.is_on(FeatureFlag::PICTURE_DISC));
         assert!(f.is_on(FeatureFlag::MENUBAR_CARD));
         assert!(!f.available().contains(&FeatureFlag::LIQUID_GLASS));
-        // Agnostic first.
         let avail = f.available();
         let first_specific = avail.iter().position(|x| !x.is_platform_agnostic()).unwrap();
         assert!(avail[first_specific..].iter().all(|x| !x.is_platform_agnostic()));
+    }
+
+    #[test]
+    fn settings_keep_the_order_within_each_platform_group() {
+        use FeatureFlag as Flag;
+        let (mut flags, _) = flags(&[], PlatformKind::MacOS);
+        flags.flags = vec![Flag::SPOTIFY_HEART, Flag::VINYL, Flag::HYPRLAND_RULES, Flag::LIQUID_GLASS, Flag::SCRIBBLE];
+        let expected = [Flag::VINYL, Flag::SCRIBBLE, Flag::SPOTIFY_HEART, Flag::LIQUID_GLASS];
+        assert_eq!(flags.available(), expected);
+        assert!(flags.settings().eq(expected));
     }
 
     #[test]

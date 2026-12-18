@@ -29,8 +29,8 @@ impl Mesh {
             return Err("invalid triangle indices".into());
         }
         let mut runs: Vec<(std::ops::Range<u32>, bool)> = Vec::new();
-        for tri in indices.chunks_exact(6) {
-            let opaque = tri.as_chunks::<2>().0.iter().all(|i| {
+        for triangle in indices.as_chunks::<6>().0 {
+            let opaque = triangle.as_chunks::<2>().0.iter().all(|i| {
                 let at = usize::from(u16::from_le_bytes(*i)) * 8 + 6;
                 i16::from_le_bytes([bytes[at], bytes[at + 1]]) != 6
             });
@@ -45,9 +45,9 @@ impl Mesh {
         #[cfg(target_os = "macos")]
         let bounds = {
             let mut bounds = [[i16::MAX, i16::MIN]; 3];
-            for v in bytes[..index_offset as usize].chunks_exact(8) {
-                for (axis, pair) in bounds.iter_mut().zip(v.chunks_exact(2)) {
-                    let n = i16::from_le_bytes([pair[0], pair[1]]);
+            for vertex in bytes[..index_offset as usize].as_chunks::<8>().0 {
+                for (axis, pair) in bounds.iter_mut().zip(vertex.as_chunks::<2>().0) {
+                    let n = i16::from_le_bytes(*pair);
                     *axis = [axis[0].min(n), axis[1].max(n)];
                 }
             }

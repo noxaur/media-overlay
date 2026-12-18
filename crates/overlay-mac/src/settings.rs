@@ -50,6 +50,7 @@ impl MacSettingsWindow {
     }
 
     pub fn show(&self) {
+        crate::idle::wake();
         #[allow(deprecated)]
         NSApplication::sharedApplication(mtm()).activateIgnoringOtherApps(true);
         self.window.makeKeyAndOrderFront(None);

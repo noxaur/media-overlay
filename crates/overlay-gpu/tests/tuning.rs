@@ -78,7 +78,7 @@ fn live_values_reach_settings_playback_and_record() {
             c.translate(4.0, 4.0);
             draw_icon(c, &model, ICON_SIZE, true);
         }).unwrap();
-        for (i, pixel) in padded.pixels.chunks_exact(4).enumerate() {
+        for (i, pixel) in padded.pixels.as_chunks::<4>().0.iter().enumerate() {
             let x = i as u32 % padded.width;
             let y = i as u32 / padded.width;
             if x < 8 || x >= padded.width - 8 || y < 8 || y >= padded.height - 8 {

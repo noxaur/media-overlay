@@ -415,7 +415,7 @@ mod tests {
         mainloop::in_own_context(|| f(&MprisMedia::following(std::future::pending())))
     }
 
-    fn p(playing: bool, title: &str) -> Player {
+    fn player(playing: bool, title: &str) -> Player {
         Player { playing, name: "x".into(), title: title.into(), duration: 100.0, ..Player::default() }
     }
 
@@ -450,15 +450,15 @@ mod tests {
     fn follows_the_player_you_hear() {
         offline(|m| {
             let current = || m.state.borrow().current.clone();
-            m.update("spotify", Some(p(true, "Track")));
-            m.update("mpv", Some(p(false, "Track")));
-            m.update("chromium.instance1", Some(p(false, "")));
+            m.update("spotify", Some(player(true, "Track")));
+            m.update("mpv", Some(player(false, "Track")));
+            m.update("chromium.instance1", Some(player(false, "")));
             assert_eq!(current().as_deref(), Some("spotify"));
-            m.update("mpv", Some(p(true, "Track"))); // both playing: keep the one we were on
+            m.update("mpv", Some(player(true, "Track"))); // both playing: keep the one we were on
             assert_eq!(current().as_deref(), Some("spotify"));
-            m.update("spotify", Some(p(false, "Track"))); // paused: the one still playing takes over
+            m.update("spotify", Some(player(false, "Track"))); // paused: the one still playing takes over
             assert_eq!(current().as_deref(), Some("mpv"));
-            m.update("mpv", Some(p(false, "Track"))); // nothing plays: keep it, so play resumes the same thing
+            m.update("mpv", Some(player(false, "Track"))); // nothing plays: keep it, so play resumes the same thing
             assert_eq!(current().as_deref(), Some("mpv"));
             m.update("mpv", None);
             assert_eq!(current().as_deref(), Some("spotify"));
@@ -470,10 +470,10 @@ mod tests {
     #[test]
     fn a_player_going_quiet_then_away_clears_the_track_and_the_clock() {
         offline(|m| {
-            m.update("mpv", Some(Player { duration: 90.0, position: 42.0, name: "mpv".into(), ..p(false, "Clip") }));
+            m.update("mpv", Some(Player { duration: 90.0, position: 42.0, name: "mpv".into(), ..player(false, "Clip") }));
             assert_eq!((m.info().title.as_str(), m.app_name().as_deref()), ("Clip", Some("Mpv")));
             assert!(!m.is_playing() && m.elapsed() >= 42.0);
-            m.update("mpv", Some(Player { name: "mpv".into(), ..p(false, "") }));
+            m.update("mpv", Some(Player { name: "mpv".into(), ..player(false, "") }));
             assert!(!m.has_track() && m.duration() == 0.0 && m.elapsed() == 0.0);
             assert_eq!(m.app_name().as_deref(), Some("Mpv"), "still running: the record says nothing plays, not that it went");
             m.update("mpv", None);
@@ -484,10 +484,10 @@ mod tests {
     #[test]
     fn a_slow_cover_for_the_previous_track_is_dropped() {
         offline(|m| {
-            m.update("x", Some(Player { art_url: "file:///nonexistent/a.jpg".into(), ..p(true, "T") }));
+            m.update("x", Some(Player { art_url: "file:///nonexistent/a.jpg".into(), ..player(true, "T") }));
             assert!(m.set_artwork("file:///nonexistent/a.jpg", vec![1, 2, 3]));
             assert!(m.info().artwork.is_some());
-            m.update("x", Some(Player { art_url: "file:///nonexistent/b.jpg".into(), ..p(true, "T") }));
+            m.update("x", Some(Player { art_url: "file:///nonexistent/b.jpg".into(), ..player(true, "T") }));
             assert!(m.info().artwork.is_none());
             assert!(!m.set_artwork("file:///nonexistent/a.jpg", vec![1]));
         })
@@ -533,7 +533,6 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         mainloop::in_own_context(|| {
             let media = MprisMedia::following(connect(address.clone()));
-            // The player turns up after the record started listening.
             let fake = Fake(calls.clone(), format!("file://{}", cover.display()));
             let player = zbus::connection::Builder::address(address.as_str()).unwrap().name("org.mpris.MediaPlayer2.fake.instance1").unwrap();
             let player = futures_lite::future::block_on(player.serve_at(PATH, fake).unwrap().build()).unwrap();

@@ -45,6 +45,10 @@ impl Deck {
         self.angle
     }
 
+    pub(crate) fn spinning(&self) -> bool {
+        self.is_playing() || self.spin.x.abs() > 0.0001 || self.spin.v.abs() > 0.0001
+    }
+
     pub fn advance(&mut self, dt: f64) {
         if self.scrubbing {
             return;
@@ -53,8 +57,6 @@ impl Deck {
         self.spin.step(if playing { 1.0 } else { 0.0 }, dt, if playing { 4.0 } else { 2.5 }, 1.0);
         self.angle += dt * Self::OMEGA * self.spin.x;
     }
-
-    // MARK: hand on the record
 
     pub fn grab(&mut self) {
         self.scrubbing = true;
@@ -87,8 +89,6 @@ impl Deck {
         self.scrubbing = false;
         self.media.seek(self.scrub_time);
     }
-
-    // MARK: transport
 
     pub fn toggle_play(&self) {
         self.media.toggle()

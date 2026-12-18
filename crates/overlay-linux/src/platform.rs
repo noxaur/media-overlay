@@ -156,8 +156,6 @@ impl LinuxPlatform {
         self.disc_hit_radius.get()
     }
 
-    // MARK: capabilities
-
     /// What this build can do here right now.
     pub fn implemented(&self) -> PlatformCapabilities {
         let mut c = PlatformCapabilities::NONE;
@@ -172,8 +170,6 @@ impl LinuxPlatform {
         }
         c
     }
-
-    // MARK: displays
 
     /// The monitor layout, refreshed at most twice a second (monitors come and go, bars resize).
     pub fn screen_space(&self) -> ScreenSpace {
@@ -225,8 +221,6 @@ impl LinuxPlatform {
         }
     }
 
-    // MARK: theme
-
     /// GNOME's colour-scheme key, which Omarchy's themes set; falls back to the GTK theme's name.
     pub fn prefers_dark(&self) -> bool {
         let now = Instant::now();
@@ -258,8 +252,6 @@ impl LinuxPlatform {
         }
     }
 
-    // MARK: GDK
-
     pub(crate) fn gdk_monitor(&self, name: &str) -> Option<gdk::Monitor> {
         let list = gdk::Display::default()?.monitors();
         (0..list.n_items())
@@ -285,8 +277,6 @@ impl LinuxPlatform {
             })
             .collect()
     }
-
-    // MARK: Hyprland niceties
 
     /// Layer rules so the overlay moves without Hyprland's open/close animation lagging behind it,
     /// isn't dimmed like a bar, and so the dropdown card is frosted like the macOS one. Runtime only: nothing

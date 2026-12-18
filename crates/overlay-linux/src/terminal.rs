@@ -142,7 +142,6 @@ mod tests {
         assert!(line.contains("Song \u{2014} Band"), "{line}");
         assert!(line.contains("1:15 / 3:20"), "{line}");
         assert!(line.contains('\u{25B6}'), "{line}");
-        // Sixteen meter cells at the end.
         assert_eq!(line.chars().rev().take(16).count(), 16);
     }
 

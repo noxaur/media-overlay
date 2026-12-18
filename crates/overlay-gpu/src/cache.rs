@@ -293,7 +293,6 @@ impl Resources {
         }
     }
 
-    /// The encoder for snapshots.
     pub fn side(&mut self) -> Option<&mut Encoder> {
         if self.side.is_none() {
             self.side = Encoder::new(&self.gpu, &self.pipes).ok();
