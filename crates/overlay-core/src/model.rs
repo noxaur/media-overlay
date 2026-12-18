@@ -311,7 +311,7 @@ impl Model {
         }
     }
 
-    pub(crate) fn icon_animating(&self) -> bool {
+    pub fn icon_animating(&self) -> bool {
         demo() || self.deck.spinning() || !self.analyzer.silent
             || self.analyzer.level > 0.0001 || self.analyzer.bass > 0.0001
     }

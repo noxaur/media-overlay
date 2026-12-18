@@ -15,6 +15,8 @@ pub mod terminal;
 #[cfg(target_os = "linux")]
 pub mod audio;
 #[cfg(target_os = "linux")]
+mod cadence;
+#[cfg(target_os = "linux")]
 pub mod gpu;
 #[cfg(target_os = "linux")]
 pub mod layer_shell;

@@ -10,6 +10,7 @@ use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{with_input, InputRef, PointerCursor, PointerEvent, ScrollEvent, SurfaceLevel};
 use overlay_core::{KeyPress, OverlaySurface};
 
+use crate::cadence::Pace;
 use crate::layer_shell::{self, layer_window, place, Edge, Layer, LayerShell, OwnedWindow};
 use crate::menu;
 use crate::platform::LinuxPlatform;
@@ -27,6 +28,7 @@ const MONITOR_MARGIN: f64 = 160.0;
 /// How finely the input region follows the record, and how often (every n-th frame).
 const REGION_STEP: i32 = 5;
 const REGION_EVERY: u32 = 3;
+const REGION_PLAYBACK: u32 = 15;
 
 struct State {
     platform: Weak<LinuxPlatform>,
@@ -76,17 +78,7 @@ impl LayerSurface {
         window.set_default_size(size.width as i32, size.height as i32);
 
         window.set_child(Some(&area));
-        // The display's own pace: a frame per refresh (or every n-th, see `LinuxPlatform::vsync_tick`).
-        let weak_platform = Rc::downgrade(platform);
-        window.add_tick_callback(move |_, clock| {
-            if let Some(p) = weak_platform.upgrade() {
-                // From the frames already presented: the current frame's own timings aren't filled in yet (their
-                // refresh interval reads 0, which left a 240 Hz display running at 240 frames a second).
-                p.vsync_tick(clock.refresh_info(clock.frame_time()).0);
-            }
-            glib::ControlFlow::Continue
-        });
-
+        platform.attach_window(&window);
         let st = Rc::new(State {
             platform: Rc::downgrade(platform),
             size,
@@ -114,8 +106,17 @@ impl LayerSurface {
             }
         });
         let weak = Rc::downgrade(&st);
-        st.window.connect_realize(move |_| {
+        st.window.connect_realize(move |window| {
             if let Some(st) = weak.upgrade() {
+                // GTK's integer scale factor misses fractional changes on Wayland.
+                if let Some(surface) = window.surface() {
+                    let platform = st.platform.clone();
+                    surface.connect_scale_notify(move |_| {
+                        if let Some(p) = platform.upgrade() {
+                            p.wake();
+                        }
+                    });
+                }
                 st.apply_region(true);
             }
         });
@@ -131,15 +132,23 @@ impl LayerSurface {
 
     /// Ask GTK for a new frame; every few frames, also keeps the input region on the record.
     /// Call it outside the controller's own frame (the hit test reads the controller).
-    pub fn redraw(&self) {
-        if !self.st.visible.get() {
-            return;
-        }
+    pub fn redraw(&self, controller: &overlay_core::OverlayController) {
+        let Some(p) = self.st.platform.upgrade() else { return };
+        let Some(pace) = p.update(controller, self.st.visible.get()) else { return };
         self.st.paint();
-        let n = self.st.frames.get().wrapping_add(1);
-        self.st.frames.set(n);
-        if n.is_multiple_of(REGION_EVERY) {
+        // Disc rotation doesn't move the hit targets. A slowly tracking arm needs
+        // far fewer grid samples than a drag, a cue or a docking transition.
+        let m = &controller.model;
+        let tracking = pace == Pace::Playback && m.dock != overlay_core::Dock::Menubar
+            && m.arm_travel.v.abs() < 1.0 && m.deck_angle.v.abs() < 0.001
+            && m.stash.v.abs() < 0.001 && m.deck_presence.v.abs() < 0.001;
+        let every = if tracking { REGION_PLAYBACK } else { REGION_EVERY };
+        let n = self.st.frames.get() + 1;
+        if n >= every || pace == Pace::Settled || self.st.applied.borrow().is_none() {
+            self.st.frames.set(0);
             self.st.apply_region(false);
+        } else {
+            self.st.frames.set(n);
         }
     }
 }
@@ -192,6 +201,7 @@ impl OverlaySurface for LayerSurface {
     fn show(&self) {
         self.st.visible.set(true);
         self.st.window.set_visible(true);
+        self.st.interact();
         self.st.apply_region(true);
     }
 
@@ -213,6 +223,12 @@ impl OverlaySurface for LayerSurface {
 }
 
 impl State {
+    fn interact(&self) {
+        if let Some(p) = self.platform.upgrade() {
+            p.interact();
+        }
+    }
+
     fn window_size(&self) -> Size {
         let zoom = self.zoom.get();
         Size::new((self.size.width * zoom).round(), (self.size.height * zoom).round())
@@ -265,6 +281,7 @@ impl State {
         log(|| "the overlay's monitor went away: showing it again".into());
         self.place();
         self.window.set_visible(true);
+        platform.wake();
         self.apply_region(true);
     }
 
@@ -325,6 +342,7 @@ impl State {
     }
 
     fn input(&self) -> Option<InputRef> {
+        self.interact();
         self.input.borrow().clone()
     }
 }
@@ -349,6 +367,10 @@ fn watch_monitors(st: &Rc<State>) {
     if let Some(display) = gdk::Display::default() {
         let weak = Rc::downgrade(st);
         display.monitors().connect_items_changed(move |_, _, removed, _| {
+            if let Some(platform) = weak.upgrade().and_then(|st| st.platform.upgrade()) {
+                platform.forget_screens();
+                platform.wake();
+            }
             if removed > 0 {
                 later(weak.clone(), false);
             }
@@ -404,11 +426,22 @@ fn install_input(st: &Rc<State>) {
 
     // Pointer over the window: the fallback pointer position when the compositor can't tell us.
     let motion = gtk4::EventControllerMotion::new();
+    let seen = {
+        let w = Rc::downgrade(st);
+        move |_: &gtk4::EventControllerMotion, x, y| {
+            let Some(st) = w.upgrade() else { return };
+            if let Some(p) = st.platform.upgrade() {
+                p.interact();
+                p.pointer_seen(pt(x, y), st.top_left_core());
+            }
+        }
+    };
+    motion.connect_enter(seen.clone());
+    motion.connect_motion(seen);
     let w = Rc::downgrade(st);
-    motion.connect_motion(move |_, x, y| {
-        let Some(st) = w.upgrade() else { return };
-        if let Some(p) = st.platform.upgrade() {
-            p.pointer_seen(pt(x, y), st.top_left_core());
+    motion.connect_leave(move |_| {
+        if let Some(p) = w.upgrade().and_then(|st| st.platform.upgrade()) {
+            p.pointer_left();
         }
     });
     area.add_controller(motion);
@@ -457,6 +490,7 @@ fn show_menu(st: &Rc<State>, x: f64, y: f64) {
     let w = Rc::downgrade(st);
     menu::replace(&st.popover, &st.area, &entries, pt(x, y), move || {
         if let Some(st) = w.upgrade() {
+            st.interact();
             st.menu_open.set(false);
             st.apply_region(false);
         }

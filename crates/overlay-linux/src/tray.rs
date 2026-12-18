@@ -15,6 +15,8 @@ use ksni::{Handle, MenuItem, TrayMethods};
 use overlay_core::geom::{pt, Point};
 use overlay_core::platform::{Action, MenuEntry, MenuKind, Platform, StatusAreaItem};
 
+use overlay_draw::menubar::IconState;
+
 use crate::mainloop;
 use crate::platform::LinuxPlatform;
 
@@ -135,6 +137,16 @@ fn serve(sni: Sni, served: impl FnOnce(Option<Handle<Sni>>) + 'static) {
     });
 }
 
+#[derive(Default)]
+struct IconCache(Cell<Option<(Option<IconState>, bool)>>);
+
+impl IconCache {
+    fn changed(&self, model: &overlay_core::Model, dark: bool) -> bool {
+        let key = (IconState::visible(model), dark);
+        self.0.replace(Some(key)) != Some(key)
+    }
+}
+
 pub(crate) struct TrayItem {
     me: Weak<TrayItem>,
     platform: Weak<LinuxPlatform>,
@@ -149,6 +161,7 @@ pub(crate) struct TrayItem {
     /// click this is a guess: the top-right of the focused monitor, where Omarchy and Waybar keep the tray.
     clicked_at: Cell<Option<Point>>,
     last_icon: Cell<f64>,
+    painted: IconCache,
     /// What the renderer draws the icon under.
     gpu_id: Cell<&'static str>,
 }
@@ -172,6 +185,7 @@ impl TrayItem {
             actions: RefCell::new(Vec::new()),
             clicked_at: Cell::new(None),
             last_icon: Cell::new(-1.0),
+            painted: IconCache::default(),
             gpu_id: Cell::new(""),
         });
         let (tx, rx) = async_channel::unbounded();
@@ -184,6 +198,8 @@ impl TrayItem {
             let Some(i) = me.upgrade() else { return drop(h.shutdown()) };
             *i.handle.borrow_mut() = Some(h);
             i.last_icon.set(-1.0);
+            i.painted.0.set(None);
+            if let Some(p) = i.platform.upgrade() { p.wake(); }
             i.refresh_menu();
         });
         let view: Rc<dyn crate::gpu::GpuView> = item.clone();
@@ -192,6 +208,7 @@ impl TrayItem {
     }
 
     fn heard(&self, e: Event) {
+        if let Some(p) = self.platform.upgrade() { p.interact(); }
         match e {
             Event::Activate(x, y) => self.activated(x, y),
             Event::SecondaryActivate => self.click(),
@@ -266,20 +283,31 @@ impl TrayItem {
         self.push(None, None, Some(rows));
     }
 
-    /// Called every frame by the platform; redraws the icon (and refreshes the menu) a few times a second.
-    pub fn frame(&self, now: f64) {
+    /// Media or preferences changed. Metadata and menu entries are independent
+    /// of the icon pixels (a paused track can change title without changing art).
+    pub fn invalidate(&self) {
+        self.last_icon.set(-1.0);
+    }
+
+    /// Sample the spinning icon a few times a second.
+    pub fn frame(&self, now: f64, model: &overlay_core::Model) {
         let last = self.last_icon.get();
         if last >= 0.0 && now - last < ICON_PERIOD {
             return;
         }
         self.last_icon.set(now);
         let Some(platform) = self.platform.upgrade() else { return };
-        let Some(content) = platform.tray_content() else { return };
-        self.push(None, Some(content.tooltip()), None);
-        // The menu too, so a host that shows it straight away shows it current. Later: not inside the frame.
-        let me = self.me.clone();
-        mainloop::after(Duration::ZERO, move || me.upgrade().into_iter().for_each(|i| i.refresh_menu()));
+        if last < 0.0 {
+            let Some(content) = platform.tray_content() else { return };
+            self.push(None, Some(content.tooltip()), None);
+            // The menu provider needs a mutable controller borrow, after this frame.
+            let me = self.me.clone();
+            mainloop::after(Duration::ZERO, move || me.upgrade().into_iter().for_each(|i| i.refresh_menu()));
+        }
 
+        if !self.painted.changed(model, platform.prefers_dark()) {
+            return;
+        }
         // Drawn with the GPU's next batch, and handed to the tray once it is done.
         crate::gpu::request(self.gpu_id.get());
     }
@@ -372,6 +400,24 @@ mod tests {
     use glib::Variant;
 
     #[test]
+    fn idle_icon_only_repaints_for_visible_changes() {
+        use overlay_core::{Model, NullMedia, SilentAudio};
+        let mut model = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
+        model.menubar_icon_opacity = 1.0;
+        let cache = IconCache::default();
+        assert!(cache.changed(&model, true));
+        model.t += 0.2;
+        assert!(!cache.changed(&model, true));
+        assert!(cache.changed(&model, false));
+        model.disc_angle += 0.1;
+        assert!(cache.changed(&model, false));
+        model.menubar_icon_opacity = 0.0;
+        assert!(cache.changed(&model, false));
+        model.disc_angle += 0.1;
+        assert!(!cache.changed(&model, false));
+    }
+
+    #[test]
     fn pixels_are_made_straight_and_reordered() {
         // A half-transparent red pixel and an opaque green one, premultiplied RGBA.
         assert_eq!(straight_argb(&[0x80, 0, 0, 0x80, 0, 255, 0, 255]), [0x80, 255, 0, 0, 255, 0, 255, 0]);
@@ -453,7 +499,7 @@ mod tests {
             let layout = call(&us, &name, "/MenuBar", menu, "GetLayout", (0i32, -1i32, Vec::<String>::new()).to_variant());
             let (_, (_, _, kids)) = layout.get::<(u32, (i32, HashMap<String, Variant>, Vec<Variant>))>().unwrap();
             let props: Vec<(i32, HashMap<String, Variant>)> =
-                kids.iter().map(|k| k.as_variant().unwrap_or(k.clone()).get::<(i32, HashMap<String, Variant>, Vec<Variant>)>().map(|t| (t.0, t.1)).unwrap()).collect();
+                kids.iter().map(|k| k.get::<(i32, HashMap<String, Variant>, Vec<Variant>)>().map(|t| (t.0, t.1)).unwrap()).collect();
             assert_eq!(props.len(), 4);
             assert_eq!(props[0].1["enabled"].get::<bool>(), Some(false));
             assert_eq!(props[1].1["type"].get::<String>().unwrap(), "separator");

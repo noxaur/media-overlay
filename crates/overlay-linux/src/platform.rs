@@ -14,6 +14,7 @@ use overlay_core::platform::{Display, PlatformCapabilities, PreferenceStore, Sta
 use overlay_core::OutputVolume;
 use overlay_core::{AudioSource, MediaController, Platform};
 
+use crate::cadence::{Cadence, Pace};
 use crate::desktop::LinuxDesktop;
 use crate::hyprland::{HyprMonitor, HyprlandIpc, ScreenSpace};
 use crate::mainloop;
@@ -56,12 +57,11 @@ pub struct LinuxPlatform {
     /// Radius around the window centre that stays clickable when nothing better is known.
     disc_hit_radius: Cell<f64>,
     timer: RefCell<Option<glib::SourceId>>,
-    /// The core's per-frame function, run by the compositor's frame clock while the window is on screen
-    /// and by a 60 Hz timer otherwise.
     tick: RefCell<Option<FrameTick>>,
-    /// When the frame clock last ran a frame, and how many of its ticks make one frame.
+    cadence: RefCell<Cadence>,
+    window: glib::WeakRef<gtk4::Window>,
+    ticking: Cell<bool>,
     vsync: Cell<Option<Instant>>,
-    vsync_count: Cell<u32>,
 
     /// What the dropdown card and the settings page show, and the windows made from them.
     card_content: RefCell<Option<ContentRef>>,
@@ -99,7 +99,9 @@ impl LinuxPlatform {
             timer: RefCell::new(None),
             tick: RefCell::new(None),
             vsync: Cell::new(None),
-            vsync_count: Cell::new(0),
+            cadence: RefCell::default(),
+            window: glib::WeakRef::new(),
+            ticking: Cell::new(false),
             card_content: RefCell::new(None),
             card: RefCell::new(Weak::new()),
             settings_content: RefCell::new(None),
@@ -125,6 +127,8 @@ impl LinuxPlatform {
     }
 
     pub fn redraw_settings(&self) {
+        self.invalidate_tray();
+        self.interact();
         if let Some(s) = self.settings_window.borrow().as_ref() {
             s.redraw();
         }
@@ -217,6 +221,11 @@ impl LinuxPlatform {
         p
     }
 
+    pub(crate) fn pointer_left(&self) {
+        self.last_seen.set(None);
+        self.interact();
+    }
+
     pub(crate) fn pointer_seen(&self, local: Point, surface_top_left_core: Point) {
         if self.hyprland.is_none() {
             self.last_seen.set(Some(pt(surface_top_left_core.x + local.x, surface_top_left_core.y - local.y)));
@@ -232,7 +241,9 @@ impl LinuxPlatform {
             }
         }
         let dark = self.read_dark();
-        self.dark.set(Some((now, dark)));
+        if self.dark.replace(Some((now, dark))).is_some_and(|(_, previous)| previous != dark) {
+            self.wake();
+        }
         dark
     }
 
@@ -337,18 +348,16 @@ impl LinuxPlatform {
 
     /// One frame of the core and of everything drawn from it.
     fn run_frame(&self) {
-        let now = self.started.elapsed().as_secs_f64();
-        // Taken out while it runs: a frame that asks for another (a menu, a hide) can't re-enter it.
+        // No borrows across a controller callback: opening a menu can spin the main loop.
+        let Some(mut tick) = self.tick.take() else { return };
         let t0 = Instant::now();
-        let mut tick = self.tick.borrow_mut().take();
-        if let Some(f) = tick.as_mut() {
-            f(now);
+        let steps = self.cadence.borrow_mut().steps(self.started.elapsed());
+        for time in steps {
+            tick(time);
         }
-        if let Some(f) = tick {
-            self.tick.borrow_mut().get_or_insert(f);
-        }
+        self.tick.borrow_mut().get_or_insert(tick);
         let t1 = Instant::now();
-        self.after_frame(now);
+        self.after_frame();
         static STATS: OnceLock<bool> = OnceLock::new();
         if *STATS.get_or_init(|| std::env::var_os("MO_FRAME_STATS").is_some()) {
             thread_local!(static ACC: Cell<(f64, f64, u32, Option<Instant>)> = const { Cell::new((0.0, 0.0, 0, None)) });
@@ -366,31 +375,130 @@ impl LinuxPlatform {
         }
     }
 
-    /// Called from the overlay window's frame clock, once per display refresh while the window is shown.
-    /// Runs a frame on every n-th one, so a 240 Hz display gets 120 even frames, not an uneven 144.
-    pub(crate) fn vsync_tick(&self, refresh_interval_us: i64) {
-        let hz = if refresh_interval_us > 0 { 1_000_000.0 / refresh_interval_us as f64 } else { 60.0 };
-        let every = (hz / LinuxPlatform::max_fps()).ceil().max(1.0) as u32;
-        let n = self.vsync_count.get().wrapping_add(1);
-        self.vsync_count.set(n);
-        // Every tick counts as the clock being alive, so the timer stays out of the way.
-        self.vsync.set(Some(Instant::now()));
-        if n.is_multiple_of(every) {
-            self.run_frame();
+    pub(crate) fn attach_window(&self, window: &gtk4::Window) {
+        self.window.set(Some(window));
+    }
+
+    pub(crate) fn interact(&self) {
+        self.cadence.borrow_mut().interact(self.started.elapsed());
+        self.start_ticks();
+    }
+
+    fn invalidate_tray(&self) {
+        if let Some(item) = self.tray.borrow().upgrade() {
+            item.invalidate();
         }
     }
 
-    /// Runs after each frame: the app's hook, then the tray icon.
-    fn after_frame(&self, now: f64) {
+    pub(crate) fn wake(&self) {
+        self.invalidate_tray();
+        self.cadence.borrow_mut().wake(self.started.elapsed());
+        self.start_ticks();
+    }
+
+    fn start_ticks(&self) {
+        let Some(window) = self.window.upgrade() else { return };
+        if !window.is_visible() {
+            // A hidden window never gets a compositor callback.
+            if self.tick.borrow().is_some() {
+                let wait = self.cadence.borrow().remaining(self.started.elapsed(), Self::max_fps());
+                self.arm_timer(wait);
+            }
+            return;
+        }
+        if self.ticking.replace(true) {
+            return;
+        }
+        if self.tick.borrow().is_some() {
+            self.arm_timer(self.cadence.borrow().pace.period(Self::max_fps()));
+        }
+        let me = self.me.clone();
+        window.add_tick_callback(move |_, clock| {
+            let Some(p) = me.upgrade() else { return glib::ControlFlow::Break };
+            // Use presented timings. The current frame has no refresh interval yet.
+            let micros = clock.refresh_info(clock.frame_time()).0;
+            p.vsync.set(Some(Instant::now()));
+            let due = p.cadence.borrow_mut().vsync(micros, p.started.elapsed(), Self::max_fps());
+            if due {
+                p.run_frame();
+            }
+            if p.cadence.borrow().pace.uses_display() {
+                glib::ControlFlow::Continue
+            } else {
+                p.ticking.set(false);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    /// Observe the model after stepping it. Idle probes can restart the display
+    /// clock, but don't build a scene or sample the input region while unchanged.
+    pub(crate) fn update(&self, c: &overlay_core::OverlayController, visible: bool) -> Option<Pace> {
+        let m = &c.model;
+        let now = self.started.elapsed();
+        if let Some(item) = self.tray.borrow().upgrade() {
+            item.frame(now.as_secs_f64(), m);
+        }
+        let moving = visible && (m.icon_animating()
+            || m.day_cycle_preview
+            || m.hand_on
+            // Includes the whole dropdown transition and its independently animated controls.
+            || m.dock == overlay_core::Dock::Menubar
+            || m.record.progress(m.t) < 1.0
+            || (m.record.now.is_some() && !m.record_still())
+            || m.knob.v.abs() > 0.001
+            || m.arm_travel.v.abs() > 0.001
+            || m.arm_lift.v.abs() > 0.001);
+        let mut cadence = self.cadence.borrow_mut();
+        let was_active = cadence.pace.uses_display();
+        cadence.update(now, visible, moving, !visible && c.menu_idle());
+        let pace = cadence.pace;
+        drop(cadence);
+        if !was_active && pace.uses_display() {
+            self.start_ticks();
+        }
+        if was_active && !pace.uses_display() {
+            self.vsync.set(None);
+            self.arm_timer(pace.period(Self::max_fps()));
+        }
+        (visible && (was_active || pace.uses_display())).then_some(pace)
+    }
+
+    fn after_frame(&self) {
         let hook = self.after_frame.borrow().clone();
         if let Some(f) = hook {
             f();
         }
-        let tray = self.tray.borrow().upgrade();
-        if let Some(t) = tray {
-            t.frame(now);
-        }
         self.redraw_status_panel();
+    }
+
+    /// One source at a time. With a live display clock this is only a watchdog.
+    fn arm_timer(&self, delay: Duration) {
+        if let Some(old) = self.timer.take() {
+            old.remove();
+        }
+        let me = self.me.clone();
+        let delay = Duration::from_millis((delay.as_secs_f64() * 1000.0).ceil() as u64);
+        let id = glib::timeout_add_local_once(delay, move || {
+            let Some(p) = me.upgrade() else { return };
+            p.timer.take();
+            let watchdog = Duration::from_millis(80);
+            if p.vsync.get().is_some_and(|t| t.elapsed() < watchdog) {
+                p.arm_timer(watchdog);
+                return;
+            }
+            let remaining = p.cadence.borrow().remaining(p.started.elapsed(), Self::max_fps());
+            if !remaining.is_zero() {
+                p.arm_timer(remaining);
+                return;
+            }
+            p.run_frame();
+            if p.timer.borrow().is_none() {
+                let wait = p.cadence.borrow().remaining(p.started.elapsed(), Self::max_fps());
+                p.arm_timer(wait.max(Duration::from_millis(1)));
+            }
+        });
+        self.timer.replace(Some(id));
     }
 }
 
@@ -454,7 +562,14 @@ impl Platform for LinuxPlatform {
     }
 
     fn make_media(&self) -> Rc<dyn MediaController> {
-        MprisMedia::new()
+        let media = MprisMedia::new();
+        let me = self.me.clone();
+        media.on_change(move || {
+            if let Some(p) = me.upgrade() {
+                p.wake();
+            }
+        });
+        media
     }
 
     fn make_audio(&self) -> Rc<dyn AudioSource> {
@@ -510,22 +625,10 @@ impl Platform for LinuxPlatform {
         window.show();
     }
 
-    /// 60 Hz on the GLib main loop, which keeps running while the overlay is hidden in the tray.
     fn start_frame_clock(&self, tick: Box<dyn FnMut(f64)>) {
         mainloop::init();
         *self.tick.borrow_mut() = Some(tick);
-        let me = self.me.clone();
-        let id = glib::timeout_add_local(Duration::from_micros(16_667), move || {
-            if let Some(p) = me.upgrade() {
-                // The frame clock has it while the window is shown.
-                let vsynced = p.vsync.get().is_some_and(|t| t.elapsed() < Duration::from_millis(60));
-                if !vsynced {
-                    p.run_frame();
-                }
-            }
-            glib::ControlFlow::Continue
-        });
-        *self.timer.borrow_mut() = Some(id);
+        self.arm_timer(Pace::Playback.period(Self::max_fps()));
     }
 
     fn run_after(&self, delay: f64, f: Box<dyn FnOnce()>) {
