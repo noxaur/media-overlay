@@ -210,6 +210,12 @@ pub trait Compositor {
     /// `draw` paints the layer in scene coordinates (not relative to `bounds`).
     fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas));
 
+    /// A single vinyl fill centred in the layer. GPU compositors can cache its
+    /// unlit profile and apply the material's light at composition time.
+    fn vinyl_layer(&mut self, spec: &LayerSpec, _material: &crate::VinylMaterial, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        self.layer(spec, draw);
+    }
+
     /// A layer that is nothing but solid shapes, filled in order (non-zero winding), in scene coordinates.
     /// Core Animation fills outlines itself, so a compositor built on it can hand them over instead of
     /// drawing pixels and uploading them every frame; the default draws them like any other layer.

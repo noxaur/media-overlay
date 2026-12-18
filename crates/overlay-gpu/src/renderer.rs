@@ -305,7 +305,7 @@ impl Renderer {
         }
         let has_mesh = placements.iter().any(|p| p.geometry.is_some());
         let mut commands = Vec::with_capacity(placements.len());
-        for Placement { tex, words, geometry, mode, clip } in placements {
+        for Placement { vinyl, tex, words, geometry, mode, clip } in placements {
             let mesh = if let Some(data) = geometry {
                 let id = (data.as_ptr() as usize, data.len());
                 if let std::collections::hash_map::Entry::Vacant(entry) = self.meshes.entry(id) {
@@ -315,7 +315,7 @@ impl Renderer {
             } else {
                 None
             };
-            commands.push(Cmd::Composite { tex, words, mesh, mode, clip });
+            commands.push(Cmd::Composite { vinyl, tex, words, mesh, mode, clip });
         }
         // Keep the original viewport and fragment coordinates. Moving the viewport even
         // by whole pixels changes floating point interpolation along the mesh edges.
@@ -652,6 +652,7 @@ impl PendingFrame {
 }
 
 struct Placement {
+    vinyl: bool,
     clip: Option<IRect>,
     tex: Rc<Texture>,
     words: u32,
@@ -673,7 +674,7 @@ struct GpuCompositor<'a> {
 impl MeshCompositor for GpuCompositor<'_> {
     fn mesh_layer(&mut self, spec: &LayerSpec, geometry: &'static [u8], origin: Point, unit: f64, paint: &mut dyn FnMut(&mut dyn Canvas)) {
         let index = self.placements.len();
-        self.paint_layer(spec, paint, Footprint::Unbounded, Kind::Target);
+        self.paint_layer(spec, paint, Footprint::Unbounded, Kind::Target, None);
         if let Some(placement) = self.placements.get_mut(index) {
             placement.geometry = Some(geometry);
             placement.clip = None;
@@ -693,7 +694,14 @@ impl Compositor for GpuCompositor<'_> {
 
     fn layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas)) {
         let footprint = if self.live { plane_footprint(spec, self.scale) } else { Footprint::Unbounded };
-        self.paint_layer(spec, draw, footprint, Kind::Target);
+        self.paint_layer(spec, draw, footprint, Kind::Target, None);
+    }
+
+    fn vinyl_layer(&mut self, spec: &LayerSpec, material: &overlay_draw::VinylMaterial, draw: &mut dyn FnMut(&mut dyn Canvas)) {
+        // Only the cut and the choice of clear or black vinyl affect the cached channels.
+        let spec = spec.clone().key(mix(material.table_id, material.picture as u64));
+        let footprint = if self.live { plane_footprint(&spec, self.scale) } else { Footprint::Unbounded };
+        self.paint_layer(&spec, draw, footprint, Kind::Target, Some(material));
     }
 
     fn shapes(&mut self, spec: &LayerSpec, shapes: &[(overlay_draw::Path, overlay_draw::Color)]) {
@@ -705,7 +713,7 @@ impl Compositor for GpuCompositor<'_> {
         if self.live && spec.content_key.is_none() && self.r.res.supports_ink()
             && shapes.iter().all(|(_, c)| c.r == c.g && c.g == c.b)
         {
-            self.paint_layer(spec, &mut draw, plane_footprint(spec, self.scale), Kind::Ink);
+            self.paint_layer(spec, &mut draw, plane_footprint(spec, self.scale), Kind::Ink, None);
         } else {
             self.layer(spec, &mut draw);
         }
@@ -811,7 +819,7 @@ impl Layer {
 }
 
 impl GpuCompositor<'_> {
-    fn paint_layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas), footprint: Footprint, kind: Kind) {
+    fn paint_layer(&mut self, spec: &LayerSpec, draw: &mut dyn FnMut(&mut dyn Canvas), footprint: Footprint, kind: Kind, vinyl: Option<&overlay_draw::VinylMaterial>) {
         let b = spec.bounds;
         if spec.opacity <= 0.001 || b.width <= 0.0 || b.height <= 0.0 {
             return;
@@ -852,6 +860,7 @@ impl GpuCompositor<'_> {
                 let rect = IRect::new(0, 0, tw as i32, th as i32);
                 let mut c = GpuCanvas::new(self.rec, &mut r.res, tex.clone(), rect, s, ctm);
                 c.limit(IRect::new(1, 1, tw as i32 - 1, th as i32 - 1));
+                c.bake_vinyl = vinyl.is_some();
                 draw(&mut c);
                 c.print()
             };
@@ -883,6 +892,16 @@ impl GpuCompositor<'_> {
         for v in spec.transform.m.iter().flatten().chain(&[spec.opacity, b.x, b.y, b.width, b.height]) {
             h = mix(h, v.to_bits());
         }
+        if let Some(material) = vinyl {
+            // Map UVs back to points, including the border and allocation padding.
+            let start = self.rec.data.words.len();
+            self.rec.data.words_f(&[(tex.width as f64 * px) as f32, (tex.height as f64 * px) as f32,
+                (b.width * 0.5 + px) as f32, (b.height * 0.5 + px) as f32]);
+            self.rec.data.vinyl_params(material);
+            for &word in &self.rec.data.words[start..] {
+                h = mix(h, word as u64);
+            }
+        }
         self.print = h;
         let mode = if spec.opacity < 1.0 {
             MeshDraw::Faded
@@ -892,7 +911,7 @@ impl GpuCompositor<'_> {
             MeshDraw::Standard
         };
         let clip = if self.live { l.painted.and_then(|r| projected_clip(spec, r, s, self.scale, footprint)) } else { None };
-        self.placements.push(Placement { tex, words, geometry: None, mode, clip });
+        self.placements.push(Placement { vinyl: vinyl.is_some(), tex, words, geometry: None, mode, clip });
     }
 }
 
@@ -1223,4 +1242,50 @@ fn dmabuf_pool_follows_resizes_and_reuses_alternating_crops() {
         assert!(Arc::ptr_eq(&small, &draw(660., 48., 48.).release.0));
         assert!(Arc::ptr_eq(&large, &draw(660., 260., 48.).release.0));
     }
+}
+
+#[test]
+fn spinning_vinyl_relights_without_repainting_the_pressing() {
+    use overlay_core::{Model, NullMedia, RecordState, SilentAudio};
+    use overlay_draw::scene::draw_overlay;
+
+    let mut r = Renderer::new().expect("Vulkan GPU");
+    let mut m = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
+    m.vinyl = true;
+    m.picture_disc = true;
+    m.record = RecordState::MUSIC;
+    let size = overlay_core::platform::window_size();
+    let draw = |r: &mut Renderer, m: &Model| {
+        r.frame(size, 1., &Output::Pixels, |comp| {
+            draw_overlay(m, comp, size);
+            true
+        }).unwrap()
+    };
+    assert!(draw(&mut r, &m).is_some());
+    for i in 1..=12 {
+        m.disc_angle += 0.02;
+        m.tilt_x.x = i as f64 * 0.25;
+        m.tilt_y.x = i as f64 * -0.5;
+        assert!(draw(&mut r, &m).is_some());
+        for id in ["record-surface", "record-print", "record-label"] {
+            assert_eq!(r.layers[id].generation, 0, "{id} repainted at frame {i}");
+        }
+    }
+    // A mounted deck has a fixed transform. The normal alone must relight
+    // the grooves, even when every texture and placement stays the same.
+    m.dock = overlay_core::Dock::Mounted;
+    let Some(Presented::Pixels(a)) = draw(&mut r, &m) else { panic!("mounted frame") };
+    m.tilt_y.x += 5.;
+    let Some(Presented::Pixels(b)) = draw(&mut r, &m) else { panic!("relit frame") };
+    assert!(a.pixels != b.pixels);
+    m.light.direction.x += 0.3;
+    assert!(draw(&mut r, &m).is_some());
+    assert_eq!(r.layers["record-surface"].generation, 0);
+    assert!(draw(&mut r, &m).is_none());
+    m.picture_disc = false;
+    assert!(draw(&mut r, &m).is_some());
+    assert_eq!(r.layers["record-surface"].generation, 1);
+    m.info.title.push('!');
+    assert!(draw(&mut r, &m).is_some());
+    assert_eq!(r.layers["record-surface"].generation, 2);
 }

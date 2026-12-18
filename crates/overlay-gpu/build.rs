@@ -11,6 +11,7 @@ const SHADERS: &[(&str, &[&str], &str)] = &[
     ("fill.frag", &[], "fill.frag.spv"),
     ("fill.frag", &["INK"], "ink.frag.spv"),
     ("composite.frag", &["INK"], "ink_composite.frag.spv"),
+    ("composite.frag", &["VINYL"], "vinyl_composite.frag.spv"),
     ("fill.frag", &["DUAL"], "fill_dual.frag.spv"),
     ("full.vert", &[], "full.vert.spv"),
     ("blur.frag", &[], "blur.frag.spv"),
