@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use gtk4::prelude::*;
-use overlay_core::geom::{pt, Point, Size};
+use overlay_core::geom::Point;
 
 pub use gtk4_layer_shell::{is_supported, Edge, KeyboardMode, Layer, LayerShell};
 
@@ -63,19 +63,17 @@ pub fn layer_window(namespace: &str, layer: Layer) -> OwnedWindow {
 }
 
 /// Puts a top-left anchored window with its top-left corner at `top_left` (global layout, y down), on the
-/// monitor that holds the middle of `size` there (`margin`: how far over an edge it must be to move to the next).
+/// monitor holding `display_point`. The visible part can be offset from the centre of the window.
 pub fn place(
     platform: &LinuxPlatform,
     window: &gtk4::Window,
     current: &RefCell<Option<String>>,
     top_left: Point,
-    size: Size,
-    margin: f64,
+    display_point: Point,
 ) {
     let space = platform.screen_space();
-    let center = pt(top_left.x + size.width / 2.0, top_left.y + size.height / 2.0);
     let cur = current.borrow().clone();
-    let Some(mon) = space.monitor_for(center, cur.as_deref(), margin) else {
+    let Some(mon) = space.monitor_containing(display_point) else {
         window.set_margin(Edge::Left, top_left.x as i32);
         window.set_margin(Edge::Top, top_left.y as i32);
         return;

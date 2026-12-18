@@ -113,7 +113,8 @@ impl StatusPanel for SharedCard {
             let bar = platform.main_bar_inset(top_left);
             *card.catcher.borrow_mut() = Some(ClickCatcher::new(&platform, top_left, bar));
         }
-        place(&platform, &card.window, &card.monitor, top_left, card.size, 0.0);
+        let center = pt(top_left.x + card.size.width / 2.0, top_left.y + card.size.height / 2.0);
+        place(&platform, &card.window, &card.monitor, top_left, center);
         card.window.set_visible(true);
         card.window.present();
         card.area.redraw();

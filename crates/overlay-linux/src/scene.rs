@@ -45,6 +45,10 @@ mod imp {
                     snapshot.append_node(node);
                     snapshot.restore();
                 }
+            } else {
+                // An empty snapshot can leave the previous buffer on screen during a drag.
+                let (w, h) = self.size.get();
+                snapshot.append_color(&gdk::RGBA::TRANSPARENT, &graphene::Rect::new(0., 0., w as f32, h as f32));
             }
         }
     }
@@ -65,6 +69,13 @@ impl SceneWidget {
     pub fn resize(&self, width: i32, height: i32) {
         self.imp().size.set((width, height));
         self.set_size_request(width, height);
+        self.queue_draw();
+    }
+
+    /// Transfer the last rendered frame between windows without waiting for another GPU frame.
+    pub fn move_picture_to(&self, other: &SceneWidget) {
+        other.imp().node.replace(self.imp().node.take());
+        other.queue_draw();
         self.queue_draw();
     }
 

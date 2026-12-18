@@ -283,8 +283,8 @@ pub trait OverlaySurface {
     fn set_passes_clicks_through(&self, on: bool);
     fn set_level(&self, level: SurfaceLevel);
     fn prefers_dark(&self) -> bool;
-    /// Bottom-left corner of the window.
-    fn set_origin(&self, p: Point);
+    /// Bottom-left corner and a point on the display that should host the window.
+    fn set_origin(&self, p: Point, display_point: Point);
     /// Resize the window and render the whole scene at this multiple of its design size.
     fn set_scale(&self, scale: f64);
     fn show(&self);

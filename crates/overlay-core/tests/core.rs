@@ -266,6 +266,7 @@ struct FakeSurface {
     visible: Cell<bool>,
     through: Cell<bool>,
     origin: Cell<Point>,
+    display_point: Cell<Point>,
     scale: Cell<f64>,
 }
 
@@ -287,7 +288,8 @@ impl OverlaySurface for FakeSurface {
     fn set_scale(&self, scale: f64) {
         self.scale.set(scale);
     }
-    fn set_origin(&self, p: Point) {
+    fn set_origin(&self, p: Point, display_point: Point) {
+        self.display_point.set(display_point);
         self.origin.set(p)
     }
     fn show(&self) {
@@ -408,6 +410,7 @@ fn rig() -> (ControllerRef, Rc<FakePlatform>, Rc<FakeSurface>, Rc<FakeMedia>) {
         visible: Cell::new(false),
         through: Cell::new(false),
         origin: Cell::new(Point::ZERO),
+        display_point: Cell::new(Point::ZERO),
         scale: Cell::new(1.0),
     });
     let media = FakeMedia::new();
@@ -778,6 +781,40 @@ fn scaled_deck_buttons_disc_and_tab_follow_their_drawn_positions() {
     assert_eq!(surface.scale.get(), 0.5);
     assert!(c.borrow().hit(pt(1430.0, center.y)));
     assert!(!c.borrow().hit(pt(1410.0, center.y)));
+}
+
+#[test]
+fn crossing_a_shared_edge_moves_the_cabinet_and_tab_to_the_new_display() {
+    let (c, p, surface, _) = rig();
+    let right = Rect::new(1440., 0., 1440., 900.);
+    p.second_display.set(Some(right));
+    drag_hub(&c, 1440. - turntable::BODY_OUTER, 420., 0.);
+    let t = run_frames(&p, 0.01, 60);
+    assert_eq!(c.borrow().model.dock, Dock::Mounted);
+
+    // Release just across the seam. The new tab is less than 160 px into the display.
+    drag_hub(&c, 1450., 420., t);
+    let t = run_frames(&p, t + 0.01, 60);
+    assert_eq!(c.borrow().model.dock, Dock::Compact);
+    assert!(right.contains(surface.display_point.get()));
+    assert!(c.borrow().hit(pt(1450., 420.)));
+
+    c.borrow_mut().pointer_down(hub_event(1450., 420., t));
+    c.borrow_mut().pointer_up(hub_event(900., 420., t + 0.1));
+    run_frames(&p, t + 0.1, 60);
+    assert_eq!(c.borrow().model.dock, Dock::Free);
+    assert!(surface.display_point.get().x < 1440.);
+}
+
+#[test]
+fn tucked_cd_uses_the_visible_tab_even_when_its_center_crosses_displays() {
+    let (c, p, surface, _) = rig();
+    p.second_display.set(Some(Rect::new(1440., 0., 1440., 900.)));
+    c.borrow_mut().toggle_vinyl();
+    c.borrow_mut().toggle_stash();
+    run_frames(&p, 0., 90);
+    assert!(c.borrow().center().x > 1440.);
+    assert_eq!(surface.display_point.get().x, 1439.);
 }
 
 #[test]

@@ -298,7 +298,13 @@ impl OverlayController {
                 self.model.tab_offset = 0.0;
             }
         }
-        self.surface.set_origin(origin);
+        // A tucked CD's centre is beyond the bezel. Only its tab is on the host display.
+        let display_point = if self.model.dock == Dock::Compact && !self.model.vinyl {
+            self.tab_point(self.center()).unwrap_or(self.center())
+        } else {
+            self.center()
+        };
+        self.surface.set_origin(origin, display_point);
     }
 
     fn deck_shown(&self) -> bool {
@@ -432,8 +438,12 @@ impl OverlayController {
     }
 
     // The CD may sit over the next monitor. Sample just inside the tab's bezel.
+    fn tab_point(&self, center: Point) -> Option<Point> {
+        Some(pt(self.tab_edge? - self.model.tab_side.sign(), center.y))
+    }
+
     fn tab_display(&self, center: Point) -> Option<Display> {
-        self.platform.display_at(pt(self.tab_edge? - self.model.tab_side.sign(), center.y))
+        self.platform.display_at(self.tab_point(center)?)
     }
 
     fn stash(&mut self, side: Side, y: f64, vf: Rect) {
