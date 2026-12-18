@@ -130,6 +130,10 @@ impl AudioSource for ProcessTapAudio {
         f64::from_bits(self.shared.sample_rate.load(Ordering::Relaxed))
     }
 
+    fn sample_ring(&self) -> Option<&SampleRing> {
+        Some(&self.shared.ring)
+    }
+
     fn latest_samples(&self, dst: &mut [f32]) {
         self.shared.ring.latest(dst);
     }

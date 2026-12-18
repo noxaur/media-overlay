@@ -9,6 +9,11 @@ pub trait AudioSource {
     }
 
     fn sample_rate(&self) -> f64;
+    /// Live sources expose their ring so analysis can skip unchanged callbacks.
+    fn sample_ring(&self) -> Option<&SampleRing> {
+        None
+    }
+
     /// Fills `dst` with the most recent `dst.len()` samples (mono).
     fn latest_samples(&self, dst: &mut [f32]);
 
@@ -28,7 +33,7 @@ pub trait AudioSource {
 /// A torn read only shows up as one frame of slightly wrong scribble, so there is no lock.
 pub struct SampleRing {
     buffer: Box<[AtomicU32]>,
-    write_index: AtomicUsize,
+    published: AtomicUsize,
 }
 
 impl SampleRing {
@@ -37,7 +42,7 @@ impl SampleRing {
     pub fn new() -> SampleRing {
         SampleRing {
             buffer: (0..Self::SIZE).map(|_| AtomicU32::new(0)).collect(),
-            write_index: AtomicUsize::new(0),
+            published: AtomicUsize::new(0),
         }
     }
 
@@ -49,16 +54,25 @@ impl SampleRing {
 
     /// Publish one audio callback as a unit, without allocating or synchronizing per sample.
     pub fn append_block(&self, samples: impl IntoIterator<Item = f32>) {
-        let mut w = self.write_index.load(Ordering::Relaxed);
+        let mut w = self.published.load(Ordering::Relaxed);
         for sample in samples {
-            self.buffer[w].store(sample.to_bits(), Ordering::Relaxed);
-            w = (w + 1) & (Self::SIZE - 1);
+            self.buffer[w & (Self::SIZE - 1)].store(sample.to_bits(), Ordering::Relaxed);
+            w = w.wrapping_add(1);
         }
-        self.write_index.store(w, Ordering::Release);
+        self.published.store(w, Ordering::Release);
+    }
+
+    /// Wrapping sample count, distinct even after a full lap of the ring.
+    pub(crate) fn position(&self) -> usize {
+        self.published.load(Ordering::Acquire)
     }
 
     pub fn latest(&self, dst: &mut [f32]) {
-        let w = self.write_index.load(Ordering::Acquire);
+        self.latest_at(self.position(), dst);
+    }
+
+    pub(crate) fn latest_at(&self, position: usize, dst: &mut [f32]) {
+        let w = position & (Self::SIZE - 1);
         let count = dst.len().min(Self::SIZE);
         for (i, d) in dst.iter_mut().enumerate().take(count) {
             let idx = (w + Self::SIZE * 2 - count + i) & (Self::SIZE - 1);
