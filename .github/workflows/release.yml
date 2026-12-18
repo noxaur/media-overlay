@@ -157,3 +157,45 @@ jobs:
         run: |
           gh release create "v$VERSION" build/MediaOverlay.zip build/MediaOverlay-linux-x86_64.tar.gz \
             --target "$GITHUB_SHA" --title "Media Overlay $VERSION" --generate-notes --latest
+
+  aur:
+    needs: [publish, bundle]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PUBLISH_AUR == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.bundle.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: build
+      - name: Build package and generate AUR metadata
+        run: |
+          scripts/package-aur.sh "$VERSION"
+          mv build/MediaOverlay-linux-x86_64.tar.gz "build/aur/media-overlay-$VERSION.tar.gz"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD/build/aur:/package" -w /package archlinux/archlinux:base-devel \
+            bash -ec 'makepkg --printsrcinfo > .SRCINFO && makepkg --nodeps --noconfirm'
+      - name: Update AUR
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+          AUR_KNOWN_HOSTS: ${{ vars.AUR_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          key=$(mktemp)
+          hosts=$(mktemp)
+          trap 'rm -f "$key" "$hosts"' EXIT
+          printf '%s\n' "$AUR_SSH_KEY" > "$key"
+          printf '%s\n' "$AUR_KNOWN_HOSTS" > "$hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$hosts"
+          git clone ssh://aur@aur.archlinux.org/media-overlay-bin.git build/aur-repo
+          cp build/aur/{PKGBUILD,.SRCINFO,media-overlay.desktop} build/aur-repo/
+          cd build/aur-repo
+          git add PKGBUILD .SRCINFO media-overlay.desktop
+          git diff --cached --quiet && exit 0
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update media-overlay-bin to $VERSION"
+          git push origin HEAD:master

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Media Overlay
+Comment=A record that floats on your desktop and plays along with whatever is playing
+Exec=/usr/bin/MediaOverlay
+Icon=media-overlay
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupNotify=false

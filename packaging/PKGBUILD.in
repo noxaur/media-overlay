@@ -1,0 +1,21 @@
+pkgname=media-overlay-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Floating record player for desktop media controls'
+arch=('x86_64')
+url='https://github.com/noxaur/media-overlay'
+license=('MIT')
+depends=('gtk4' 'gtk4-layer-shell' 'vulkan-icd-loader' 'libpulse' 'fontconfig' 'curl')
+provides=("media-overlay=$pkgver")
+conflicts=('media-overlay')
+options=('!strip' '!debug')
+source=("media-overlay-$pkgver.tar.gz::$url/releases/download/v$pkgver/MediaOverlay-linux-x86_64.tar.gz"
+        'media-overlay.desktop')
+sha256sums=('@SHA256@'
+            '@DESKTOP_SHA256@')
+
+package() {
+    install -Dm755 MediaOverlay "$pkgdir/usr/bin/MediaOverlay"
+    install -Dm644 icon.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/media-overlay.png"
+    install -Dm644 media-overlay.desktop "$pkgdir/usr/share/applications/media-overlay.desktop"
+}

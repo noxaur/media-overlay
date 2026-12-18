@@ -24,3 +24,26 @@ The overlay does not perform well and I do not recommend that you install it. It
 - Open Spotify from the cabinet while it’s playing. Turn the key off in **Settings → Desktop → Spotify button**.
 - Toggle the current song in Spotify’s Liked Songs with **Settings → Desktop → Spotify heart**. This optional vinyl key uses Accessibility access on macOS. Linux supports Spotify windows on X11 and XWayland, plus native Wayland windows on Hyprland.
 - Resize the player or tuck it into the edge of your screen.
+
+## Package-managed updates
+
+The [Homebrew tap](https://github.com/noxaur/homebrew-tap) is live. The AUR package
+is pending publication. Quit Media Overlay before upgrading and reopen it afterwards. The app does not check for updates itself.
+
+| Platform | Install once | Upgrade |
+| --- | --- | --- |
+| macOS 15+ (Apple silicon or Intel) | `brew install --cask noxaur/tap/media-overlay` | `brew upgrade --cask media-overlay` |
+| Arch Linux / Omarchy (x86-64) | `yay -S media-overlay-bin` | `yay -Syu` |
+
+The Mac build is ad hoc signed and isn't notarized. Gatekeeper may block first launch.
+On Arch, install a Vulkan driver for your GPU. AUR updates require an AUR helper
+or a manual rebuild. Plain `pacman -Syu` only checks configured repositories.
+
+If you used `install.sh`, quit the app and move the old copy aside before switching.
+On macOS look for `Media Overlay.app` in `/Applications` or `~/Applications`.
+On Linux check `~/.local/bin/MediaOverlay`, `~/.local/share/applications/media-overlay.desktop`
+and `~/.local/share/icons/hicolor/256x256/apps/media-overlay.png` (or the corresponding
+custom XDG paths). The local launcher can otherwise keep starting the old binary.
+The shell installer and source builds remain manual installations.
+
+[Maintainer setup for package publishing](packaging/README.md)
