@@ -150,6 +150,7 @@ pub struct Lighting {
 
 /// The vinyl, ready to shade: the GPU runs the surface itself (see `VinylMaterial`), so this only works out
 /// the light the way the shader wants it.
+#[derive(Clone)]
 pub struct Vinyl {
     profile: Rc<Profile>,
     /// Everything the shading depends on, rounded finer than can be seen.
@@ -199,15 +200,9 @@ impl Vinyl {
             intensity: l.intensity as f32,
         }
     }
-}
 
-impl SpanShader for Vinyl {
-    fn key(&self) -> Option<u64> {
-        Some(self.key)
-    }
-
-    fn material(&self) -> Option<Material> {
-        Some(Material::Vinyl(VinylMaterial {
+    pub fn parameters(&self) -> VinylMaterial {
+        VinylMaterial {
             table_id: self.profile.seed,
             sums: self.profile.flat.clone(),
             per_pt: PER_PT,
@@ -222,7 +217,17 @@ impl SpanShader for Vinyl {
             light_dir: self.light_dir,
             gloss_at: self.gloss_at,
             gloss: self.gloss,
-        }))
+        }
+    }
+}
+
+impl SpanShader for Vinyl {
+    fn key(&self) -> Option<u64> {
+        Some(self.key)
+    }
+
+    fn material(&self) -> Option<Material> {
+        Some(Material::Vinyl(self.parameters()))
     }
 
     /// Only the GPU draws the vinyl; a renderer without it gets nothing here.

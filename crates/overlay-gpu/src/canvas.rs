@@ -131,6 +131,7 @@ impl Target {
 }
 
 pub struct GpuCanvas<'a> {
+    pub(crate) bake_vinyl: bool,
     rec: &'a mut Recording,
     res: &'a mut Resources,
     scale: f64,
@@ -168,6 +169,7 @@ impl<'a> GpuCanvas<'a> {
     pub(crate) fn new(rec: &'a mut Recording, res: &'a mut Resources, target: Rc<Texture>, rect: IRect, scale: f64, ctm: Affine) -> GpuCanvas<'a> {
         rec.clear(&target, (rect.x0, rect.y0));
         GpuCanvas {
+            bake_vinyl: false,
             rec,
             res,
             scale,
@@ -313,7 +315,7 @@ impl<'a> GpuCanvas<'a> {
             }
             Paint::Custom(c) => match c.0.material() {
                 Some(Material::Vinyl(v)) => {
-                    r.k = [PaintKind::Vinyl as u32, 0, 0, 0];
+                    r.k = [PaintKind::Vinyl as u32, 0, self.bake_vinyl as u32, 0];
                     r.c[2] = self.vinyl(&v);
                 }
                 // Drawn by `dream` in a pass of its own, never as a plain paint.
@@ -333,10 +335,8 @@ impl<'a> GpuCanvas<'a> {
         });
         let off = words.len() as u32;
         words.extend([table, (v.sums.len() / overlay_draw::VINYL_CHANNELS) as u32]);
-        let (l, g) = (v.light_color, v.gloss_at);
-        self.rec.data.words_f(&[v.per_pt, v.radius, v.platter_radius, l[0], l[1], l[2], v.ambient, v.intensity]);
-        self.rec.data.words.push(v.picture as u32);
-        self.rec.data.words_f(&[g[0], g[1], v.gloss, v.half[0], v.half[1], v.half_dir[0], v.half_dir[1], v.light_dir[0], v.light_dir[1]]);
+        words.push(v.per_pt.to_bits());
+        self.rec.data.vinyl_params(v);
         off
     }
 

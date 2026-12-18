@@ -141,7 +141,9 @@ vec4 paint(Draw D, vec2 at) {
         return D.color * (D.k.z != 0u ? mask.r : mask.a);
     }
     if (kind == K_VINYL) {
-        return vinyl(D.c.z, q, D.m0.xy) * D.color.a;
+        vec4 detail = vinyl_detail(D.c.z, q, D.m0.xy);
+        if (D.k.z != 0u) return detail;
+        return vinyl_light(D.c.z + 3u, q, detail.rgb) * D.color.a;
     }
     float t;
     if (kind == K_LINEAR) {

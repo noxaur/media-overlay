@@ -74,6 +74,14 @@ pub struct Data {
 }
 
 impl Data {
+    /// Shared layout for direct fills and lighting a cached groove texture.
+    pub fn vinyl_params(&mut self, v: &overlay_draw::VinylMaterial) {
+        let (l, g) = (v.light_color, v.gloss_at);
+        self.words_f(&[v.radius, v.platter_radius, l[0], l[1], l[2], v.ambient, v.intensity]);
+        self.words.push(v.picture as u32);
+        self.words_f(&[g[0], g[1], v.gloss, v.half[0], v.half[1], v.half_dir[0], v.half_dir[1], v.light_dir[0], v.light_dir[1]]);
+    }
+
     fn clear(&mut self) {
         self.segs.clear();
         self.cells.clear();
@@ -113,7 +121,7 @@ pub enum Cmd {
     /// at `words` (see `canvas::dream`).
     Dream { style: u32, src: Rc<Texture>, words: u32 },
     /// A scene layer's quad; its transform and the rest are at `words`.
-    Composite { tex: Rc<Texture>, words: u32, mesh: Option<Rc<crate::mesh::Mesh>>, mode: MeshDraw, clip: Option<IRect> },
+    Composite { vinyl: bool, tex: Rc<Texture>, words: u32, mesh: Option<Rc<crate::mesh::Mesh>>, mode: MeshDraw, clip: Option<IRect> },
     /// The finished picture to 8 bits.
     Resolve { src: Rc<Texture>, dither: bool },
 }
@@ -596,7 +604,7 @@ impl Encoder {
                             push[4] = *words;
                             (pipe, src.set(SamplerKind::Clamp), 3, 1, 0)
                         }
-                        Cmd::Composite { tex, words, mesh, mode, clip } => {
+                        Cmd::Composite { vinyl, tex, words, mesh, mode, clip } => {
                             if let Some(rect) = clip {
                                 let vk::Offset2D { x, y } = area.offset;
                                 let r = rect.intersect(&IRect::new(x, y, x + area.extent.width as i32, y + area.extent.height as i32));
@@ -607,6 +615,8 @@ impl Encoder {
                             push[4] = *words;
                             let pipe = if let Some(m) = mesh {
                                 if *mode == MeshDraw::OpaqueRuns && m.runs[0].1 { pipes.opaque } else { pipes.mesh }
+                            } else if *vinyl {
+                                if p.depth.is_some() { pipes.vinyl_depth } else { pipes.vinyl_flat }
                             } else if tex.format == vk::Format::R16G16_SFLOAT {
                                 if p.depth.is_some() { pipes.ink_depth } else { pipes.ink_flat }
                             } else if p.depth.is_some() {

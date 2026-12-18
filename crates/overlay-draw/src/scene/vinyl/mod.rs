@@ -102,7 +102,18 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
             _ => overlay_core::turntable::PLATTER_RADIUS + 1.0,
         };
         let own = Rect::new(center.x - reach, center.y - reach, 2.0 * reach, 2.0 * reach);
-        let spec = LayerSpec { id, bounds: own, transform, opacity, content_key: Some(record::part_key(m, n, part)) };
+        if part == record::Part::Surface {
+            use crate::paint::SpanShader;
+            let vinyl = record::surface(m, n);
+            // Native hosts cache the fully lit fill. The GPU compositor can
+            // keep the unlit coefficients and change only the lighting.
+            let spec = LayerSpec { id, bounds: own, transform, opacity, content_key: vinyl.key() };
+            let material = vinyl.parameters();
+            comp.vinyl_layer(&spec, &material, &mut |c| {
+                at_center(c, center, |c| record::draw_surface(c, std::rc::Rc::new(vinyl.clone())));
+            });
+            continue;
+        }
         if part == record::Part::Base {
             if let Some(renderer) = comp.meshes() {
                 let mesh = include_bytes!("../../../../../assets/solstice/platter.mesh");
@@ -113,6 +124,7 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
                 continue;
             }
         }
+        let spec = LayerSpec { id, bounds: own, transform, opacity, content_key: Some(record::part_key(m, n, part)) };
         comp.layer(&spec, &mut |c| at_center(c, center, |c| record::draw_part(c, m, n, part)));
     }
     for &part in deck::ABOVE {

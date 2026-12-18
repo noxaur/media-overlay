@@ -8,6 +8,7 @@ c fill.vert -o spv/fill.vert.spv
 c fill.frag -o spv/fill.frag.spv
 c -DINK fill.frag -o spv/ink.frag.spv
 c -DINK composite.frag -o spv/ink_composite.frag.spv
+c -DVINYL composite.frag -o spv/vinyl_composite.frag.spv
 c -DDUAL fill.frag -o spv/fill_dual.frag.spv
 c full.vert -o spv/full.vert.spv
 c blur.frag -o spv/blur.frag.spv

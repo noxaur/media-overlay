@@ -105,6 +105,8 @@ pub struct Pipes {
     pub ink: vk::Pipeline,
     pub ink_flat: vk::Pipeline,
     pub ink_depth: vk::Pipeline,
+    pub vinyl_depth: vk::Pipeline,
+    pub vinyl_flat: vk::Pipeline,
     pub mask_fill: vk::Pipeline,
     pub mask_blur: vk::Pipeline,
     pub composite: vk::Pipeline,
@@ -130,6 +132,8 @@ impl Pipes {
             ink: vk::Pipeline::null(),
             ink_flat: vk::Pipeline::null(),
             ink_depth: vk::Pipeline::null(),
+            vinyl_depth: vk::Pipeline::null(),
+            vinyl_flat: vk::Pipeline::null(),
             mask_fill: vk::Pipeline::null(),
             mask_blur: vk::Pipeline::null(),
             composite: vk::Pipeline::null(),
@@ -210,6 +214,9 @@ impl Pipes {
             }
         }
         self.composite = self.pipeline(comp_v, comp_f, target, Some(FillBlend::Normal.state()))?;
+        let vinyl = module(self, spv!("vinyl_composite.frag.spv"))?;
+        self.vinyl_flat = self.pipeline(comp_v, vinyl, target, Some(FillBlend::Normal.state()))?;
+        self.vinyl_depth = self.graphics(comp_v, vinyl, target, Some(FillBlend::Normal.state()), Surface::Overlay)?;
         let mesh_v = module(self, spv!("mesh.vert.spv"))?;
         let mesh_f = module(self, spv!("mesh.frag.spv"))?;
         // Keep the exact same fragment math for both pipelines. Compiling out
@@ -332,7 +339,7 @@ impl Drop for Pipes {
             let _ = d.device_wait_idle();
             #[cfg(target_os = "macos")]
             self.gpu.device.destroy_pipeline(self.bgra, None);
-            for p in self.fills.into_iter().chain([self.ink, self.ink_depth, self.ink_flat, self.blur, self.mask_fill, self.mask_blur, self.composite, self.resolve, self.opaque, self.mesh, self.mesh_depth, self.flat_with_depth]).chain(self.dreams.borrow().iter().flatten().copied()) {
+            for p in self.fills.into_iter().chain([self.ink, self.ink_depth, self.ink_flat, self.vinyl_flat, self.vinyl_depth, self.blur, self.mask_fill, self.mask_blur, self.composite, self.resolve, self.opaque, self.mesh, self.mesh_depth, self.flat_with_depth]).chain(self.dreams.borrow().iter().flatten().copied()) {
                 d.destroy_pipeline(p, None);
             }
             d.destroy_shader_module(self.full_v, None);

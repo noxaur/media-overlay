@@ -79,6 +79,14 @@ pub fn part_key(m: &Model, n: Vec3, part: Part) -> u64 {
     let (d, col) = (light.direction, light.color);
     let mut h = mix(0, part as u64);
     let mut f = |v: f64, per: f64| h = mix(h, snap(v, per));
+    if part == Part::Top {
+        // The spindle and label shadow only use the light angle and intensity.
+        for v in [d.x, d.y, light.intensity] {
+            f(v, 4096.);
+        }
+        f(crate::scene::dream::cover(m), 64.);
+        return h;
+    }
     f(m.picture_disc as u8 as f64, 1.);
     if part.spins() {
         // The printed layers see the quantized tint alone. Directional
@@ -91,18 +99,12 @@ pub fn part_key(m: &Model, n: Vec3, part: Part) -> u64 {
             f(v, 4096.0);
         }
     }
-    f(if part == Part::Top { crate::scene::dream::cover(m) } else { 0.0 }, 64.0);
-    // The platter and the record's edge only slide with the tilt (by three points at most), so a
-    // sixty-fourth of the normal (a twentieth of a point) is as fine as anyone could see.
-    let (tilt, per): (&[f64], f64) = match part {
-        Part::Base => (&[n.x, n.y], 64.0),
-        Part::Surface => (&[n.x, n.y, n.z], 4096.0),
-        _ => (&[], 1.0),
-    };
-    for v in tilt {
-        f(*v, per);
-    }
-    if matches!(part, Part::Surface | Part::Print | Part::Label) {
+    if part == Part::Base {
+        // The edge slides by at most three points as the normal changes.
+        f(n.x, 64.);
+        f(n.y, 64.);
+    } else {
+        debug_assert!(part.spins());
         // The track: its words, its cover and the grooves cut for it. Hashed as two fields with a strong hash:
         // the label shows both, so no two tracks may look alike here.
         use std::hash::{Hash, Hasher};
@@ -111,6 +113,20 @@ pub fn part_key(m: &Model, n: Vec3, part: Part) -> u64 {
         h = mix(mix(h, s.finish()), crate::scene::cover::art_id(&m.info));
     }
     h
+}
+
+pub fn surface(m: &Model, n: Vec3) -> Vinyl {
+    let light = &m.light;
+    let album_seed = m.info.artist.bytes().chain([b'|']).chain(m.info.title.bytes())
+        .fold(5381u64, |h, b| (h << 5).wrapping_add(h).wrapping_add(b as u64));
+    Vinyl::new(profile(album_seed), &SurfaceLight {
+        direction: light.direction, normal: n, color: light.color, intensity: light.intensity,
+        ambient: light.ambient, picture: m.picture_disc,
+    })
+}
+
+pub fn draw_surface(c: &mut dyn Canvas, vinyl: Rc<Vinyl>) {
+    fill(c, &circle(0., 0., t::PLATTER_RADIUS), Paint::Custom(CustomPaint(vinyl)));
 }
 
 /// One part of the record, around the origin, unturned.
@@ -160,14 +176,7 @@ pub fn draw_part(c: &mut dyn Canvas, m: &Model, n: Vec3, part: Part) {
         }
         Part::Surface => {
             // The vinyl: grooves, the light glinting off them and the rim bead, worked out per pixel (see `surface`).
-            let album_seed = format!("{}|{}", m.info.artist, m.info.title)
-                .bytes()
-                .fold(5381u64, |h, b| (h << 5).wrapping_add(h).wrapping_add(b as u64));
-            let vinyl = Vinyl::new(
-                profile(album_seed),
-                &SurfaceLight { direction: l, normal: n, color: light.color, intensity: i, ambient: light.ambient, picture: m.picture_disc },
-            );
-            fill(c, &disc, Paint::Custom(CustomPaint(Rc::new(vinyl))));
+            draw_surface(c, Rc::new(surface(m, n)));
         }
         Part::Label => {
             // Two fast lead-out turns belong to the rotating pressing, not the stationary highlight.

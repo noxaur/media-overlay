@@ -27,22 +27,12 @@ float vinyl_avg(uint table, uint n, float per_pt, float lo, float hi, uint ch) {
 }
 
 // `q` is the pixel centre in the record's space (points, y down); `step` is how far one pixel moves in it.
-vec4 vinyl(uint m, vec2 q, vec2 step) {
+vec4 vinyl_detail(uint m, vec2 q, vec2 step) {
     uint table = words[m];
     uint n = words[m + 1u];
     float per_pt = wf(m + 2u);
     float r = wf(m + 3u);
-    float rz = wf(m + 4u);
-    vec3 lc = vec3(wf(m + 5u), wf(m + 6u), wf(m + 7u));
-    float ambient = wf(m + 8u);
-    float inten = wf(m + 9u);
     bool picture = words[m + 10u] != 0u;
-    vec2 gloss_at = vec2(wf(m + 11u), wf(m + 12u));
-    float gloss = wf(m + 13u);
-    vec2 h = vec2(wf(m + 14u), wf(m + 15u));
-    vec2 hdir = vec2(wf(m + 16u), wf(m + 17u));
-    vec2 ldir = vec2(wf(m + 18u), wf(m + 19u));
-
     float rho = max(length(q), 1e-3);
     float foot = max(length(step), 1.0 / per_pt) * 0.5;
     float lo = rho - foot, hi = rho + foot;
@@ -52,6 +42,32 @@ vec4 vinyl(uint m, vec2 q, vec2 step) {
     float rings = vinyl_avg(table, n, per_pt, lo, hi, V_RINGS) * 0.65;
     float bead = vinyl_avg(table, n, per_pt, lo, hi, V_BEAD);
     float gap = vinyl_avg(table, n, per_pt, lo, hi, V_GAP);
+
+    // Keep coverage in alpha for filtering across the silhouette. The bead
+    // and grooved bands are separated by smooth vinyl, so they can share
+    // a signed channel. All three coefficients filter with the same mips.
+    float black = (0.085 - 0.035 * min(rho / r, 1.0)) * (1.0 - 0.3 * gap);
+    float base = rings + (picture ? 0.0 : black * (1.0 - bead));
+    return vec4(0.22 * grooves + 1.7 * sheen + 0.55 * lead, base, min(grooves, 1.0) - bead, 1.0);
+}
+
+// m points to the radii and light parameters, shared with direct fills.
+vec4 vinyl_light(uint m, vec2 q, vec3 detail) {
+    float r = wf(m);
+    float rz = wf(m + 1u);
+    vec3 lc = vec3(wf(m + 2u), wf(m + 3u), wf(m + 4u));
+    float ambient = wf(m + 5u);
+    float inten = wf(m + 6u);
+    bool picture = words[m + 7u] != 0u;
+    vec2 gloss_at = vec2(wf(m + 8u), wf(m + 9u));
+    float gloss = wf(m + 10u);
+    vec2 h = vec2(wf(m + 11u), wf(m + 12u));
+    vec2 hdir = vec2(wf(m + 13u), wf(m + 14u));
+    vec2 ldir = vec2(wf(m + 15u), wf(m + 16u));
+
+    float rho = max(length(q), 1e-3);
+    float grooves = max(detail.z, 0.0);
+    float bead = max(-detail.z, 0.0);
     vec2 rd = q / rho;
 
     // The spoke: grooves glint where they run square to the light. Narrow core, softer glow.
@@ -70,10 +86,9 @@ vec4 vinyl(uint m, vec2 q, vec2 step) {
     // Grooves wiggle with the music, so the glint along the spoke is a little uneven.
     float wobble = 1.0 + 0.16 * sin(9.0 * rd.x + 13.0 * rd.y + rho * 0.9);
     float room = 0.018 * clamp(1.0 - q.y / rz, 0.0, 2.0) * (1.0 + 1.5 * pow(rho / rz, 6.0));
-    float black = (0.085 - 0.035 * min(rho / r, 1.0)) * (1.0 - 0.3 * gap);
 
     float spoke = s0 + s1 * (wobble - 1.0);
-    float catch_ = spoke * (0.22 * grooves + 1.7 * sheen) + spoke * 0.55 * lead;
+    float catch_ = spoke * detail.x;
 
     // Smooth vinyl mirrors the light softly; grooves scatter most of it.
     vec2 g = q - gloss_at;
@@ -90,7 +105,7 @@ vec4 vinyl(uint m, vec2 q, vec2 step) {
     float light = catch_ + reflect_;
     // A faint rainbow where the glow fades: the grooves split light like a grating.
     float fringe = fringe_k * min(catch_, 1.0);
-    vec3 add = light * c + rings + vec3(fringe, 0.0, -fringe);
+    vec3 add = light * c + detail.y + vec3(fringe, 0.0, -fringe);
 
     if (picture) {
         // Clear vinyl over the print: a smoky coat, the grooves and the light on top.
@@ -100,6 +115,5 @@ vec4 vinyl(uint m, vec2 q, vec2 step) {
         coat = min(max(coat, max(rgb.r, max(rgb.g, rgb.b))), 1.0);
         return vec4(rgb, coat);
     }
-    float base = black + (bead_v - black) * bead;
-    return vec4(base + add, 1.0);
+    return vec4(bead_v * bead + add, 1.0);
 }
