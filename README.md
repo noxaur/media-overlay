@@ -22,4 +22,5 @@ The overlay does not perform well and I do not recommend that you install it. It
 - Drag the tonearm to cue a song, or park it to pause.
 - Turn the volume knob and skip tracks. Back always points left and forward right, however the cabinet is turned. The left or upper key goes back, and the right or lower key skips ahead.
 - Open Spotify from the cabinet while it’s playing. Turn the key off in **Settings → Desktop → Spotify button**.
+- Toggle the current song in Spotify’s Liked Songs with **Settings → Desktop → Spotify heart**. This optional vinyl key uses Accessibility access on macOS. Linux supports Spotify windows on X11 and XWayland, plus native Wayland windows on Hyprland.
 - Resize the player or tuck it into the edge of your screen.

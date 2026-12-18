@@ -45,7 +45,7 @@ impl FeatureFlag {
     pub const MENUBAR_CARD: FeatureFlag = FeatureFlag::new("menubarCard", "Menu bar popover", &[PlatformKind::MacOS, PlatformKind::Linux], true);
     /// Liquid Glass behind the menu bar card (macOS 26+); off draws the older frosted popover.
     pub const LIQUID_GLASS: FeatureFlag = FeatureFlag::new("liquidGlass", "Liquid Glass", &[PlatformKind::MacOS], true);
-    pub const SPOTIFY_HEART: FeatureFlag = FeatureFlag::new("spotifyHeart", "Spotify heart", &[PlatformKind::MacOS], false);
+    pub const SPOTIFY_HEART: FeatureFlag = FeatureFlag::new("spotifyHeart", "Spotify heart", &[PlatformKind::MacOS, PlatformKind::Linux], false);
     /// A key on the vinyl cabinet that opens Spotify while it is the player.
     pub const SPOTIFY_BUTTON: FeatureFlag =
         FeatureFlag::new("spotifyButton", "Spotify button", &[PlatformKind::MacOS, PlatformKind::Linux], true);
@@ -279,7 +279,10 @@ mod tests {
         let (f, _) = flags(&[], PlatformKind::Linux);
         assert!(f.is_on(FeatureFlag::SCRIBBLE));
         assert!(!f.is_on(FeatureFlag::LIQUID_GLASS));
-        assert!(!f.settings().any(|f| f == FeatureFlag::SPOTIFY_HEART));
+        assert!(f.settings().any(|f| f == FeatureFlag::SPOTIFY_HEART));
+        assert!(!f.is_on(FeatureFlag::SPOTIFY_HEART));
+        f.set(FeatureFlag::SPOTIFY_HEART, true);
+        assert!(f.is_on(FeatureFlag::SPOTIFY_HEART));
         assert!(f.is_on(FeatureFlag::HYPRLAND_RULES));
         assert!(!f.settings().any(|f| f == FeatureFlag::HYPRLAND_RULES));
         assert!(f.is_on(FeatureFlag::PICTURE_DISC));

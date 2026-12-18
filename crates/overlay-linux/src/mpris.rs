@@ -17,6 +17,14 @@ use zbus::Connection;
 
 use crate::mainloop::spawn;
 
+mod heart;
+
+struct Heart {
+    instance: String,
+    target: Cell<Option<heart::Target>>,
+    checked: Cell<Option<std::time::Instant>>,
+}
+
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
@@ -134,6 +142,7 @@ pub struct MprisMedia {
     me: Weak<MprisMedia>,
     state: RefCell<State>,
     bus: RefCell<Option<Connection>>,
+    heart: RefCell<Option<Rc<Heart>>>,
     /// The session bus couldn't be reached.
     no_bus: Cell<bool>,
     changed: RefCell<Option<Box<dyn Fn()>>>,
@@ -157,6 +166,7 @@ impl MprisMedia {
             me: me.clone(),
             state: RefCell::default(),
             bus: RefCell::new(None),
+            heart: RefCell::default(),
             no_bus: Cell::new(false),
             changed: RefCell::default(),
         });
@@ -277,6 +287,33 @@ impl MprisMedia {
         });
     }
 
+    // Only look for windows when the vinyl heart is enabled. Keep both D-Bus
+    // discovery and blocking window-system calls out of the metadata watcher.
+    fn resolve_heart(&self, heart: Rc<Heart>, send: Option<heart::Target>) {
+        let Some(bus) = self.bus.borrow().clone() else { return };
+        let me = self.me.clone();
+        spawn(async move {
+            let name = format!("{PREFIX}{}", heart.instance);
+            let lookup = async {
+                let dbus = DBusProxy::new(&bus).await.ok()?;
+                let pid = dbus.get_connection_unix_process_id(name.as_str().try_into().ok()?).await.ok()?;
+                let media = me.upgrade()?;
+                if !media.heart.borrow().as_ref().is_some_and(|h| Rc::ptr_eq(h, &heart))
+                    || media.state.borrow().current.as_ref() != Some(&heart.instance) || !media.has_track() {
+                    return None;
+                }
+                gio::spawn_blocking(move || heart::locate(pid, crate::hyprland::HyprlandIpc::current().as_ref(), send)).await.ok()?
+            };
+            let target = lookup.await;
+            heart.checked.set(Some(std::time::Instant::now()));
+            if heart.target.replace(target) != target {
+                if let Some(media) = me.upgrade() {
+                    media.notify();
+                }
+            }
+        });
+    }
+
     /// Calls `method` on the followed player (or, with none, on any running one, as a stopped player has no track),
     /// without waiting for the answer. The player is read again afterwards, so the record shows what it did, even when
     /// it refused or quietly ignored the command (a seek in a player that can't seek).
@@ -315,6 +352,9 @@ async fn follow(media: Weak<MprisMedia>, bus: Connection) -> zbus::Result<()> {
     let mut events = futures_lite::stream::iter(names).chain(changes);
     while let Some((name, running)) = events.next().await {
         let Some(instance) = name.strip_prefix(PREFIX) else { continue };
+        if let Some(m) = media.upgrade() {
+            m.heart.borrow_mut().take_if(|h| h.instance == instance);
+        }
         watching.remove(&name).inspect(|t| t.abort());
         if running {
             watching.insert(name.clone(), spawn(watch(media.clone(), bus.clone(), instance.to_string())));
@@ -408,6 +448,34 @@ impl MediaController for MprisMedia {
     }
     fn previous(&self) {
         self.call(PLAYER, "Previous", ());
+    }
+
+    fn can_toggle_like(&self) -> bool {
+        let s = self.state.borrow();
+        let Some(instance) = s.current.as_ref() else { return false };
+        if !s.track().is_some_and(|p| p.name.eq_ignore_ascii_case("spotify")) || self.bus.borrow().is_none() {
+            return false;
+        }
+        let mut slot = self.heart.borrow_mut();
+        if let Some(heart) = slot.as_ref().filter(|h| h.instance == *instance) {
+            if heart.checked.get().is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
+                heart.checked.set(None);
+                self.resolve_heart(heart.clone(), None);
+            }
+            return heart.target.get().is_some();
+        }
+        let heart = Rc::new(Heart { instance: instance.clone(), target: Cell::default(), checked: Cell::default() });
+        *slot = Some(heart.clone());
+        self.resolve_heart(heart, None);
+        false
+    }
+
+    fn toggle_like(&self) {
+        if self.can_toggle_like() {
+            if let Some(heart) = self.heart.borrow().as_ref() {
+                self.resolve_heart(heart.clone(), heart.target.get());
+            }
+        }
     }
 
     fn seek(&self, seconds: f64) {
@@ -607,6 +675,30 @@ mod tests {
 
     async fn connect(address: String) -> zbus::Result<Connection> {
         zbus::connection::Builder::address(address.as_str())?.build().await
+    }
+
+    #[test]
+    fn spotify_metadata_arrives_before_any_window_lookup() {
+        let Some((mut daemon, address)) = private_bus() else { return eprintln!("skipped: no dbus-daemon on PATH") };
+        mainloop::in_own_context(|| {
+            let media = MprisMedia::following(connect(address.clone()));
+            let fake = Fake(Arc::default(), String::new());
+            let builder = zbus::connection::Builder::address(address.as_str()).unwrap().name("org.mpris.MediaPlayer2.spotify.instance1").unwrap();
+            let _player = futures_lite::future::block_on(builder.serve_at(PATH, fake).unwrap().build()).unwrap();
+            assert!(mainloop::spin_until(Duration::from_secs(5), || media.has_track()));
+            assert!(media.heart.borrow().is_none());
+            assert!(!media.can_toggle_like());
+            let heart = media.heart.borrow().clone().unwrap();
+            assert_eq!(heart.instance, "spotify.instance1");
+            heart.target.set(Some(heart::Target::X11(123)));
+            assert!(media.can_toggle_like());
+            media.update("spotify.instance1", Some(player(false, "")));
+            assert!(!media.can_toggle_like());
+            media.update("browser", Some(player(true, "Song")));
+            assert!(!media.can_toggle_like());
+        });
+        let _ = daemon.kill();
+        let _ = daemon.wait();
     }
 
     #[test]
