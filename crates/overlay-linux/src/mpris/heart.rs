@@ -90,31 +90,38 @@ fn x11(pid: Option<u32>, send: Option<Target>) -> Option<Target> {
         let first = setup.min_keycode;
         let map = conn.get_keyboard_mapping(first, setup.max_keycode - first + 1).ok()?.reply().ok()?;
         let index = map.keysyms.chunks(usize::from(map.keysyms_per_keycode).max(1)).position(|row| row[0] == u32::from(b'b'))?;
-        let mut key = KeyPressEvent {
-            response_type: KEY_PRESS_EVENT, detail: first + index as u8, sequence: 0,
-            time: x11rb::CURRENT_TIME, root, event: window, child: 0,
-            root_x: 0, root_y: 0, event_x: 0, event_y: 0,
-            state: KeyButMask::MOD1 | KeyButMask::SHIFT, same_screen: true,
-        };
-        // Spotify ignores the shortcut while its Chromium view is blurred.
-        // Notify only this window, without moving the user's keyboard focus.
-        // Queue the whole sequence before checking replies so a failed key
-        // request doesn't skip the matching FocusOut.
-        let background = conn.get_input_focus().ok()?.reply().ok()?.focus != window;
-        let focus = |response_type| conn.send_event(false, window, EventMask::FOCUS_CHANGE, FocusInEvent {
-            response_type, detail: NotifyDetail::NONLINEAR, sequence: 0,
-            event: window, mode: NotifyMode::NORMAL,
-        });
-        let enter = background.then(|| focus(FOCUS_IN_EVENT)).transpose().ok()?;
-        let press = conn.send_event(false, window, EventMask::KEY_PRESS, key).ok()?;
-        key.response_type = KEY_RELEASE_EVENT;
-        let release = conn.send_event(false, window, EventMask::KEY_RELEASE, key).ok()?;
-        let leave = background.then(|| focus(FOCUS_OUT_EVENT)).transpose().ok()?;
-        for request in enter.into_iter().chain([press, release]).chain(leave) {
-            request.check().ok()?;
-        }
+        send_shortcut(&conn, root, window, first + index as u8)?;
     }
     Some(Target::X11(window))
+}
+
+fn send_shortcut(conn: &impl Connection, root: Window, window: Window, code: Keycode) -> Option<()> {
+    let mut key = KeyPressEvent {
+        response_type: KEY_PRESS_EVENT, detail: code, sequence: 0,
+        time: x11rb::CURRENT_TIME, root, event: window, child: 0,
+        root_x: 0, root_y: 0, event_x: 0, event_y: 0,
+        state: KeyButMask::MOD1 | KeyButMask::SHIFT, same_screen: true,
+    };
+    // Spotify ignores shortcuts while blurred. A zero mask addresses only
+    // the window creator, even when a WM also listens for focus events.
+    // Serialize the focus query and event batch against other clients'
+    // focus changes. This dedicated connection closes on any early return.
+    let grab = conn.grab_server().ok()?;
+    let background = conn.get_input_focus().ok()?.reply().ok()?.focus != window;
+    let focus = |response_type| conn.send_event(false, window, EventMask::NO_EVENT, FocusInEvent {
+        response_type, detail: NotifyDetail::NONLINEAR, sequence: 0,
+        event: window, mode: NotifyMode::NORMAL,
+    });
+    let enter = background.then(|| focus(FOCUS_IN_EVENT)).transpose().ok()?;
+    let press = conn.send_event(false, window, EventMask::NO_EVENT, key).ok()?;
+    key.response_type = KEY_RELEASE_EVENT;
+    let release = conn.send_event(false, window, EventMask::NO_EVENT, key).ok()?;
+    let leave = background.then(|| focus(FOCUS_OUT_EVENT)).transpose().ok()?;
+    let ungrab = conn.ungrab_server().ok()?;
+    for request in [Some(grab), enter, Some(press), Some(release), leave, Some(ungrab)].into_iter().flatten() {
+        request.check().ok()?;
+    }
+    Some(())
 }
 
 #[test]
@@ -125,4 +132,27 @@ fn proxy_requires_a_unique_spotify_window_and_xwayland_never_uses_dispatch() {
     clients.push(Client { address: "0xdef".into(), class: "Spotify".into(), pid: 43, xwayland: true });
     assert_eq!(matching_client(&clients, None).and_then(native), None);
     assert_eq!(matching_client(&clients, Some(43)).and_then(native), None);
+}
+
+#[test]
+fn background_shortcut_reaches_only_the_window_owner() {
+    // An unmapped test window keeps this independent of the user's player.
+    let Ok((owner, screen)) = x11rb::connect(None) else { return };
+    let root = owner.setup().roots[screen].root;
+    let window = owner.generate_id().unwrap();
+    owner.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0,
+        &CreateWindowAux::default()).unwrap().check().unwrap();
+    let (observer, _) = x11rb::connect(None).unwrap();
+    let mask = EventMask::FOCUS_CHANGE | EventMask::KEY_PRESS | EventMask::KEY_RELEASE;
+    observer.change_window_attributes(window, &ChangeWindowAttributesAux::default().event_mask(mask))
+        .unwrap().check().unwrap();
+
+    let (sender, _) = x11rb::connect(None).unwrap();
+    send_shortcut(&sender, root, window, 56).unwrap();
+    let events = |conn: &x11rb::rust_connection::RustConnection| {
+        conn.get_input_focus().unwrap().reply().unwrap();
+        std::iter::from_fn(|| conn.poll_for_event().unwrap()).map(|e| e.response_type()).collect::<Vec<_>>()
+    };
+    assert!(events(&observer).is_empty());
+    assert_eq!(events(&owner), [FOCUS_IN_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, FOCUS_OUT_EVENT]);
 }
