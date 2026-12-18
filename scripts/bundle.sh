@@ -2,17 +2,19 @@
 # Builds build/MediaOverlay.app.
 #   --run        launch it afterwards
 #   --universal  Apple silicon + Intel (what releases ship)
+#   --prebuilt-universal  combine CI artifacts under build/slices/<target>/
 #   --zip        also write build/MediaOverlay.zip for a release
 # VERSION=1.2.3 sets the version shown in Finder.
 # MOLTENVK=path/to/libMoltenVK.dylib bundles that MoltenVK instead of the pinned release.
 set -e
 cd "$(dirname "$0")/.."
 
-RUN=0; UNIVERSAL=0; ZIP=0
+RUN=0; UNIVERSAL=0; PREBUILT=0; ZIP=0
 for arg in "$@"; do
   case "$arg" in
     --run) RUN=1 ;;
     --universal) UNIVERSAL=1 ;;
+    --prebuilt-universal) UNIVERSAL=1; PREBUILT=1 ;;
     --zip) ZIP=1 ;;
     *) echo "unknown option: $arg" >&2; exit 1 ;;
   esac
@@ -26,17 +28,27 @@ export MACOSX_DEPLOYMENT_TARGET=15.0
 build() { cargo build --locked --release -p media-overlay -p mediaremote-bridge "$@"; }
 
 if [ "$UNIVERSAL" = 1 ]; then
-  for t in aarch64-apple-darwin x86_64-apple-darwin; do
-    rustup target list --installed 2>/dev/null | grep -qx "$t" || rustup target add "$t"
-    build --target "$t"
-  done
+  if [ "$PREBUILT" = 1 ]; then
+    arm=build/slices/aarch64-apple-darwin
+    intel=build/slices/x86_64-apple-darwin
+  else
+    for t in aarch64-apple-darwin x86_64-apple-darwin; do
+      rustup target list --installed 2>/dev/null | grep -qx "$t" || rustup target add "$t"
+      build --target "$t"
+    done
+    arm=target/aarch64-apple-darwin/release
+    intel=target/x86_64-apple-darwin/release
+  fi
   mkdir -p build/universal
-  lipo -create -output build/universal/MediaOverlay \
-    target/aarch64-apple-darwin/release/MediaOverlay target/x86_64-apple-darwin/release/MediaOverlay
+  lipo -create -output build/universal/MediaOverlay "$arm/MediaOverlay" "$intel/MediaOverlay"
   lipo -create -output build/universal/MediaRemoteBridge.dylib \
-    target/aarch64-apple-darwin/release/libmediaremote_bridge.dylib target/x86_64-apple-darwin/release/libmediaremote_bridge.dylib
+    "$arm/libmediaremote_bridge.dylib" "$intel/libmediaremote_bridge.dylib"
+  # Artifact downloads discard executable permissions.
+  chmod +x build/universal/MediaOverlay
   BIN=build/universal/MediaOverlay
   BRIDGE=build/universal/MediaRemoteBridge.dylib
+  lipo "$BIN" -verify_arch arm64 x86_64
+  lipo "$BRIDGE" -verify_arch arm64 x86_64
 else
   build
   BIN=target/release/MediaOverlay
