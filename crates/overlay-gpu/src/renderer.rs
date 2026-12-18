@@ -151,6 +151,9 @@ pub struct Renderer {
     surface_failed: bool,
     last_crop: Option<IRect>,
     slots: Vec<Slot>,
+    /// One free DMA-BUF from the previous crop size, for alternating sizes.
+    #[cfg(target_os = "linux")]
+    spare: Option<Slot>,
     slots_for: Option<(u32, u32, Output)>,
     /// Output images of an earlier size that the consumer still holds: kept (with their memory and file
     /// descriptor) until it lets go.
@@ -199,6 +202,8 @@ impl Renderer {
             surface_failed: false,
             last_crop: None,
             slots: Vec::new(),
+            #[cfg(target_os = "linux")]
+            spare: None,
             slots_for: None,
             retired: Vec::new(),
             readback: None,
@@ -262,14 +267,6 @@ impl Renderer {
         let t0 = std::time::Instant::now();
         let (scale, w, h) = pixels(size.width, size.height, if scale.is_finite() && scale > 0.0 { scale } else { 1.0 });
         self.retired.retain(|s| s.busy.load(Ordering::Acquire));
-        // Avoid recording when GTK still owns the entire pool.
-        #[cfg(target_os = "linux")]
-        if matches!(output, Output::Dmabuf(_)) && self.slots.len() >= MAX_SLOTS
-            && self.slots_for.as_ref().is_some_and(|(_, _, kind)| kind == output)
-            && self.slots.iter().all(|s| s.busy.load(Ordering::Acquire))
-        {
-            return Ok(None);
-        }
         if self.scene_scale.replace(scale).is_some_and(|old| old != scale) {
             // Let go before allocating at the new scale. Holding both sets through
             // recording can double the attachment cost during a continuous resize.
@@ -302,6 +299,8 @@ impl Renderer {
         self.layers.retain(|_, l| l.seen);
         let changed = print != self.last_print || self.slots_for.as_ref().is_none_or(|(_, _, kind)| kind != output);
         if !changed && rec.steps.len() == mark.steps {
+            #[cfg(target_os = "linux")]
+            self.spare.take();
             return Ok(None);
         }
         let has_mesh = placements.iter().any(|p| p.geometry.is_some());
@@ -461,8 +460,24 @@ impl Renderer {
 
     /// A free output image for a `w × h` frame.
     fn slot(&mut self, w: u32, h: u32, output: &Output) -> Result<Option<Slot>, String> {
-        if self.slots_for.as_ref().is_none_or(|(width, height, kind)| (*width, *height, kind) != (w, h, output)) {
+        // Check capacity only after projection. Even when every current image
+        // is busy, a resize or a different crop can use a different pool.
+        let changed = self.slots_for.as_ref().is_none_or(|(width, height, kind)| (*width, *height, kind) != (w, h, output));
+        #[cfg(target_os = "linux")]
+        let reuse = self.spare.take().filter(|s| (s.tex.width, s.tex.height) == (w, h));
+        if changed {
+            #[cfg(target_os = "linux")]
+            let alternating = matches!(output, Output::Dmabuf(_)) && self.last_crop.is_some()
+                && self.slots_for.as_ref().is_some_and(|(_, _, kind)| kind == output);
+            #[cfg(target_os = "linux")]
+            if alternating {
+                self.spare = self.slots.iter().find(|s| !s.busy.load(Ordering::Acquire)).cloned();
+            }
             self.retired.extend(self.slots.drain(..).filter(|s| s.busy.load(Ordering::Acquire)));
+            #[cfg(target_os = "linux")]
+            if alternating {
+                self.slots.extend(reuse);
+            }
             self.slots_for = Some((w, h, output.clone()));
             // A new kind of output shows the next frame whatever it is.
             self.last_print = 0;
@@ -1175,4 +1190,37 @@ fn dmabuf_motion_reuses_released_slots_and_respects_held_frames() {
     assert!(Arc::ptr_eq(&released, &next.release.0));
     drop(next);
     assert!(draw(&mut r, 550.).is_none());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn dmabuf_pool_follows_resizes_and_reuses_alternating_crops() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::{Color, Path};
+
+    let mut r = Renderer::new().unwrap();
+    let modifiers = r.dmabuf_modifiers();
+    if modifiers.is_empty() { return }
+    let output = Output::Dmabuf(modifiers);
+    let mut draw = |width, layer_width, height| {
+        r.show_next_frame();
+        let frame = r.frame(Size::new(width, 360.), 1., &output, |c| {
+            let bounds = Rect::new(0., 0., layer_width, height);
+            c.layer(&LayerSpec::new("resizing", bounds), &mut |canvas| {
+                overlay_draw::canvas::fill(canvas, &Path::rect(bounds), Color::rgb(1., 0., 0.));
+            });
+            true
+        }).unwrap();
+        let Some(Presented::Dmabuf(f)) = frame else { panic!("blocked at {width} with layer {layer_width}") };
+        f
+    };
+    let held: Vec<_> = (0..MAX_SLOTS).map(|_| draw(660., 660., 360.)).collect();
+    assert_eq!(draw(720., 720., 360.).width, 720);
+    drop(held);
+    let small = draw(660., 48., 48.).release.0.clone();
+    let large = draw(660., 260., 48.).release.0.clone();
+    for _ in 0..3 {
+        assert!(Arc::ptr_eq(&small, &draw(660., 48., 48.).release.0));
+        assert!(Arc::ptr_eq(&large, &draw(660., 260., 48.).release.0));
+    }
 }
