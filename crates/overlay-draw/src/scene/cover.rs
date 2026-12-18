@@ -1,7 +1,7 @@
 //! The cover printed on the record: the track's artwork, or a warm, grainy default in the spirit of a film-score CD.
 
-use std::rc::Rc;
-use std::sync::OnceLock;
+use std::cell::OnceCell;
+use std::sync::{Arc, OnceLock};
 
 use overlay_core::geom::Rect;
 use overlay_core::media::{Artwork, TrackInfo};
@@ -11,14 +11,18 @@ use crate::canvas::{Canvas, Image};
 use crate::paint::{FillRule, Path};
 use crate::scene::Lru;
 
-/// The artwork as pixels, decoded once and kept on the `Artwork`.
+/// Derived pixels expire with the artwork, even if the next track uses another style.
+pub(super) struct Cover {
+    pub source: Image,
+    pub printed: OnceCell<Image>,
+}
+
+pub(super) fn decoded(art: &Artwork) -> Option<&Cover> {
+    art.decode_once(|bytes| Image::decode(bytes).map(|source| Cover { source, printed: OnceCell::new() })).as_ref()
+}
+
 pub fn artwork_image(art: &Artwork) -> Option<Image> {
-    if let Some(any) = art.decoded.borrow().as_ref() {
-        return any.downcast_ref::<Option<Image>>().cloned().flatten();
-    }
-    let img = Image::decode(&art.data);
-    *art.decoded.borrow_mut() = Some(Rc::new(img.clone()));
-    img
+    decoded(art).map(|cover| cover.source.clone())
 }
 
 /// The track's cover, when it has one that decodes.
@@ -29,7 +33,7 @@ pub fn cover_image(info: &TrackInfo) -> Option<Image> {
 /// Names the track's cover for keys of what is drawn from it (0 for none). Not its address: once a cover
 /// is let go, the next one can land at the same address.
 pub fn art_id(info: &TrackInfo) -> u64 {
-    cover_image(info).map_or(0, |img| img.id)
+    info.artwork.as_deref().and_then(decoded).map_or(0, |cover| cover.source.id)
 }
 
 /// Draws the cover scaled to fill `rect` (cropping the long side), like `.resizable().scaledToFill()`.
@@ -110,7 +114,12 @@ pub fn grain_image(w: f64, h: f64, scale: f64) -> Image {
 
 /// A copy of `img` with SwiftUI's `.saturation(s)` and `.contrast(k)` applied (for printing covers on the disc).
 pub fn adjusted(img: &Image, saturation: f64, contrast: f64) -> Image {
-    let mut out = img.pixels.to_vec();
+    adjusted_owned(img.clone(), saturation, contrast)
+}
+
+/// Reuse the allocation when the input was freshly box-filtered.
+pub(super) fn adjusted_owned(img: Image, saturation: f64, contrast: f64) -> Image {
+    let mut out = Arc::unwrap_or_clone(img.pixels).into_owned();
     for px in out.as_chunks_mut::<4>().0.iter_mut() {
         let a = px[3] as f64 / 255.0;
         if a <= 0.0 {

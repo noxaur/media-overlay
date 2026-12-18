@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,22 +8,28 @@ pub fn epoch_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-/// Cover art as encoded image bytes. The presentation layer decodes it once and keeps the result in `decoded`.
+/// One shared cover, first encoded and then owned by the presentation layer.
 pub struct Artwork {
-    pub data: Vec<u8>,
-    /// Whatever the presentation layer made from `data` (decoded pixels, a native image).
-    pub decoded: RefCell<Option<Rc<dyn Any>>>,
+    encoded: Cell<Vec<u8>>,
+    decoded: OnceCell<Box<dyn Any>>,
 }
 
 impl Artwork {
     pub fn new(data: Vec<u8>) -> Rc<Artwork> {
-        Rc::new(Artwork { data, decoded: RefCell::new(None) })
+        Rc::new(Artwork { encoded: Cell::new(data), decoded: OnceCell::new() })
+    }
+
+    /// Release the encoded allocation on first use. The renderer uses one result
+    /// type for the artwork's lifetime, including a cached failure for bad bytes.
+    pub fn decode_once<T: 'static>(&self, decode: impl FnOnce(&[u8]) -> T) -> &T {
+        self.decoded.get_or_init(|| Box::new(decode(&self.encoded.take())))
+            .downcast_ref().expect("artwork decoded with inconsistent types")
     }
 }
 
 impl std::fmt::Debug for Artwork {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Artwork({} bytes)", self.data.len())
+        f.debug_struct("Artwork").field("decoded", &self.decoded.get().is_some()).finish()
     }
 }
 
@@ -216,6 +222,18 @@ impl MediaController for NullMedia {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoding_releases_encoded_storage_and_remembers_failure() {
+        let art = Artwork::new(vec![42; 1024]);
+        let other = art.clone();
+        assert_eq!(art.decode_once(|bytes| {
+            assert_eq!(bytes.len(), 1024);
+            None::<u8>
+        }), &None);
+        assert_eq!(art.encoded.take().capacity(), 0);
+        assert_eq!(other.decode_once::<Option<u8>>(|_| panic!("decoded twice")), &None);
+    }
 
     #[test]
     fn refresh_tracks_cover_identity_and_builtin_art_switches() {

@@ -7,9 +7,7 @@
 //! warps and animates it. The shaders live in `overlay-gpu/shaders/dream/`; `styles.rs` and those are
 //! generated together from `docs/error-textures/dream.js`, so edit that and run `build.mjs`.
 
-use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock};
 
 use overlay_core::geom::{pt, Point};
 
@@ -52,35 +50,42 @@ pub fn state(id: &str) -> Option<&'static DreamState> {
     STATES.iter().find(|s| s.id == id)
 }
 
-/// The record for a style in a state, decoded once and kept.
-pub fn record(style: &str, state: &str) -> Option<Image> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, String), Image>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (style.to_string(), state.to_string());
-    if let Some(img) = cache.lock().unwrap().get(&key) {
-        return Some(img.clone());
+/// Two 512² records cover both sides of a transition. Promote the current
+/// record on hits so an incoming state never evicts the one still fading out.
+pub fn record(style_id: &str, state_id: &str) -> Option<Image> {
+    static CACHE: Lru<(&str, &str), Image> = Lru::new(2);
+    let key = (style(style_id)?.id, state(state_id)?.id);
+    if let Some(img) = CACHE.get(&key) {
+        return Some(img);
     }
-    let img = Image::decode(styles::raster(style, state)?)?;
-    cache.lock().unwrap().insert(key, img.clone());
+    let img = Image::decode(styles::raster(key.0, key.1)?)?;
+    CACHE.put(key, img.clone());
     Some(img)
 }
 
 /// Two records side by side, the way the shader reads a transition from one to the other. Kept for the
 /// pair last asked for, so a transition builds it once.
+static ATLAS: Lru<(&str, &str, &str), Image> = Lru::new(1);
+
+/// The disc may be hidden for the last frame of a transition, or the
+/// next visible frame may show music without drawing any pressing.
+pub(super) fn begin_frame(record: overlay_core::trouble::RecordState, time: f64) {
+    if record.now.is_none() || record.before.is_none() || record.progress(time) >= 1.0 {
+        ATLAS.clear();
+    }
+}
+
 fn pair(a: &Image, b: &Image) -> Image {
-    static LAST: Lru<(u64, u64), Image> = Lru::new(1);
-    LAST.get_or((a.id, b.id), || {
-        let (w, h) = (a.width.max(b.width), a.height.max(b.height));
-        let mut px = vec![0u8; (w * 2 * h * 4) as usize];
-        for (img, x0) in [(a, 0), (b, w)] {
-            for y in 0..img.height.min(h) {
-                let src = &img.pixels[(y * img.width * 4) as usize..((y + 1) * img.width * 4) as usize];
-                let at = ((y * w * 2 + x0) * 4) as usize;
-                px[at..at + src.len()].copy_from_slice(src);
-            }
+    let (w, h) = (a.width.max(b.width), a.height.max(b.height));
+    let mut px = vec![0u8; (w * 2 * h * 4) as usize];
+    for (img, x0) in [(a, 0), (b, w)] {
+        for y in 0..img.height.min(h) {
+            let src = &img.pixels[(y * img.width * 4) as usize..((y + 1) * img.width * 4) as usize];
+            let at = ((y * w * 2 + x0) * 4) as usize;
+            px[at..at + src.len()].copy_from_slice(src);
         }
-        Image::from_premultiplied(w * 2, h, px)
-    })
+    }
+    Image::from_premultiplied(w * 2, h, px)
 }
 
 /// One record as a style's shader draws it.
@@ -123,17 +128,28 @@ impl Pressing {
     }
 }
 
+fn pressing_image(p: &Pressing) -> Option<(Image, bool)> {
+    // Look up the finished atlas first. A second pressing in the same
+    // scene can displace a source record while the transition is running.
+    if let Some(from) = p.from.filter(|f| f.id != p.state.id && p.mix < 1.0) {
+        let key = (p.style.id, from.id, p.state.id);
+        if let Some(img) = ATLAS.get(&key) {
+            return Some((img, true));
+        }
+        if let Some(a) = record(p.style.id, from.id) {
+            let b = record(p.style.id, p.state.id)?;
+            let img = pair(&a, &b);
+            ATLAS.put(key, img.clone());
+            return Some((img, true));
+        }
+    }
+    Some((record(p.style.id, p.state.id)?, false))
+}
+
 /// Draws `p` as a disc of `radius` around `center`. Nothing is drawn when its record is missing.
 pub fn draw_pressing(c: &mut dyn Canvas, p: &Pressing, center: Point, radius: f64) {
     let Some(index) = STYLES.iter().position(|s| s.id == p.style.id) else { return };
-    let Some(to) = record(p.style.id, p.state.id) else { return };
-    // From the very first frame of a change (mix 0 shows the old record), until it's done.
-    let changing = p.from.filter(|f| f.id != p.state.id && p.mix < 1.0);
-    let (image, atlas) = match changing.and_then(|f| record(p.style.id, f.id)) {
-        // The shader runs from its first record to its second, so the old state goes first.
-        Some(from) => (pair(&from, &to), true),
-        None => (to, false),
-    };
+    let Some((image, atlas)) = pressing_image(p) else { return };
     let f = |v: f64| v as f32;
     let material = DreamMaterial {
         style: index,
@@ -301,4 +317,47 @@ pub fn draw_shown(c: &mut dyn Canvas, shown: &[Shown], center: Point, radius: f6
         draw_pressing(c, &s.pressing, center, radius);
         c.restore();
     }
+}
+
+#[test]
+fn transitions_reuse_both_records_and_release_old_pixels() {
+    use std::sync::Arc;
+
+    let mut history: Vec<std::sync::Weak<_>> = Vec::new();
+    for style in STYLES.iter().take(3).cycle().take(6) {
+        let mut p = Pressing { state: &STATES[1], from: Some(&STATES[0]), ..Pressing::new(style) };
+        let (atlas, paired) = pressing_image(&p).unwrap();
+        assert!(paired);
+        let a = record(style.id, STATES[0].id).unwrap();
+        let b = record(style.id, STATES[1].id).unwrap();
+        assert_ne!(a.id, b.id);
+        for frame in 0..30 {
+            p.mix = frame as f64 / 30.0;
+            assert_eq!(pressing_image(&p).unwrap().0.id, atlas.id);
+        }
+        assert!(history.iter().all(|old| old.upgrade().is_none()));
+        history.extend([Arc::downgrade(&a.pixels), Arc::downgrade(&b.pixels)]);
+        let pixels = Arc::downgrade(&atlas.pixels);
+        drop(atlas);
+        p.mix = 1.0;
+        let (current, paired) = pressing_image(&p).unwrap();
+        assert!(!paired);
+        assert_eq!(current.id, b.id);
+        begin_frame(overlay_core::trouble::RecordState::MUSIC, 1.0);
+        assert!(pixels.upgrade().is_none());
+    }
+    let transition = Pressing { state: &STATES[1], from: Some(&STATES[0]), ..Pressing::new(&STYLES[0]) };
+    let steady = Pressing::new(&STYLES[1]);
+    let atlas = pressing_image(&transition).unwrap().0;
+    let other = pressing_image(&steady).unwrap().0;
+    for _ in 0..30 {
+        assert_eq!(pressing_image(&transition).unwrap().0.id, atlas.id);
+        assert_eq!(pressing_image(&steady).unwrap().0.id, other.id);
+    }
+    let pixels = Arc::downgrade(&atlas.pixels);
+    drop(atlas);
+    // Compact before the transition finishes, then return straight to music.
+    begin_frame(overlay_core::trouble::RecordState::MUSIC, 2.0);
+    assert!(pixels.upgrade().is_none());
+    assert!(record("missing", "playing").is_none());
 }

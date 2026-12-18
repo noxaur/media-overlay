@@ -39,7 +39,7 @@ pub(crate) fn snap(v: f64, per: f64) -> u64 {
     (v * per).round() as i64 as u64
 }
 
-/// A few kept results (a cover adjusted, a grain), the oldest dropped first.
+/// A few kept results (a cover adjusted, a grain), least recently used first.
 pub(crate) struct Lru<K, V> {
     cap: usize,
     items: Mutex<Vec<(K, V)>>,
@@ -51,12 +51,21 @@ impl<K: PartialEq, V: Clone> Lru<K, V> {
     }
 
     pub fn get(&self, key: &K) -> Option<V> {
-        self.items.lock().unwrap().iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        let mut items = self.items.lock().unwrap();
+        let i = items.iter().rposition(|(k, _)| k == key)?;
+        items[i..].rotate_left(1);
+        Some(items.last().unwrap().1.clone())
+    }
+
+    pub fn clear(&self) {
+        self.items.lock().unwrap().clear();
     }
 
     pub fn put(&self, key: K, v: V) {
         let mut items = self.items.lock().unwrap();
-        if items.len() >= self.cap {
+        if let Some(i) = items.iter().position(|(k, _)| k == &key) {
+            items.remove(i);
+        } else if items.len() >= self.cap {
             items.remove(0);
         }
         items.push((key, v));
@@ -73,6 +82,7 @@ impl<K: PartialEq, V: Clone> Lru<K, V> {
 
 /// Draws one frame of the overlay window (`size` is `metrics::WINDOW_WIDTH` × `WINDOW_HEIGHT`) as layers, back to front.
 pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
+    dream::begin_frame(m.record, m.t);
     let d = metrics::DISC_DIAMETER;
     let r = d / 2.0;
     let center = pt(size.width / 2.0, size.height / 2.0);
