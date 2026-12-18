@@ -138,7 +138,7 @@ impl LayerSurface {
         self.st.paint();
         let n = self.st.frames.get().wrapping_add(1);
         self.st.frames.set(n);
-        if n % REGION_EVERY == 0 {
+        if n.is_multiple_of(REGION_EVERY) {
             self.st.apply_region(false);
         }
     }
