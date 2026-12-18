@@ -186,7 +186,6 @@ pub fn draw_printed_label(c: &mut dyn Canvas, info: &TrackInfo, d: f64, picture_
         Some(img) => c.draw_image(&img, Rect::new(-d / 2.0, -d / 2.0, d, d)),
         None => {
             draw_print(c, info, d, picture_diameter);
-            // colorMultiply
             c.set_blend_mode(BlendMode::Multiply);
             fill(c, &circle(0.0, 0.0, d / 2.0), tint);
         }

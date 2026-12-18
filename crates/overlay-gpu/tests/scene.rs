@@ -19,8 +19,7 @@ fn model(vinyl: bool) -> Model {
     for _ in 0..30 {
         m.tick(1.0 / 60.0, Vector::ZERO, None, None);
     }
-    // The model lights the record from the real sky, here and now, so the picture would depend on when and
-    // where the test runs. Pin it to when the references were made: night in Oslo (any night looks alike).
+    // Match the reference lighting in Oslo at night.
     m.place = Place::for_zone("Europe/Oslo", 3600);
     m.light = Lighting::at(REFERENCE_EPOCH, &m.place);
     m
@@ -51,16 +50,12 @@ fn the_overlay_matches_the_reference_and_idles() {
         let gpu = frame(&mut r, &m).expect("a first frame");
         let want = common::reference(if vinyl { "scene-vinyl" } else { "scene-cd" }, &gpu);
         let (mean, ..) = common::compare(&gpu, &want, 24);
-        // The reference flattened tilted layers where the GPU places them with true perspective, so edges
-        // move a little, and the label's text is set in whatever the system font is; on average the
-        // pictures agree to well under one level.
+        // Perspective and system font differences shift some reference edges.
         assert!(mean < 1.0, "vinyl {vinyl}: mean difference {mean:.3}");
         assert!(frame(&mut r, &m).is_none(), "vinyl {vinyl}: an unchanged frame produced a picture");
     }
 }
 
-/// Draws the overlay's layers in one batch at 2x and waits: every visible layer in order, with pixels for
-/// those that changed.
 fn layers(r: &mut Renderer, m: &Model, size: Size) -> Vec<DrawnLayer> {
     let mut batch = r.batch();
     batch.set_scale(2.0);
@@ -73,8 +68,6 @@ fn layers(r: &mut Renderer, m: &Model, size: Size) -> Vec<DrawnLayer> {
     visible.into_iter().map(|spec| DrawnLayer { image: latest.remove(spec.id), spec }).collect()
 }
 
-/// For a system that composites the layers itself: each layer's pixels, drawn in one batch, are what
-/// `render_image` draws for it on its own, and a frame that changes nothing hands back no pixels at all.
 #[test]
 fn layers_are_handed_over_once_and_match() {
     let mut r = common::renderer();
@@ -100,7 +93,6 @@ fn layers_are_handed_over_once_and_match() {
     }
 }
 
-/// Draws one layer of a scene with `render_image`, the way a layer's contents are drawn.
 struct Only<'a> {
     id: &'static str,
     r: &'a mut Renderer,
@@ -120,8 +112,7 @@ impl overlay_draw::Compositor for Only<'_> {
     }
 }
 
-/// Sends a batch of these layers, each a dot of its colour, at 2x. Returns whether the batch could draw (the GPU
-/// was free) and how many layers it handed over.
+/// Returns whether the GPU accepted the batch and how many layers it delivered.
 fn send(r: &mut Renderer, layers: &[(&LayerSpec, Color)]) -> (bool, usize) {
     let mut batch = r.batch();
     batch.set_scale(2.0);
@@ -132,14 +123,11 @@ fn send(r: &mut Renderer, layers: &[(&LayerSpec, Color)]) -> (bool, usize) {
     (drew, batch.submit().unwrap().len())
 }
 
-/// The middle pixel of a layer's picture.
 fn centre(img: &Image) -> [u8; 4] {
     let i = ((img.height / 2 * img.width + img.width / 2) * 4) as usize;
     [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2], img.pixels[i + 3]]
 }
 
-/// A batch is submitted without waiting. While it is on the GPU a new batch draws nothing, and what changed
-/// meanwhile is drawn by the first batch after it; pixels are handed over once, whoever finished the work.
 #[test]
 fn batches_run_without_waiting_and_lose_nothing() {
     let mut r = common::renderer();
@@ -147,11 +135,9 @@ fn batches_run_without_waiting_and_lose_nothing() {
     let (a, b) = (spec("a"), spec("b"));
     let (red, green, blue, white) = (Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 1.0, 0.0), Color::rgb(0.0, 0.0, 1.0), Color::WHITE);
 
-    // Both drawn, and submitted: nothing is waited for.
     assert_eq!(send(&mut r, &[(&a, red), (&b, blue)]), (true, 2));
 
-    // Straight away, while it may still be on the GPU: "a" changes. If the GPU is still busy, nothing is
-    // drawn now; either way the change must come through.
+    // If the first fence is still pending, retry the change after collection.
     let (drew, _) = send(&mut r, &[(&a, green), (&b, blue)]);
     let mut got: Vec<(&str, [u8; 4])> = Vec::new();
     let mut collect = |r: &mut Renderer| {
@@ -161,11 +147,9 @@ fn batches_run_without_waiting_and_lose_nothing() {
     };
     collect(&mut r);
     if !drew {
-        // The change waits for the next batch, which now has the GPU to itself.
         assert!(send(&mut r, &[(&a, green), (&b, blue)]).0);
         collect(&mut r);
     }
-    // "b" drawn once; "a" last handed over green.
     assert_eq!(got.iter().filter(|(id, _)| *id == "b").count(), 1, "{got:?}");
     assert_eq!(got.iter().rev().find(|(id, _)| *id == "a").unwrap().1, [0, 255, 0, 255], "{got:?}");
 
@@ -182,8 +166,6 @@ fn batches_run_without_waiting_and_lose_nothing() {
     assert_eq!(centre(after[0].image.as_ref().unwrap()), [255, 255, 255, 255]);
 }
 
-/// Frames sent without waiting come out as the waited-for ones do; a frame that changes nothing isn't
-/// sent; and a change made while the GPU is still busy comes through with the next frame sent.
 #[test]
 fn frames_sent_without_waiting_match_and_lose_nothing() {
     let size = window_size();
@@ -210,8 +192,7 @@ fn frames_sent_without_waiting_match_and_lose_nothing() {
     assert!(!send(&mut r, &m), "an unchanged frame was sent");
     assert!(r.presented(true).unwrap().is_none());
 
-    // Changed twice in a row: the second may find the GPU busy and not be sent, but once the GPU is free
-    // the latest scene is what is drawn.
+    // A busy GPU may skip the intermediate frame.
     let mut a = model(true);
     a.disc_angle += 0.5;
     let mut b = model(true);
@@ -228,7 +209,6 @@ fn frames_sent_without_waiting_match_and_lose_nothing() {
     assert!(mean == 0.0 && max == 0, "b: mean {mean:.3}, max {max}");
 }
 
-/// A composited frame and a view's layer can go in one batch: both come out, as they do on their own.
 #[test]
 fn a_batch_carries_a_frame_and_views_together() {
     let size = window_size();
@@ -466,7 +446,7 @@ fn surface_differences(first: &overlay_gpu::SurfaceFrame, expected: &Image) -> u
         for y in 0..s.height() {
             let row = std::slice::from_raw_parts(ptr.add(y * s.bytes_per_row()), s.width() * 4);
             let start = ((y + region.y as usize) * expected.width as usize + region.x as usize) * 4;
-            for (out, &[b, g, r, a]) in pixels[start..].chunks_exact_mut(4).zip(row.as_chunks::<4>().0) {
+            for (out, &[b, g, r, a]) in pixels[start..].as_chunks_mut::<4>().0.iter_mut().zip(row.as_chunks::<4>().0) {
                 out.copy_from_slice(&[r, g, b, a]);
             }
         }
@@ -676,7 +656,6 @@ fn the_flat_key_row_repaints_only_when_its_keys_change_or_turn() {
     let bed = |drawn: Vec<DrawnLayer>| drawn.into_iter().find(|l| l.spec.id == "deck-keybed").unwrap();
     let first = bed(layers(&mut r, &m, size));
     assert!(first.image.is_some());
-    // Unchanged keys are not drawn again.
     assert!(bed(layers(&mut r, &m, size)).image.is_none());
     // The legends turn against the cabinet to stay upright, so a turned deck repaints its row.
     m.deck_angle.x += 0.3;

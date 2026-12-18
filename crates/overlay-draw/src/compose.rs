@@ -265,8 +265,6 @@ impl Compositor for FlatCompositor<'_> {
     }
 }
 
-// MARK: interactive views
-
 /// Pointer input for a `View`, in its own coordinates (points, origin top left, y down).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ViewEvent {

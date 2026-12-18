@@ -17,7 +17,6 @@ pub enum Trouble {
     TapFailed,
     /// There is no output device to listen to.
     NoOutput,
-    /// Anything else.
     Unknown,
 }
 
@@ -51,7 +50,7 @@ pub const DEAF_SECONDS: f64 = 6.0;
 /// The error record the model settled on: what it shows, what it showed before, and since when (model time).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RecordState {
-    /// The state shown, or None for the music itself.
+    /// None displays the music without a warning.
     pub now: Option<&'static str>,
     pub before: Option<&'static str>,
     pub since: f64,

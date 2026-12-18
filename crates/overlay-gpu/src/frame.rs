@@ -82,7 +82,6 @@ impl Data {
         self.words.clear();
     }
 
-    /// Appends floats as words.
     pub fn words_f(&mut self, vs: &[f32]) {
         self.words.extend(vs.iter().map(|v| v.to_bits()));
     }

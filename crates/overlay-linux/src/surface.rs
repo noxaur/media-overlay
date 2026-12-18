@@ -144,8 +144,6 @@ impl LayerSurface {
     }
 }
 
-// MARK: OverlaySurface
-
 impl OverlaySurface for LayerSurface {
     fn set_input(&self, input: InputRef) {
         *self.st.input.borrow_mut() = Some(input);
@@ -213,8 +211,6 @@ impl OverlaySurface for LayerSurface {
         self.st.area.set_cursor_from_name(Some(if c == PointerCursor::Grabbing { "grabbing" } else { "default" }));
     }
 }
-
-// MARK: click-through
 
 impl State {
     fn window_size(&self) -> Size {
@@ -333,8 +329,6 @@ impl State {
     }
 }
 
-// MARK: monitors
-
 /// Keeps the overlay on screen when monitors go away: when the compositor closes its surface, and when GDK
 /// loses a monitor (gtk4-layer-shell 1.3+ no longer reports the close), the window is mapped again a moment
 /// later, once the new layout has settled.
@@ -362,12 +356,9 @@ fn watch_monitors(st: &Rc<State>) {
     }
 }
 
-// MARK: input
-
 fn install_input(st: &Rc<State>) {
     let area = &st.area;
 
-    // Primary button: press, drag, release.
     let drag = gtk4::GestureDrag::new();
     drag.set_button(1);
     let start = Rc::new(Cell::new(Point::ZERO));
@@ -401,7 +392,6 @@ fn install_input(st: &Rc<State>) {
     });
     area.add_controller(drag);
 
-    // Secondary button: the context menu.
     let click = gtk4::GestureClick::new();
     click.set_button(3);
     let w = Rc::downgrade(st);
@@ -423,7 +413,6 @@ fn install_input(st: &Rc<State>) {
     });
     area.add_controller(motion);
 
-    // Wheel and touchpad.
     let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
     let w = Rc::downgrade(st);
     scroll.connect_scroll(move |c, dx, dy| {
@@ -458,8 +447,6 @@ pub fn key(keyval: gdk::Key) -> Option<KeyPress> {
         other => other.to_unicode().filter(|c| !c.is_control()).map(|c| KeyPress::Character(c.to_string())),
     }
 }
-
-// MARK: context menu
 
 fn show_menu(st: &Rc<State>, x: f64, y: f64) {
     // Asked with no borrow of ours held; the entries run later.

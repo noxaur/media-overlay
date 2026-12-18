@@ -12,6 +12,12 @@ pub struct FilePreferences {
     values: RefCell<BTreeMap<String, serde_json::Value>>,
 }
 
+impl Default for FilePreferences {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FilePreferences {
     /// The file for this process's environment.
     pub fn new() -> FilePreferences {

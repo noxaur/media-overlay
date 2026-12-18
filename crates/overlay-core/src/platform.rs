@@ -13,8 +13,6 @@ use crate::audio::{AudioSource, OutputVolume};
 use crate::geom::{Point, Rect, Size};
 use crate::media::MediaController;
 
-// MARK: capabilities
-
 /// What the system lets the app do. The core reads this to decide which ways of docking exist,
 /// instead of asking which operating system it is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +65,6 @@ impl fmt::Display for PlatformCapabilities {
         f.write_str(&lines.join("\n"))
     }
 }
-
-// MARK: preferences
 
 pub trait PreferenceStore {
     /// The stored value, or None when nothing was ever set.
@@ -149,8 +145,6 @@ impl PlatformKind {
     pub const CURRENT: PlatformKind = PlatformKind::Linux;
 }
 
-// MARK: displays
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Display {
     pub frame: Rect,
@@ -159,8 +153,6 @@ pub struct Display {
     /// Bottom edge of the menu bar or top panel, when the display has one.
     pub menu_bar_bottom: Option<f64>,
 }
-
-// MARK: input
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointerEvent {
@@ -212,8 +204,6 @@ pub fn with_input<R>(input: &Option<InputRef>, f: impl FnOnce(&mut dyn OverlayIn
     Some(f(&mut *h))
 }
 
-// MARK: menus
-
 pub type Action = Rc<dyn Fn()>;
 
 #[derive(Clone)]
@@ -255,7 +245,6 @@ impl MenuEntry {
         MenuEntry { title: String::new(), kind: MenuKind::Separator, shortcut: None, checked: false }
     }
 
-    /// Runs the row's action, if it has one.
     pub fn activate(&self) {
         if let MenuKind::Action(a) = &self.kind {
             a()
@@ -272,8 +261,6 @@ impl fmt::Debug for MenuEntry {
         }
     }
 }
-
-// MARK: windows
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceLevel {

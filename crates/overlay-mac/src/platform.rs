@@ -43,6 +43,12 @@ pub struct MacPlatform {
     clock: RefCell<Option<FrameClock>>,
 }
 
+impl Default for MacPlatform {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MacPlatform {
     pub fn new() -> MacPlatform {
         MacPlatform {
@@ -225,8 +231,6 @@ impl Platform for MacPlatform {
     }
 }
 
-// MARK: preferences
-
 /// Booleans in the app's own defaults domain, under the same keys the Swift version used.
 struct UserDefaultsPreferences;
 
@@ -261,8 +265,6 @@ impl PreferenceStore for UserDefaultsPreferences {
     }
 }
 
-// MARK: click monitor
-
 /// A global mouse-down monitor that lasts as long as this object.
 struct ClickMonitor(Retained<AnyObject>);
 
@@ -272,8 +274,6 @@ impl Drop for ClickMonitor {
         unsafe { NSEvent::removeMonitor(&self.0) };
     }
 }
-
-// MARK: frame clock
 
 /// A screen link can animate the status item even while the window is hidden.
 /// Common modes keep it running during menu tracking.

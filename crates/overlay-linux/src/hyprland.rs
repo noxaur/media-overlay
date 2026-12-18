@@ -282,9 +282,7 @@ mod tests {
         let s = space();
         // Tucked past DP-2's right edge, the centre is 128 px into DP-1: the surface stays on DP-2.
         assert_eq!(s.monitor_for(pt(2176.0, 500.0), Some("DP-2"), 160.0).unwrap().name, "DP-2");
-        // Dragged well onto DP-1, it moves over.
         assert_eq!(s.monitor_for(pt(2400.0, 500.0), Some("DP-2"), 160.0).unwrap().name, "DP-1");
-        // With no current monitor, the one under the centre.
         assert_eq!(s.monitor_for(pt(2176.0, 500.0), None, 160.0).unwrap().name, "DP-1");
     }
 

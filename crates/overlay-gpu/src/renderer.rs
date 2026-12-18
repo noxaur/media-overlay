@@ -44,7 +44,6 @@ pub enum Output {
     Dmabuf(Vec<u64>),
 }
 
-/// A finished frame.
 pub enum Presented {
     /// Premultiplied RGBA, rows top to bottom.
     Pixels(Image),
@@ -54,12 +53,10 @@ pub enum Presented {
     Dmabuf(crate::dmabuf::DmabufFrame),
 }
 
-/// A kept layer.
 struct Layer {
     painted: Option<IRect>,
     tex: Rc<Texture>,
     key: Option<u64>,
-    /// The hash of what was drawn.
     print: u64,
     /// Points wide and high, and pixels per point, the texture was drawn for.
     drawn_for: (f64, f64, f64),

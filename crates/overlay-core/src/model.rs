@@ -126,7 +126,6 @@ pub struct Model {
     pub t: f64,
     pub info: TrackInfo,
 
-    // Lighting
     pub light: Lighting,
     pub day_cycle_preview: bool,
     preview_clock: f64,
@@ -143,7 +142,6 @@ pub struct Model {
     /// Radians, clockwise.
     pub disc_angle: f64,
 
-    // Interaction state, written by the controller.
     pub hand_on: bool,
     pub hover_amount: Spring,
     pub dock: Dock,
@@ -172,7 +170,6 @@ pub struct Model {
     /// Stash tab control being held (`tab_layout::Item` raw values).
     pub pressed_button: Option<i32>,
 
-    // The vinyl turntable (see `turntable`).
     pub vinyl: bool,
     /// The cover printed across the whole record, not just the label.
     pub picture_disc: bool,
@@ -400,7 +397,6 @@ impl Model {
         }
         if has_track {
             self.had_player = player;
-            // Whatever went away before, something is playing now.
             self.lost_track_at = -1e9;
         }
         self.had_track = has_track;

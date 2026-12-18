@@ -56,6 +56,12 @@ pub struct SystemVolume {
     tools: Option<(Sender<f64>, Thread)>,
 }
 
+impl Default for SystemVolume {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SystemVolume {
     /// Without a tool to ask, the knob is drawn without a level.
     pub fn new() -> SystemVolume {

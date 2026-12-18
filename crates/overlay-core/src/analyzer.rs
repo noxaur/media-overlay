@@ -33,6 +33,12 @@ pub struct Analyzer {
     pub onset: f32,
 }
 
+impl Default for Analyzer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Analyzer {
     pub const BAND_COUNT: usize = 40;
     pub const WAVE_COUNT: usize = 192;

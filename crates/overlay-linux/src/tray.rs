@@ -410,7 +410,6 @@ mod tests {
             let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
             let us = gio::DBusConnection::for_address_sync(&address, flags, None, gio::Cancellable::NONE).unwrap();
 
-            // A stand-in watcher.
             let registered: Rc<RefCell<Vec<String>>> = Rc::default();
             let node = gio::DBusNodeInfo::for_xml(
                 "<node><interface name='org.kde.StatusNotifierWatcher'><method name='RegisterStatusNotifierItem'>\
@@ -461,7 +460,6 @@ mod tests {
             assert_eq!(props[2].1["label"].get::<String>().unwrap(), "Vinyl");
             assert_eq!(props[2].1["toggle-state"].get::<i32>(), Some(1));
 
-            // Clicks and the menu come back as events, in order.
             call(&us, &name, "/MenuBar", menu, "Event", (props[3].0, "clicked", 0i32.to_variant(), 0u32).to_variant());
             call(&us, &name, "/StatusNotifierItem", item, "Activate", (10i32, 20i32).to_variant());
             call(&us, &name, "/StatusNotifierItem", item, "SecondaryActivate", (0i32, 0i32).to_variant());
@@ -474,7 +472,6 @@ mod tests {
             assert!(mainloop::spin_until(Duration::from_secs(3), || events.borrow().len() >= 3));
             assert_eq!(*events.borrow(), [Event::Menu(3), Event::Activate(10, 20), Event::SecondaryActivate]);
 
-            // What the main loop pushes is what the host reads next.
             let h = handle.borrow().clone().expect("served");
             let done = Rc::new(Cell::new(false));
             let d = done.clone();

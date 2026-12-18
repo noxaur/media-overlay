@@ -65,7 +65,6 @@ impl MacStatusPanel {
         MacStatusPanel { panel, view, size, hiding: Rc::new(Cell::new(false)) }
     }
 
-    /// Redraws the card if it is on screen.
     pub fn redraw(&self) {
         if self.panel.isVisible() {
             self.view.redraw();

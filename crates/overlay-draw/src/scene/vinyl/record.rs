@@ -140,7 +140,6 @@ pub fn draw_part(c: &mut dyn Canvas, m: &Model, n: Vec3, part: Part) {
             stroke(c, &circle(0.0, 0.0, pr - 0.4), 0.8, rim);
             stroke(c, &circle(0.0, 0.0, pr + 0.15), 0.5, black(0.55));
             c.restore();
-            // The record's own shadow on the platter.
             c.fill_blurred(&annulus(0.0, 0.0, rz - 0.4, rz + 1.2), black(0.6), 0.9);
             // Edge of the record, seen as you tilt it.
             fill(c, &circle(-n.x * 2.5, n.y * 2.5, rz), gray(0.13));
@@ -185,7 +184,6 @@ pub fn draw_part(c: &mut dyn Canvas, m: &Model, n: Vec3, part: Part) {
                 }
             }
             stroke(c, &lead, 0.24, white(0.16));
-            // The label, and a few specks of dust that ride along.
             draw_printed_label(c, &m.info, label_d, m.picture_disc.then_some(D), tint);
             draw_dust(c, r);
         }

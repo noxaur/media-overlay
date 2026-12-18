@@ -451,7 +451,6 @@ impl Gpu {
         }
     }
 
-    /// A set for one texture under `sampler`.
     pub(crate) fn texture_set(&self, view: vk::ImageView, sampler: SamplerKind) -> Result<vk::DescriptorSet, String> {
         unsafe {
             let layouts = [self.set1_layout];

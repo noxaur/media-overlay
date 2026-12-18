@@ -55,6 +55,12 @@ pub struct ProcessTapAudio {
     listener: RcBlock<dyn Fn(u32, NonNull<AudioObjectPropertyAddress>)>,
 }
 
+impl Default for ProcessTapAudio {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProcessTapAudio {
     pub fn new() -> ProcessTapAudio {
         let shared = Arc::new(Shared {

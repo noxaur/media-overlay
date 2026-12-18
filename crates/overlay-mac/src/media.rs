@@ -59,6 +59,12 @@ pub struct MediaRemoteMedia {
     post_access: Cell<Option<(std::time::Instant, bool)>>,
 }
 
+impl Default for MediaRemoteMedia {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MediaRemoteMedia {
     pub fn new() -> MediaRemoteMedia {
         let media = Self::disconnected();

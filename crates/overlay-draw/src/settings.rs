@@ -115,7 +115,6 @@ impl SettingsView {
             reset_text_w: Cell::new(68.0),
             cached: RefCell::new(None),
         };
-        // Start at rest, showing the flags as they are.
         v.sync();
         v
     }
@@ -157,8 +156,6 @@ impl SettingsView {
         }
         (lay.any_changed && lay.reset_all_frame.contains(p)).then_some(Hit::ResetAll)
     }
-
-    // MARK: layout
 
     /// Everything the layout depends on, folded to a number: each flag's state and the width of "Reset all".
     fn flag_state(&self) -> u64 {
@@ -257,8 +254,6 @@ impl SettingsView {
         }
     }
 
-    // MARK: animation state
-
     /// Points the animations at what the flags say now.
     fn sync(&mut self) {
         let lay = self.layout();
@@ -337,7 +332,6 @@ impl View for SettingsView {
         paper(c, &pal, Rect::new(6.0, 6.0, WIDTH - 12.0, height - 13.0));
         self.studio.draw(c, &pal, height, self.now, &self.press);
 
-        // Heading.
         let base = sketch::hand_baseline(lay.heading_top, 26.0);
         sketch::lettering(c, "Settings", &Font::hand(26.0), pt(PAD_X, base), pal.ink);
         fill(c, &sketch::underline(lay.underline, 3), pal.marker);
@@ -389,7 +383,6 @@ impl View for SettingsView {
 
             let anim = &self.rows[r.flag.id];
 
-            // The reset loop pops in and out with the flag changing.
             let vis = anim.reset.sample(self.now) as f64;
             if vis > 0.01 {
                 let centre = r.reset.center();
@@ -412,7 +405,6 @@ impl View for SettingsView {
             c.restore();
         }
 
-        // Reset all.
         let b = lay.reset_all;
         let s = self.press_scale(Hit::ResetAll);
         let centre = lay.reset_all_frame.center();
@@ -443,7 +435,6 @@ impl View for SettingsView {
                     self.studio.slide(i, p.x);
                     return Response::redraw();
                 }
-                // Dragging off a button lets go of it, like SwiftUI's.
                 let inside = self.down.is_some() && self.hit_test(p) == self.down;
                 self.press_to(if inside { self.down } else { None });
             }
@@ -501,7 +492,6 @@ fn draw_toggle(c: &mut dyn Canvas, pal: &Palette, on: bool, seed: u64, hatch: f6
     let outline = sketch::sketch_box(frame, h / 2.0, seed.wrapping_add(on as u64), 0.8, 2);
     stroke(c, &outline, 1.4, pal.ink.opacity(if on { 1.0 } else { 0.7 }));
 
-    // The record, rolling as it goes.
     c.save();
     c.translate(frame.x + 4.0 + knob * travel + k / 2.0, 0.0);
     c.rotate(knob * travel / (k / 2.0));
@@ -510,7 +500,6 @@ fn draw_toggle(c: &mut dyn Canvas, pal: &Palette, on: bool, seed: u64, hatch: f6
     stroke(c, &Path::circle(pt(0.0, 0.0), r - 3.5), 0.7, pal.paper.opacity(0.18));
     let label: Color = if on { pal.marker } else { pal.paper.opacity(0.85) };
     fill(c, &Path::circle(pt(0.0, 0.0), r - 6.2), label);
-    // A mark on the label, so you can see it roll.
     fill(c, &Path::rounded_rect(Rect::new(-0.6, -2.6 - 1.5, 1.2, 3.0), 0.6, false), pal.ink.opacity(0.8));
     fill(c, &Path::circle(pt(0.0, 0.0), 0.8), pal.ink);
     c.restore();

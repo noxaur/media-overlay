@@ -58,8 +58,6 @@ impl Deck {
         self.angle += dt * Self::OMEGA * self.spin.x;
     }
 
-    // MARK: hand on the record
-
     pub fn grab(&mut self) {
         self.scrubbing = true;
         self.scrub_time = self.media.elapsed();
@@ -91,8 +89,6 @@ impl Deck {
         self.scrubbing = false;
         self.media.seek(self.scrub_time);
     }
-
-    // MARK: transport
 
     pub fn toggle_play(&self) {
         self.media.toggle()

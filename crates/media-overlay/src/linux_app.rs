@@ -63,8 +63,6 @@ pub fn main() {
     run_overlay(platform);
 }
 
-// MARK: scenes
-
 /// Writes a render to `path`, or says why it couldn't and ends the process.
 fn write_or_exit(path: &str, result: Result<(), String>) {
     if let Err(e) = result {
@@ -110,8 +108,6 @@ fn render_card(path: &str) {
         }),
     );
 }
-
-// MARK: overlay
 
 impl TrayContent for Icon {
     fn tooltip(&self) -> (String, String) {
@@ -238,8 +234,6 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
     drop(controller);
 }
 
-// MARK: capabilities
-
 fn report(platform: &Rc<LinuxPlatform>) {
     println!("Media Overlay on {}\n", platform.desktop);
     println!("The desktop allows:\n{}\n", indent(&platform.desktop.allowed().to_string()));
@@ -275,8 +269,6 @@ fn report(platform: &Rc<LinuxPlatform>) {
 fn indent(text: &str) -> String {
     text.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n")
 }
-
-// MARK: terminal
 
 fn run_in_terminal(platform: &Rc<LinuxPlatform>) {
     report(platform);

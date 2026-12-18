@@ -6,8 +6,6 @@
 use overlay_core::geom::{pt, Point, Rect};
 use overlay_core::Vec3;
 
-// MARK: colour
-
 /// Straight (not premultiplied) sRGB with alpha, each 0...1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
@@ -78,8 +76,6 @@ impl Color {
         Color::rgba(m(self.r, o.r), m(self.g, o.g), m(self.b, o.b), m(self.a, o.a))
     }
 }
-
-// MARK: gradients
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stop {
@@ -285,8 +281,6 @@ pub fn circle(cx: f64, cy: f64, r: f64) -> Path {
     Path::circle(pt(cx, cy), r)
 }
 
-// MARK: blending
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlendMode {
     Normal,
@@ -348,8 +342,6 @@ pub struct Shadow {
     pub color: Color,
 }
 
-// MARK: affine transforms
-
 /// `x' = a·x + c·y + tx`, `y' = b·x + d·y + ty` (CGAffineTransform's layout).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Affine {
@@ -407,8 +399,6 @@ impl Affine {
         Some(Affine { a, b, c, d, tx: -(self.tx * a + self.ty * c), ty: -(self.tx * b + self.ty * d) })
     }
 }
-
-// MARK: paths
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathEl {
@@ -562,8 +552,6 @@ impl Path {
                 .collect(),
         }
     }
-
-    // Shorthands.
 
     pub fn circle(c: Point, r: f64) -> Path {
         std::mem::take(Path::new().add_circle(c, r))

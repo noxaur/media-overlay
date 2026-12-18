@@ -18,6 +18,12 @@ use crate::platform::LinuxPlatform;
 /// in the middle of its fade did exactly that). So every window here is one of these, and goes with its owner.
 pub struct OwnedWindow(gtk4::Window);
 
+impl Default for OwnedWindow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl OwnedWindow {
     pub fn new() -> OwnedWindow {
         let window = gtk4::Window::new();

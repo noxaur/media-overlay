@@ -283,8 +283,7 @@ mod tests {
 
     #[test]
     fn row_masks_include_both_directions_and_all_32_bits() {
-        let mut data = Data::default();
-        data.segs = vec![[0., 22., 1., 23.]; 33];
+        let mut data = Data { segs: vec![[0., 22., 1., 23.]; 33], ..Data::default() };
         data.segs[0] = [0., 21.5, 1., 20.];
         data.segs[31] = [0., 20.75, 1., 22.25];
         data.cells.push(CellRec { seg_off: 0, seg_count: 32, backdrop: NONE, rows: NONE });

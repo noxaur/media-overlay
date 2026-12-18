@@ -75,8 +75,6 @@ impl Palette {
     }
 }
 
-// MARK: font metrics
-
 /// Excalifont's line box (hhea ascent 886, descent 374 per 1000), for laying text out without a canvas.
 pub const HAND_ASCENT: f64 = 0.886;
 const HAND_LINE: f64 = 1.265;
@@ -90,8 +88,6 @@ pub fn hand_line_height(size: f64) -> f64 {
 pub fn hand_baseline(top: f64, size: f64) -> f64 {
     top + HAND_ASCENT * size
 }
-
-// MARK: outlines
 
 /// A rounded rectangle traced by hand, as points along the line.
 pub fn outline(rect: Rect, radius: f64, seed: u64, wobble: f64) -> Vec<Point> {
@@ -261,8 +257,6 @@ pub fn reset_glyph(rect: Rect) -> Path {
     p.line_to(pt(tip.x - r * 0.08, tip.y - r * 0.62));
     p
 }
-
-// MARK: animation
 
 /// SwiftUI's `.easeOut`: the cubic Bézier (0, 0) (0.58, 1) (1, 1).
 pub fn ease_out(u: f64) -> f64 {

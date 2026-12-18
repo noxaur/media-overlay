@@ -171,7 +171,6 @@ pub trait Canvas {
     /// Backing pixels per point (2 on Retina), for detail that should match the screen.
     fn pixel_scale(&self) -> f64;
 
-    // Conveniences.
 
     fn translate(&mut self, x: f64, y: f64) {
         self.concat(Affine::translate(x, y))

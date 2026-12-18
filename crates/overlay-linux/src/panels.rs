@@ -19,8 +19,6 @@ pub const CARD_NAMESPACE: &str = "media-overlay-card";
 const SETTINGS_NAMESPACE: &str = "media-overlay-settings";
 const CATCHER_NAMESPACE: &str = "media-overlay-catcher";
 
-// MARK: the card
-
 pub struct CardPanel {
     platform: Weak<LinuxPlatform>,
     window: OwnedWindow,
@@ -81,7 +79,6 @@ impl CardPanel {
                 return glib::ControlFlow::Break;
             }
             let t = (start.elapsed().as_secs_f64() / seconds).min(1.0);
-            // Ease out going in, ease in going out.
             let e = if to > from { 1.0 - (1.0 - t).powi(2) } else { t * t };
             me.window.set_opacity(from + (to - from) * e);
             if t >= 1.0 {
@@ -148,8 +145,6 @@ impl StatusPanel for SharedCard {
         });
     }
 }
-
-// MARK: click-away
 
 /// A transparent surface over the monitor (below the bar, so the tray icon still gets its clicks) that
 /// reports a click anywhere on it.
@@ -229,8 +224,6 @@ impl Drop for ClickAwayToken {
         });
     }
 }
-
-// MARK: settings
 
 /// The settings page: centred on the screen that has focus, above everything, closed with Esc or its corner button.
 pub struct SettingsWindow {

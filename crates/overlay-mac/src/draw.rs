@@ -219,7 +219,6 @@ fn pump<F: FnOnce(&mut dyn Compositor)>(overlay: Option<(f64, F)>) -> Option<Pre
 
 fn recover_views() {
     if LOST.with(|l| l.replace(false)) {
-        // A new renderer: every view is drawn again.
         VIEWS.with(|v| {
             let mut v = v.borrow_mut();
             v.dirty = v.by_id.keys().copied().collect();
@@ -250,14 +249,14 @@ fn show_overlay(frame: Option<Presented>) {
 }
 
 fn schedule_poll() {
-    if !POLL_QUEUED.with(|q| q.replace(true)) {
-        if !with(|r| Ok(r.notify_when_ready(|| dispatch2::DispatchQueue::main().exec_async(poll)))).unwrap_or(false) {
-            on_main_after(POLL, poll);
-        }
+    if POLL_QUEUED.with(|q| q.replace(true)) {
+        return;
+    }
+    if !with(|r| Ok(r.notify_when_ready(|| dispatch2::DispatchQueue::main().exec_async(poll)))).unwrap_or(false) {
+        on_main_after(POLL, poll);
     }
 }
 
-/// Looks in on the batch on the GPU: hands over what it finished, and draws whatever waited for it.
 fn poll() {
     POLL_QUEUED.with(|q| q.set(false));
     pump_views();

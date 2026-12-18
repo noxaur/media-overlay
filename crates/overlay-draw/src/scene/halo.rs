@@ -216,7 +216,6 @@ fn compute(m: &Model, k: usize, c: Point, r: f64, pts: &mut Vec<Point>, hw: &mut
         let s6 = z6.mul(p6).1;
         let sw = z3.mul(pw).1;
 
-        // Mirror lookup.
         let pp = p0 + dp * i as f64;
         let frac = pp - pp.floor();
         let mirrored = (frac * 2.0 - 1.0).abs();

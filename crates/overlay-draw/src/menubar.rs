@@ -17,8 +17,6 @@ use overlay_core::tuning::{ENERGY, SPACING, WEIGHT, WOBBLE};
 /// The status item's view, `metrics::MENUBAR_ITEM_WIDTH` × 22 points.
 pub const ICON_SIZE: Size = Size::new(28.0, 22.0);
 
-// MARK: icon
-
 /// Inputs that change the icon between host redraws. The host owns appearance and scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IconState {
@@ -110,8 +108,6 @@ pub fn draw_icon(c: &mut dyn Canvas, m: &Model, size: Size, dark: bool) {
         c.end_layer();
     }
 }
-
-// MARK: panel
 
 /// Model inputs for the card. Pointer events and the card's own animations
 /// can also request a draw while these are unchanged.
@@ -304,7 +300,6 @@ impl MenubarPanel {
         let deck = &m.deck;
         let has_track = deck.media.has_track();
 
-        // Title and artist, centred in their 36 pt band.
         let title = if has_track { m.info.title.as_str() } else { "Nothing playing" };
         let sub = if has_track {
             Some(if m.info.artist.is_empty() { deck.media.app_name() } else { Some(m.info.artist.clone()) }).flatten()
@@ -331,7 +326,6 @@ impl MenubarPanel {
 
         self.draw_seek(c, m, &g, primary, secondary, has_track);
 
-        // Transport and corner buttons.
         let playing = deck.is_playing();
         let dead = if has_track { 1.0 } else { 0.35 };
         self.button(c, Btn::Back, dead, |c, at| symbol(c, Sym::Backward, at, 15.0, primary));
@@ -404,7 +398,6 @@ impl MenubarPanel {
             ViewEvent::Drag(p) => {
                 match self.down {
                     Some(Btn::Seek) => self.scrub_to(p.x, m),
-                    // Dragging off a button lets go of it.
                     Some(b) => self.press_to(if Self::rect_of(b).contains(p) { Some(b) } else { None }),
                     None => {}
                 }
@@ -445,8 +438,6 @@ impl MenubarPanel {
         }
     }
 }
-
-// MARK: SF Symbols, as paths
 
 #[derive(Clone, Copy)]
 enum Sym {
@@ -662,7 +653,6 @@ mod tests {
             assert!(r.min_x() >= PAD - 1e-9 && r.max_x() <= size.width - PAD + 1e-9, "{r:?}");
             assert!(r.max_y() <= size.height + 6.0, "{r:?}");
         }
-        // The play button is centred.
         assert!((g.play.mid_x() - size.width / 2.0).abs() < 1e-9);
     }
 
@@ -685,7 +675,6 @@ mod tests {
         let r = tap(&mut p, &mut m, g.more.center());
         let at = r.context_menu_at.expect("menu");
         assert!(g.more.contains(pt(at.x, at.y - 1.0)));
-        // It works with nothing playing, too.
         let (mut m, _) = model("Nothing playing", None);
         assert!(tap(&mut p, &mut m, g.more.center()).context_menu_at.is_some());
     }

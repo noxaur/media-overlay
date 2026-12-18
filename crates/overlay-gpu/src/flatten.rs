@@ -3,7 +3,6 @@
 use overlay_core::geom::{pt, Point};
 use overlay_draw::{Affine, Path, PathEl};
 
-/// One subpath as straight segments.
 #[derive(Clone, Debug, Default)]
 pub struct Poly {
     pub pts: Vec<Point>,
