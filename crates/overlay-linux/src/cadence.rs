@@ -48,6 +48,11 @@ impl Cadence {
 
     pub fn wake(&mut self, now: Duration) {
         self.settle_after = now + Duration::from_millis(1500);
+        if matches!(self.pace, Pace::Settled | Pace::QuietTray) {
+            // A new event cannot have affected the model before it arrived.
+            self.last_frame = None;
+            self.phase = None;
+        }
         if !self.pace.uses_display() {
             self.pace = Pace::Playback;
         }
@@ -75,7 +80,9 @@ impl Cadence {
         let hz = 1_000_000.0 / micros as f64;
         let minimum = (hz / (cap.min(120.0) * 1.001)).ceil();
         let preferred = if self.pace == Pace::Playback {
-            (hz / 60.0).round()
+            // The same tolerance around half-divisors prevents 90 Hz
+            // alternating between one and two refreshes as timings round.
+            (hz * 1.001 / 60.0).round()
         } else {
             1.0
         };
@@ -172,6 +179,33 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn fractional_ninety_hz_keeps_the_same_divider() {
+        let mut c = Cadence::default();
+        c.presented(D::ZERO);
+        for tick in 1..=90 {
+            let micros = 11111 + tick % 2;
+            let now = D::from_micros((tick * 11111) as u64);
+            assert_eq!(c.vsync(micros, now, 120.), tick % 2 == 0);
+            if tick % 2 == 0 {
+                c.presented(now);
+            }
+        }
+    }
+
+    #[test]
+    fn waking_does_not_simulate_time_before_the_event() {
+        for pace in [Pace::QuietTray, Pace::Settled] {
+            let mut c = Cadence {
+                pace,
+                ..Default::default()
+            };
+            c.presented(D::from_secs(1));
+            c.wake(D::from_millis(1120));
+            assert_eq!(c.steps(D::from_millis(1120)).collect::<Vec<_>>(), [1.12]);
         }
     }
 

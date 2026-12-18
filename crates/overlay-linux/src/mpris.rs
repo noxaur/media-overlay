@@ -219,6 +219,11 @@ impl MprisMedia {
         // shouldn't wake a settled record or rebuild the tray menu.
         let changed = s.current != before || s.clock.playing != p.playing || old.is_none_or(|mut old| {
             old.at = p.at;
+            // While playing, the model already samples the rebased position.
+            // A seek on a paused record still needs an immediate redraw.
+            if p.playing {
+                old.position = p.position;
+            }
             old != p
         });
         s.clock.playing = p.playing;
@@ -511,6 +516,22 @@ mod tests {
             assert_eq!(m.app_name().as_deref(), Some("Mpv"), "still running: the record says nothing plays, not that it went");
             m.update("mpv", None);
             assert_eq!(m.app_name(), None);
+        })
+    }
+
+    #[test]
+    fn position_reports_rebase_without_invalidating_the_spinning_tray() {
+        offline(|m| {
+            let count = Rc::new(Cell::new(0));
+            let n = count.clone();
+            m.on_change(move || n.set(n.get() + 1));
+            for i in 0..20 {
+                m.update("x", Some(Player { position: f64::from(i) / 20.0, ..player(true, "T") }));
+            }
+            assert_eq!(count.get(), 1);
+            m.update("x", Some(player(false, "T")));
+            m.update("x", Some(Player { position: 5.0, ..player(false, "T") }));
+            assert_eq!(count.get(), 3);
         })
     }
 

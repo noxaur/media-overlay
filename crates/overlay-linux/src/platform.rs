@@ -47,6 +47,7 @@ pub struct LinuxPlatform {
     space: RefCell<Option<(Instant, ScreenSpace)>>,
     cursor: Cell<Option<(Instant, Point)>>,
     cursor_still: Cell<bool>,
+    previous_pointer: Cell<Option<Point>>,
     last_seen: Cell<Option<Point>>,
     dark: Cell<Option<(Instant, bool)>>,
     settings: RefCell<Option<gio::Settings>>,
@@ -89,6 +90,7 @@ impl LinuxPlatform {
             space: RefCell::new(None),
             cursor: Cell::new(None),
             cursor_still: Cell::new(false),
+            previous_pointer: Cell::new(None),
             last_seen: Cell::new(None),
             dark: Cell::new(None),
             settings: RefCell::new(None),
@@ -451,6 +453,12 @@ impl LinuxPlatform {
             || m.arm_lift.v.abs() > 0.001);
         let mut cadence = self.cadence.borrow_mut();
         let was_active = cadence.pace.uses_display();
+        // On Hyprland the CD tilts even outside its GTK input region. Use
+        // the position already sampled by the controller, without another IPC.
+        let pointer = self.cursor.get().map(|(_, p)| p);
+        if self.previous_pointer.replace(pointer) != pointer && visible && !m.vinyl {
+            cadence.interact(now);
+        }
         cadence.update(now, visible, moving, !visible && c.menu_idle());
         let pace = cadence.pace;
         drop(cadence);
