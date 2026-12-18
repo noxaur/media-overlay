@@ -96,9 +96,23 @@ fn x11(pid: Option<u32>, send: Option<Target>) -> Option<Target> {
             root_x: 0, root_y: 0, event_x: 0, event_y: 0,
             state: KeyButMask::MOD1 | KeyButMask::SHIFT, same_screen: true,
         };
-        conn.send_event(false, window, EventMask::KEY_PRESS, key).ok()?.check().ok()?;
+        // Spotify ignores the shortcut while its Chromium view is blurred.
+        // Notify only this window, without moving the user's keyboard focus.
+        // Queue the whole sequence before checking replies so a failed key
+        // request doesn't skip the matching FocusOut.
+        let background = conn.get_input_focus().ok()?.reply().ok()?.focus != window;
+        let focus = |response_type| conn.send_event(false, window, EventMask::FOCUS_CHANGE, FocusInEvent {
+            response_type, detail: NotifyDetail::NONLINEAR, sequence: 0,
+            event: window, mode: NotifyMode::NORMAL,
+        });
+        let enter = background.then(|| focus(FOCUS_IN_EVENT)).transpose().ok()?;
+        let press = conn.send_event(false, window, EventMask::KEY_PRESS, key).ok()?;
         key.response_type = KEY_RELEASE_EVENT;
-        conn.send_event(false, window, EventMask::KEY_RELEASE, key).ok()?.check().ok()?;
+        let release = conn.send_event(false, window, EventMask::KEY_RELEASE, key).ok()?;
+        let leave = background.then(|| focus(FOCUS_OUT_EVENT)).transpose().ok()?;
+        for request in enter.into_iter().chain([press, release]).chain(leave) {
+            request.check().ok()?;
+        }
     }
     Some(Target::X11(window))
 }
