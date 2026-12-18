@@ -1,5 +1,4 @@
-//! Buffers and images. Every allocation is its own: the renderer keeps a few dozen images at most, so a
-//! sub-allocator would only add a way to get things wrong.
+//! Persistently mapped buffers and textures with dedicated Vulkan allocations.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,73 +8,112 @@ use overlay_draw::Image;
 
 use crate::device::{Gpu, SamplerKind, SAMPLER_KINDS};
 
-/// A buffer the CPU writes and the GPU reads, mapped for its whole life.
+enum Resource {
+    Buffer(vk::Buffer),
+    Image(vk::Image),
+}
+
+/// Owns a newly created resource and any memory allocated for it until construction succeeds.
+struct PendingAllocation<'a> {
+    device: &'a ash::Device,
+    resource: Resource,
+    memory: vk::DeviceMemory,
+}
+
+impl<'a> PendingAllocation<'a> {
+    fn new(device: &'a ash::Device, resource: Resource) -> Self {
+        Self { device, resource, memory: vk::DeviceMemory::null() }
+    }
+
+    fn allocate(&mut self, size: u64, memory_type: u32) -> Result<vk::DeviceMemory, vk::Result> {
+        let info = vk::MemoryAllocateInfo::default().allocation_size(size).memory_type_index(memory_type);
+        self.memory = unsafe { self.device.allocate_memory(&info, None)? };
+        Ok(self.memory)
+    }
+
+    fn commit(self) {
+        // The completed Buffer or Texture now owns both handles.
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for PendingAllocation<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            match self.resource {
+                Resource::Buffer(buffer) => self.device.destroy_buffer(buffer, None),
+                Resource::Image(image) => self.device.destroy_image(image, None),
+            }
+            // vkFreeMemory accepts VK_NULL_HANDLE before allocation succeeds.
+            self.device.free_memory(self.memory, None);
+        }
+    }
+}
+
+/// Host-coherent memory mapped for the buffer's lifetime.
 pub struct Buffer {
     gpu: Rc<Gpu>,
     pub(crate) buf: vk::Buffer,
-    mem: vk::DeviceMemory,
+    memory: vk::DeviceMemory,
     allocation: u64,
     pub(crate) size: u64,
-    ptr: *mut u8,
+    mapped: *mut u8,
 }
 
 impl Buffer {
     pub fn new(gpu: &Rc<Gpu>, size: u64, usage: vk::BufferUsageFlags) -> Result<Buffer, String> {
         let size = size.max(16);
+        let device = &gpu.device;
+        let info = vk::BufferCreateInfo::default().size(size).usage(usage).sharing_mode(vk::SharingMode::EXCLUSIVE);
         unsafe {
-            let d = &gpu.device;
-            let buf = d
-                .create_buffer(&vk::BufferCreateInfo::default().size(size).usage(usage).sharing_mode(vk::SharingMode::EXCLUSIVE), None)
-                .map_err(|e| format!("buffer: {e}"))?;
-            let req = d.get_buffer_memory_requirements(buf);
+            let buf = device.create_buffer(&info, None).map_err(|e| format!("buffer: {e}"))?;
+            let mut pending = PendingAllocation::new(device, Resource::Buffer(buf));
+            let requirements = device.get_buffer_memory_requirements(buf);
             let flags = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-            // Read back by the CPU: cached memory where there is some.
-            let cached = usage.contains(vk::BufferUsageFlags::TRANSFER_DST)
-                .then(|| gpu.memory_type(req.memory_type_bits, flags | vk::MemoryPropertyFlags::HOST_CACHED))
-                .flatten();
-            let Some(ty) = cached.or_else(|| gpu.memory_type(req.memory_type_bits, flags)) else {
-                d.destroy_buffer(buf, None);
-                return Err("no host-visible memory".into());
+            let memory_type = |flags| gpu.memory_type(requirements.memory_type_bits, flags);
+            let cached = if usage.contains(vk::BufferUsageFlags::TRANSFER_DST) {
+                memory_type(flags | vk::MemoryPropertyFlags::HOST_CACHED)
+            } else {
+                None
             };
-            let mem = match d.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ty), None) {
-                Ok(m) => m,
-                Err(e) => {
-                    d.destroy_buffer(buf, None);
-                    return Err(format!("buffer memory: {e}"));
-                }
-            };
-            d.bind_buffer_memory(buf, mem, 0).map_err(|e| e.to_string())?;
-            let ptr = d.map_memory(mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(|e| e.to_string())? as *mut u8;
-            gpu.allocations.add(req.size);
-            Ok(Buffer { allocation: req.size, gpu: gpu.clone(), buf, mem, size, ptr })
+            let index = cached.or_else(|| memory_type(flags)).ok_or("no host-visible memory")?;
+            let allocation = requirements.size;
+            let memory = pending.allocate(allocation, index).map_err(|e| format!("buffer memory: {e}"))?;
+            device.bind_buffer_memory(buf, memory, 0).map_err(|e| format!("bind buffer memory: {e}"))?;
+            let mapped = device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+                .map_err(|e| format!("map buffer memory: {e}"))?.cast();
+            gpu.allocations.add(allocation);
+            pending.commit();
+            Ok(Buffer { gpu: gpu.clone(), buf, memory, allocation, size, mapped })
         }
     }
 
     pub fn write(&self, offset: u64, bytes: &[u8]) {
-        assert!(offset + bytes.len() as u64 <= self.size);
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(offset as usize), bytes.len()) }
+        assert!(offset <= self.size && bytes.len() as u64 <= self.size - offset);
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.mapped.add(offset as usize), bytes.len()) }
     }
 
-    /// The first `w × h` RGBA pixels, as a picture.
+    /// Requires completed GPU writes to the mapped RGBA pixels.
     pub fn image(&self, w: u32, h: u32) -> Image {
-        let n = (w * h * 4) as usize;
-        assert!(n as u64 <= self.size);
-        Image::from_premultiplied(w, h, unsafe { std::slice::from_raw_parts(self.ptr, n) }.to_vec())
+        let pixels = u64::from(w) * u64::from(h);
+        assert!(pixels <= self.size / 4);
+        let n = (pixels * 4) as usize;
+        Image::from_premultiplied(w, h, unsafe { std::slice::from_raw_parts(self.mapped, n) }.to_vec())
     }
 }
 
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
-            self.gpu.device.unmap_memory(self.mem);
+            self.gpu.device.unmap_memory(self.memory);
             self.gpu.device.destroy_buffer(self.buf, None);
-            self.gpu.device.free_memory(self.mem, None);
+            self.gpu.device.free_memory(self.memory, None);
             self.gpu.allocations.remove(self.allocation);
         }
     }
 }
 
-/// How an image is made.
+/// Texture format and usage.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     #[cfg(target_os = "macos")]
@@ -94,16 +132,16 @@ pub enum Kind {
     Output,
 }
 
-/// A GPU image with a view, its layout tracked so passes can move it between uses.
+/// Image, views and current Vulkan layout.
 pub struct Texture {
     pub(crate) gpu: Rc<Gpu>,
     #[cfg(target_os = "macos")]
     pub(crate) surface: Option<objc2_core_foundation::CFRetained<objc2_io_surface::IOSurfaceRef>>,
     pub(crate) image: vk::Image,
     pub(crate) view: vk::ImageView,
-    /// Level 0 alone, to draw into (an attachment has one level); None when there is only one level.
+    /// Framebuffer attachments require a single mip level.
     level0: Option<vk::ImageView>,
-    mem: vk::DeviceMemory,
+    memory: vk::DeviceMemory,
     pub(crate) allocation: u64,
     pub width: u32,
     pub height: u32,
@@ -111,7 +149,7 @@ pub struct Texture {
     pub(crate) format: vk::Format,
     pub(crate) layout: Cell<vk::ImageLayout>,
     sets: RefCell<[Option<vk::DescriptorSet>; SAMPLER_KINDS]>,
-    /// For an exported image: the memory's file descriptor and its plane layout (see `dmabuf`).
+    /// DMA-BUF file descriptor and plane layout.
     #[cfg(target_os = "linux")]
     pub(crate) export: Option<crate::dmabuf::Export>,
 }
@@ -149,8 +187,7 @@ impl Texture {
                 | vk::ImageUsageFlags::TRANSFER_DST
                 | if kind == Kind::Picture { vk::ImageUsageFlags::empty() } else { vk::ImageUsageFlags::COLOR_ATTACHMENT },
         };
-        // Depth and MSAA color are cleared at pass start and discarded at pass end.
-        // Tile GPUs can keep them entirely on chip. Other devices use ordinary memory.
+        // Only attachments discarded after each pass may use transient tile memory.
         let transient = cfg!(target_os = "macos") && matches!(kind, Kind::Depth | Kind::Multisample)
             && gpu.memory_type(u32::MAX, vk::MemoryPropertyFlags::LAZILY_ALLOCATED).is_some();
         let usage = if transient { usage | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT } else { usage };
@@ -183,28 +220,16 @@ impl Texture {
         };
         unsafe {
             let image = gpu.device.create_image(&info, None).map_err(|e| format!("image {width}×{height}: {e}"))?;
-            let req = gpu.device.get_image_memory_requirements(image);
-            let lazy = if transient { gpu.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::LAZILY_ALLOCATED) } else { None };
-            let Some(ty) = lazy.or_else(|| gpu.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)) else {
-                gpu.device.destroy_image(image, None);
-                return Err("no device memory for an image".into());
-            };
-            let mem = match gpu.device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ty), None) {
-                Ok(m) => m,
-                Err(e) => {
-                    gpu.device.destroy_image(image, None);
-                    return Err(format!("image memory: {e}"));
-                }
-            };
-            if let Err(e) = gpu.device.bind_image_memory(image, mem, 0) {
-                gpu.device.destroy_image(image, None);
-                gpu.device.free_memory(mem, None);
-                return Err(e.to_string());
-            }
-            let tex = Texture::wrap(gpu, image, (mem, req.size), width, height, mips, format).inspect_err(|_| {
-                gpu.device.destroy_image(image, None);
-                gpu.device.free_memory(mem, None);
-            })?;
+            let mut pending = PendingAllocation::new(&gpu.device, Resource::Image(image));
+            let requirements = gpu.device.get_image_memory_requirements(image);
+            let memory_type = |flags| gpu.memory_type(requirements.memory_type_bits, flags);
+            let lazy = if transient { memory_type(vk::MemoryPropertyFlags::LAZILY_ALLOCATED) } else { None };
+            let index = lazy.or_else(|| memory_type(vk::MemoryPropertyFlags::DEVICE_LOCAL))
+                .ok_or("no device memory for an image")?;
+            let memory = pending.allocate(requirements.size, index).map_err(|e| format!("image memory: {e}"))?;
+            gpu.device.bind_image_memory(image, memory, 0).map_err(|e| format!("bind image memory: {e}"))?;
+            let tex = Texture::wrap(gpu, image, (memory, requirements.size), width, height, mips, format)?;
+            pending.commit();
             #[cfg(target_os = "macos")]
             let tex = {
                 let mut tex = tex;
@@ -215,17 +240,19 @@ impl Texture {
         }
     }
 
-    /// Takes ownership of `image` and `mem`.
+    /// # Safety
+    /// The image must be bound to the supplied memory on this device and match the
+    /// given dimensions, mip count and format. Ownership transfers only on success.
     pub(crate) unsafe fn wrap(
         gpu: &Rc<Gpu>,
         image: vk::Image,
-        (mem, allocation): (vk::DeviceMemory, u64),
+        (memory, allocation): (vk::DeviceMemory, u64),
         width: u32,
         height: u32,
         mips: u32,
         format: vk::Format,
     ) -> Result<Rc<Texture>, String> {
-        let make = |levels: u32| {
+        let create_view = |levels: u32| {
             gpu.device
                 .create_image_view(
                     &vk::ImageViewCreateInfo::default()
@@ -237,9 +264,9 @@ impl Texture {
                 )
                 .map_err(|e| format!("image view: {e}"))
         };
-        let view = make(mips)?;
+        let view = create_view(mips)?;
         let level0 = if mips > 1 {
-            Some(make(1).inspect_err(|_| gpu.device.destroy_image_view(view, None))?)
+            Some(create_view(1).inspect_err(|_| gpu.device.destroy_image_view(view, None))?)
         } else {
             None
         };
@@ -252,7 +279,7 @@ impl Texture {
             image,
             view,
             level0,
-            mem,
+            memory,
             width,
             height,
             mips,
@@ -330,14 +357,13 @@ impl Texture {
 impl Drop for Texture {
     fn drop(&mut self) {
         unsafe {
-            let sets: Vec<_> = self.sets.borrow().iter().flatten().copied().collect();
-            self.gpu.retired_sets.borrow_mut().extend(sets);
+            self.gpu.retired_sets.borrow_mut().extend(self.sets.get_mut().iter().flatten().copied());
             self.gpu.device.destroy_image_view(self.view, None);
             if let Some(v) = self.level0 {
                 self.gpu.device.destroy_image_view(v, None);
             }
             self.gpu.device.destroy_image(self.image, None);
-            self.gpu.device.free_memory(self.mem, None);
+            self.gpu.device.free_memory(self.memory, None);
             self.gpu.allocations.remove(self.allocation);
         }
     }
@@ -345,4 +371,70 @@ impl Drop for Texture {
 
 pub(crate) fn range(base: u32, count: u32) -> vk::ImageSubresourceRange {
     vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(base).level_count(count).layer_count(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::c_void;
+
+    enum Cleanup {
+        Buffer(vk::Buffer),
+        Memory(vk::DeviceMemory),
+    }
+
+    thread_local! {
+        static CLEANUP: RefCell<Vec<Cleanup>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "system" fn fail_bind(_: vk::Device, _: vk::Buffer, _: vk::DeviceMemory, _: u64) -> vk::Result {
+        vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+    }
+
+    unsafe extern "system" fn fail_map(
+        _: vk::Device, _: vk::DeviceMemory, _: u64, _: u64, _: vk::MemoryMapFlags, _: *mut *mut c_void,
+    ) -> vk::Result {
+        vk::Result::ERROR_MEMORY_MAP_FAILED
+    }
+
+    unsafe extern "system" fn destroy_buffer(_: vk::Device, buffer: vk::Buffer, _: *const vk::AllocationCallbacks<'_>) {
+        CLEANUP.with_borrow_mut(|calls| calls.push(Cleanup::Buffer(buffer)));
+    }
+
+    unsafe extern "system" fn free_memory(_: vk::Device, memory: vk::DeviceMemory, _: *const vk::AllocationCallbacks<'_>) {
+        CLEANUP.with_borrow_mut(|calls| calls.push(Cleanup::Memory(memory)));
+    }
+
+    #[test]
+    fn failed_bind_and_map_destroy_buffer_before_freeing_memory() {
+        let mut gpu = Rc::new(Gpu::new().expect("Vulkan device"));
+        let device = gpu.device.clone();
+        for stage in ["bind", "map"] {
+            let mut dispatch = device.fp_v1_0().clone();
+            if stage == "bind" {
+                dispatch.bind_buffer_memory = fail_bind;
+            } else {
+                dispatch.map_memory = fail_map;
+            }
+            dispatch.destroy_buffer = destroy_buffer;
+            dispatch.free_memory = free_memory;
+            Rc::get_mut(&mut gpu).unwrap().device = ash::Device::from_parts_1_3(
+                device.handle(), dispatch, device.fp_v1_1().clone(), device.fp_v1_2().clone(), device.fp_v1_3().clone(),
+            );
+            let error = Buffer::new(&gpu, 64, vk::BufferUsageFlags::TRANSFER_SRC).err().expect("injected failure");
+            assert!(error.starts_with(stage), "{error}");
+            let calls = CLEANUP.take();
+            let [Cleanup::Buffer(buffer), Cleanup::Memory(memory)] = calls.as_slice() else {
+                panic!("expected exactly one buffer destruction followed by one memory free after {stage}");
+            };
+            assert_ne!(*buffer, vk::Buffer::null());
+            assert_ne!(*memory, vk::DeviceMemory::null());
+            // Replay through the original dispatch table while the device is still live.
+            unsafe {
+                device.destroy_buffer(*buffer, None);
+                device.free_memory(*memory, None);
+            }
+        }
+        Rc::get_mut(&mut gpu).unwrap().device = device;
+    }
 }
