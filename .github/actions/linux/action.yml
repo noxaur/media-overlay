@@ -1,0 +1,46 @@
+name: Linux build dependencies
+description: Install GTK and the pinned gtk4-layer-shell missing from Ubuntu 24.04
+inputs:
+  test-runtime:
+    description: Install desktop utilities and Mesa lavapipe for tests and headless rendering
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      id: layer
+      with:
+        path: ${{ runner.temp }}/layer
+        key: gtk4-layer-shell-noble-${{ runner.arch }}-${{ hashFiles('.github/actions/linux/action.yml') }}
+    - shell: bash
+      env:
+        TEST_RUNTIME: ${{ inputs.test-runtime }}
+        CACHE_HIT: ${{ steps.layer.outputs.cache-hit }}
+      run: |
+        packages=(libgtk-4-dev libfontconfig-dev)
+        if [[ "$CACHE_HIT" != true ]]; then
+          packages+=(libwayland-dev wayland-protocols meson ninja-build)
+        fi
+        if [[ "$TEST_RUNTIME" == true ]]; then
+          packages+=(dbus pulseaudio-utils fontconfig mesa-vulkan-drivers libvulkan1)
+        fi
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends "${packages[@]}"
+    - if: steps.layer.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # gtk4-layer-shell v1.0.4
+        curl -fsSL --retry 3 https://github.com/wmww/gtk4-layer-shell/archive/536ff516ed68b9bb34afc4c07f942a54b2b4b03f.tar.gz |
+          tar -xz -C "$RUNNER_TEMP"
+        meson setup "$RUNNER_TEMP/build" "$RUNNER_TEMP"/gtk4-layer-shell-* \
+          --prefix="$RUNNER_TEMP/layer" --libdir=lib \
+          -Dexamples=false -Ddocs=false -Dtests=false -Dintrospection=false -Dvapi=false
+        meson install -C "$RUNNER_TEMP/build"
+    - shell: bash
+      run: |
+        echo "PKG_CONFIG_PATH=$RUNNER_TEMP/layer/lib/pkgconfig" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=$RUNNER_TEMP/layer/lib" >> "$GITHUB_ENV"
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        key: noble-${{ hashFiles('.github/actions/linux/action.yml') }}
+        cache-bin: false
