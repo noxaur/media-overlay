@@ -124,6 +124,7 @@ pub struct Model {
     pub flags: Rc<FeatureFlags>,
 
     pub t: f64,
+    mounted_drift_time: f64,
     pub info: TrackInfo,
 
     pub light: Lighting,
@@ -224,6 +225,7 @@ impl Model {
             place: Place::from_time_zone(),
             flags: Rc::new(FeatureFlags::new(Rc::new(MemoryPreferences::new()))),
             t: 0.0,
+            mounted_drift_time: 0.0,
             info,
             light: Lighting::default(),
             day_cycle_preview: false,
@@ -316,8 +318,18 @@ impl Model {
             || self.analyzer.level > 0.0001 || self.analyzer.bass > 0.0001
     }
 
+    /// Pause the reflections and scribble together while the mounted turntable is quiet.
+    pub fn drift_time(&self) -> f64 {
+        if self.vinyl && self.dock.is_mounted() { self.mounted_drift_time } else { self.t }
+    }
+
     pub fn tick(&mut self, dt: f64, edge_lean: Vector, cursor: Option<Vector>, press_point: Option<Vector>) {
         self.tick_playback(dt);
+        if !self.vinyl || !self.dock.is_mounted() {
+            self.mounted_drift_time = self.t;
+        } else if self.icon_animating() {
+            self.mounted_drift_time += dt;
+        }
         self.has_track = self.deck.media.has_track();
         self.spotify_playing = self.deck.media.is_spotify();
 
@@ -336,7 +348,7 @@ impl Model {
         }
 
         // Organic drift: slow incommensurate wobble, a little faster with the music.
-        let t = self.t;
+        let t = self.drift_time();
         let lvl = self.analyzer.level as f64 * tuning::ENERGY.get();
         let drift_x = 1.6 * (t * 0.31).sin() + 0.9 * (t * 0.73 + 1.3).sin();
         let drift_y = 1.6 * (t * 0.27 + 2.1).sin() + 0.9 * (t * 0.61 + 0.4).sin();

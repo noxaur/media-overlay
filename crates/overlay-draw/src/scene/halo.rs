@@ -154,7 +154,7 @@ fn spectrum_coordinate(x: f64, curve: &[[f64; 6]]) -> f64 {
 
 fn compute(m: &Model, k: usize, c: Point, r: f64, pts: &mut Vec<Point>, hw: &mut Vec<f64>) {
     let (weight, energy, wobble) = (WEIGHT.get(), ENERGY.get(), WOBBLE.get());
-    let t = m.t;
+    let t = m.drift_time();
     let kd = k as f64;
     let seed = kd * 1.7 + 0.3;
     let boil = (t * 10.0).floor() / 10.0;
