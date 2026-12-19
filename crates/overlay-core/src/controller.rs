@@ -188,6 +188,30 @@ impl OverlayController {
         self.hit_local(p, self.local(p - self.center()))
     }
 
+    /// Prepare one window input grid. Only the narrow area outside the disc
+    /// and within reach of the hardware needs the detailed pointer tests.
+    pub fn region_hit_test(&self) -> impl Fn(Point) -> bool + '_ {
+        let center = self.center();
+        let inverse_scale = 1.0 / self.scale();
+        let mounted = self.model.dock == Dock::Mounted && self.model.vinyl;
+        let (sin, cos) = self.model.deck_angle.x.sin_cos();
+        let disc_sq = (metrics::DISC_RADIUS * 1.18).powi(2);
+        move |p| {
+            let rel = (p - center) * inverse_scale;
+            if mounted {
+                let d = rel.dx * rel.dx + rel.dy * rel.dy;
+                // Defer the boundary to the same hypot comparison as pointer events.
+                if d < disc_sq - 0.01 {
+                    return true;
+                }
+                if d > disc_sq + 0.01 && !turntable::within_deck_bounds(rel, sin, cos) {
+                    return false;
+                }
+            }
+            self.hit_local(p, rel)
+        }
+    }
+
     fn hit_local(&self, p: Point, rel: Vector) -> bool {
         let dist = rel.length();
         let r = metrics::DISC_RADIUS;

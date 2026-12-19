@@ -206,6 +206,19 @@ pub fn hits_dial(rel: Vector, angle: f64) -> bool {
     (p.along - DIAL_ALONG).hypot(p.out - DIAL_OUT) <= DIAL_RADIUS + 2.0
 }
 
+const HEAD_RADIUS: f64 = 8.0;
+
+/// Conservative bounds in the deck frame for hits outside the mounted disc.
+/// The belt loop fits inside the disc hit radius. The keys and dial fit inside
+/// the body. Allow the whole sweep of the arm and the pulley's hit margin.
+pub(crate) fn within_deck_bounds(rel: Vector, sin: f64, cos: f64) -> bool {
+    let out = rel.dx * cos + rel.dy * sin;
+    let along = rel.dx * sin - rel.dy * cos;
+    let left = BODY_START.min(PIVOT.along - HEAD_RADIUS);
+    let right = BODY_END.max(PIVOT.along + REACH + HEAD_RADIUS).max(PULLEY_ALONG + PULLEY_RADIUS + 3.0);
+    (PIVOT.out - REACH - HEAD_RADIUS..=BODY_OUTER).contains(&out) && (left..=right).contains(&along)
+}
+
 pub fn hits_arm(rel: Vector, angle: f64, radius: f64) -> bool {
     let p = local(rel, angle);
     // Grabbing the solid shoulder should rotate the deck, never lift the hidden bearing.
@@ -218,5 +231,5 @@ pub fn hits_arm(rel: Vector, angle: f64, radius: f64) -> bool {
     let x = p.along - PIVOT.along;
     let y = p.out - PIVOT.out;
     let t = ((x * dx + y * dy) / (REACH * REACH)).clamp(0.0, 1.0);
-    (x - dx * t).hypot(y - dy * t) < if t > 0.9 { 8.0 } else { 5.0 }
+    (x - dx * t).hypot(y - dy * t) < if t > 0.9 { HEAD_RADIUS } else { 5.0 }
 }
