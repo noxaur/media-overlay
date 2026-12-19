@@ -129,10 +129,22 @@ pub(crate) fn align_to_surface(crop: IRect, full: IRect, scale: f64) -> IRect {
         let points = f64::from(n) / scale;
         points >= 1.0 && (points - points.round()).abs() < 1e-9
     }) else { return crop };
-    let down = |x| x / step * step;
-    let up = |x| down(x + step - 1);
-    let padded = IRect::new(down(crop.x0), down(crop.y0), up(crop.x1), up(crop.y1));
-    if padded.x1 <= full.x1 && padded.y1 <= full.y1 { padded } else { crop }
+    // GTK checks origin and size individually after multiplying in f32.
+    // Even an integral surface coordinate can miss a pixel (195 * 1.2f32).
+    let exact = |pixels: i32| (f64::from(pixels) / scale) as f32 * scale as f32 == pixels as f32;
+    let axis = |lo: i32, hi: i32, limit: i32| {
+        // The nearest valid origin leaves the smallest required extent.
+        // At 120%, several consecutive multiples of six can fail the f32 check.
+        let start = (0..=lo / step).rev().map(|i| i * step).find(|&n| exact(n))?;
+        let min = (hi - start + step - 1) / step;
+        let max = (limit - start) / step;
+        let width = (min..=max).map(|i| i * step).find(|&n| exact(n))?;
+        Some((start, start + width))
+    };
+    match (axis(crop.x0, crop.x1, full.x1), axis(crop.y0, crop.y1, full.y1)) {
+        (Some((x0, x1)), Some((y0, y1))) => IRect::new(x0, y0, x1, y1),
+        _ => crop,
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -154,4 +166,18 @@ fn fractional_surface_alignment_only_adds_padding() {
     // would require excessive padding.
     assert_eq!(align_to_surface(crop, crop, 1.25), crop);
     assert_eq!(align_to_surface(crop, full, 121. / 120.), crop);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offload_survives_gtk_device_rounding_at_120_percent() {
+    let crop = IRect::new(238, 54, 622, 374);
+    let aligned = align_to_surface(crop, IRect::new(0, 0, 792, 432), 1.2);
+    assert_eq!(aligned.intersect(&crop), crop);
+    assert_ne!(195.0_f32 * 1.2, 234.0);
+    for pixels in [aligned.x0, aligned.y0, aligned.width(), aligned.height()] {
+        let points = (f64::from(pixels) / 1.2) as f32;
+        assert_eq!(points.fract(), 0.);
+        assert_eq!(points * 1.2, pixels as f32);
+    }
 }

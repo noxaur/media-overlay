@@ -275,7 +275,10 @@ impl State {
     /// shown once the GPU has finished it (and only when the picture changed), by a later frame or by the
     /// renderer's poll.
     fn paint(&self) {
-        let scale = self.window.surface().map(|s| s.scale()).unwrap_or(1.0);
+        // The grab stays on the original monitor while the preview presents the frame.
+        let surface = self.preview.borrow().as_ref().and_then(|p| p.window.surface())
+            .or_else(|| self.window.surface());
+        let scale = surface.map(|s| s.scale()).unwrap_or(1.0);
         if let Some(picture) = crate::gpu::zoomed_frame(self.size, scale, self.zoom.get(), |comp| (self.scene)(comp)) {
             self.show_picture(&picture);
         }
