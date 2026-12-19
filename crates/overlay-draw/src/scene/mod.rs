@@ -168,11 +168,6 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
 
     if tab_opacity > 0.001 {
         let tab_center = pt(center.x + m.tab_offset, center.y);
-        let bounds = Rect::from_center(
-            tab_center,
-            Size::new(overlay_core::tab_layout::WIDTH + 2.0 * tab::MARGIN, overlay_core::tab_layout::HEIGHT + 2.0 * tab::MARGIN),
-        );
-        let spec = LayerSpec::new("tab", bounds).opacity(tab_opacity).key(tab::content_key(m));
-        comp.layer(&spec, &mut |c| tab::draw_tab(c, m, tab_center));
+        tab::draw_layers(comp, m, tab_center, tab_opacity);
     }
 }
