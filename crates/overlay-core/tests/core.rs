@@ -1329,3 +1329,42 @@ fn closed_menu_only_tracks_playback_until_reopened() {
     assert!(!controller.borrow().menu_idle());
     assert!(platform.pointer_reads.get() > before.0);
 }
+
+#[test]
+fn cached_input_grid_tracks_arm_and_ignores_tilt() {
+    let (controller, platform, _, _) = rig();
+    run_frames(&platform, 0., 120);
+    let mut c = controller.borrow_mut();
+    let mut cache = controller::RegionCache::default();
+    let mut previous = Vec::new();
+    let center = c.center();
+    let points: Vec<_> = (-150..150).step_by(5).flat_map(|x| {
+        (-150..150).step_by(5).map(move |y| center + vec2(x as f64 + 2.5, y as f64 + 2.5))
+    }).collect();
+    let sample = |hit: &mut dyn FnMut(Point) -> bool| points.iter().copied().map(hit).collect::<Vec<_>>();
+    c.model.vinyl = true;
+    c.model.deck_presence.x = 1.;
+    for dock in [Dock::Free, Dock::Mounted, Dock::Hidden] {
+        c.model.dock = dock;
+        for angle in [0., PI / 2., 2.7] {
+            c.model.deck_angle.x = angle;
+            for i in 0..=32 {
+                c.model.arm_travel.x = if i == 0 { turntable::REST } else { turntable::stylus(i as f64 / 32.) };
+                if let Some(grid) = cache.sample(&c, center, sample) {
+                    previous = grid;
+                }
+                assert_eq!(previous, sample(&mut c.region_hit_test()));
+                c.model.tilt_x.x += 0.2;
+                c.model.tilt_y.x -= 0.1;
+                assert!(cache.sample(&c, center, sample).is_none());
+            }
+        }
+    }
+    c.model.vinyl = false;
+    assert!(cache.sample(&c, center, sample).is_some());
+    assert!(cache.sample(&c, center + vec2(1., 0.), sample).is_some());
+    c.model.dock = Dock::Compact;
+    for _ in 0..2 {
+        assert!(cache.sample(&c, center, sample).is_some());
+    }
+}

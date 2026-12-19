@@ -13,7 +13,7 @@ pub struct Cell {
 
 /// Samples `hit(x, y)` (window pixels, y down) on a grid of `step` pixels at each cell's centre, and returns the
 /// cells it said yes to, merged into as few rectangles as it can: runs along a row, then equal runs stacked.
-pub fn sample(width: i32, height: i32, step: i32, hit: impl Fn(f64, f64) -> bool) -> Vec<Cell> {
+pub fn sample(width: i32, height: i32, step: i32, mut hit: impl FnMut(f64, f64) -> bool) -> Vec<Cell> {
     let step = step.max(1);
     // `open`: rectangles that may still grow downwards; `runs` and `next` are one row's, reused row after row.
     let (mut out, mut open, mut next): (Vec<Cell>, Vec<Cell>, Vec<Cell>) = Default::default();

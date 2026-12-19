@@ -44,7 +44,14 @@ pub fn main() {
         return;
     }
 
-    let gui = !flag("--terminal") && runtime::start();
+    // With GL explicitly selected for GTK, avoid starting a second Vulkan
+    // device just to query DMA-BUF formats. Our scene renderer uses Vulkan
+    // independently. Keep GTK's automatic selection and user overrides intact.
+    let terminal = flag("--terminal");
+    if !terminal && std::env::var("GSK_RENDERER").as_deref() == Ok("gl") && std::env::var_os("GDK_DISABLE").is_none() {
+        std::env::set_var("GDK_DISABLE", "vulkan");
+    }
+    let gui = !terminal && runtime::start();
     if gui {
         runtime::reexec_with_layer_shell_preloaded();
     }
@@ -54,7 +61,7 @@ pub fn main() {
         return;
     }
     if !gui {
-        if !flag("--terminal") {
+        if !terminal {
             println!("No Wayland or X11 display with layer-shell here, so the record plays in the terminal.\n");
         }
         run_in_terminal(&platform);

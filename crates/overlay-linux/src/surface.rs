@@ -72,6 +72,7 @@ struct State {
     popover: RefCell<Option<gtk4::Popover>>,
     /// The region last handed to GDK, so an unchanged one isn't sent again.
     applied: RefCell<Option<Vec<Rect>>>,
+    grid: RefCell<overlay_core::controller::RegionCache>,
     frames: Cell<u32>,
     window: OwnedWindow,
     area: SceneWidget,
@@ -123,6 +124,7 @@ impl LayerSurface {
             menu_open: Cell::new(false),
             popover: RefCell::new(None),
             applied: RefCell::new(None),
+            grid: RefCell::default(),
             frames: Cell::new(0),
             window,
             area,
@@ -221,6 +223,7 @@ impl OverlaySurface for LayerSurface {
             preview.window.set_default_size(size.width as i32, size.height as i32);
         }
         st.applied.borrow_mut().take();
+        st.grid.take();
     }
 
     /// `p` is the bottom-left corner in core coordinates (y up).
@@ -358,11 +361,12 @@ impl State {
     }
 
     /// What should catch clicks right now, in window pixels.
-    fn wanted_region(&self) -> Vec<Rect> {
+    fn wanted_region(&self) -> Option<Vec<Rect>> {
         let size = self.window_size();
         let (w, h) = (size.width as i32, size.height as i32);
         if self.menu_open.get() {
-            return region::whole(w, h);
+            self.grid.take();
+            return Some(region::whole(w, h));
         }
         // Keep the shape installed when the pointer leaves. Clearing it until
         // the next cursor poll loses a quick press when returning to the tab.
@@ -371,19 +375,24 @@ impl State {
                 // Borrow once for the entire grid. A reentrant show during a
                 // controller update must not replace the last region with holes.
                 let Ok(controller) = controller.try_borrow() else {
-                    return self.applied.borrow().clone().unwrap_or_default();
+                    return None;
                 };
-                let hit = controller.region_hit_test();
                 let tl = self.top_left_core();
-                region::sample(w, h, REGION_STEP, |x, y| hit(pt(tl.x + x, tl.y - y)))
+                self.grid.borrow_mut().sample(&controller, tl, |hit| {
+                    region::sample(w, h, REGION_STEP, |x, y| hit(pt(tl.x + x, tl.y - y)))
+                })
             }
             // Before the core installs the hit test, fall back to the disc.
             None if self.passes.get() => {
                 let r = self.platform.upgrade().map(|p| p.disc_hit_radius()).unwrap_or(100.0) * self.zoom.get();
                 let (cx, cy) = (size.width / 2.0, size.height / 2.0);
-                region::sample(w, h, REGION_STEP, |x, y| (x - cx).hypot(y - cy) < r)
+                self.grid.take();
+                Some(region::sample(w, h, REGION_STEP, |x, y| (x - cx).hypot(y - cy) < r))
             }
-            None => region::whole(w, h),
+            None => {
+                self.grid.take();
+                Some(region::whole(w, h))
+            }
         }
     }
 
@@ -392,7 +401,11 @@ impl State {
             log(|| "input region: no surface yet".into());
             return;
         };
-        let cells = self.wanted_region();
+        let cells = match self.wanted_region() {
+            Some(cells) => cells,
+            None if force => self.applied.borrow().clone().unwrap_or_default(),
+            None => return,
+        };
         if !force && self.applied.borrow().as_deref() == Some(cells.as_slice()) {
             return;
         }
@@ -514,7 +527,7 @@ fn install_input(st: &Rc<State>) {
             let Some(st) = w.upgrade() else { return };
             if let Some(p) = st.platform.upgrade() {
                 p.interact();
-                p.pointer_seen(pt(x, y), st.input_top_left.get());
+                p.pointer_seen(pt(x, y), st.input_top_left.get(), st.dragging.get());
             }
         }
     };

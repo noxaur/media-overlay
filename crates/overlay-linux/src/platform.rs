@@ -225,12 +225,20 @@ impl LinuxPlatform {
 
     pub(crate) fn pointer_left(&self) {
         self.last_seen.set(None);
+        self.cursor.set(None);
+        self.cursor_still.set(false);
         self.interact();
     }
 
-    pub(crate) fn pointer_seen(&self, local: Point, surface_top_left_core: Point) {
+    pub(crate) fn pointer_seen(&self, local: Point, surface_top_left_core: Point, dragging: bool) {
+        let p = pt(surface_top_left_core.x + local.x, surface_top_left_core.y - local.y);
         if self.hyprland.is_none() {
-            self.last_seen.set(Some(pt(surface_top_left_core.x + local.x, surface_top_left_core.y - local.y)));
+            self.last_seen.set(Some(p));
+        } else if !dragging {
+            // A fresh Wayland motion already gives us this frame's position.
+            // During a grab the window can move ahead of the event origin.
+            self.cursor.set(Some((Instant::now(), p)));
+            self.cursor_still.set(false);
         }
     }
 
@@ -652,6 +660,20 @@ impl Platform for LinuxPlatform {
 mod tests {
     use super::*;
     use overlay_core::{FeatureFlag, FeatureFlags};
+
+    #[test]
+    fn hover_supplies_core_coordinates_without_overwriting_drag_positions() {
+        let desktop = LinuxDesktop::detect(&Default::default(), false, &|_| false);
+        let prefs = Rc::new(FilePreferences::at(Default::default()));
+        let ipc = HyprlandIpc { socket_path: Default::default() };
+        let platform = LinuxPlatform::with(desktop, prefs, Some(ipc));
+        let top = pt(-300., 450.);
+        platform.pointer_seen(pt(60., 20.), top, false);
+        let (_, pos) = platform.cursor.get().unwrap();
+        assert_eq!(pos, pt(-240., 430.));
+        platform.pointer_seen(pt(90., 65.), top, true);
+        assert_eq!(platform.cursor.get().unwrap().1, pos);
+    }
 
     #[test]
     fn hyprland_settings_require_a_compositor_connection() {
