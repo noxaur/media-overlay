@@ -133,7 +133,7 @@ impl Gpu {
     /// without waiting. Returns the newest finished overlay picture (with its pixels per point), the views'
     /// finished pictures, whether the views were drawn (not when the GPU was busy), and whether a batch is
     /// on the GPU now.
-    fn pump(&mut self, overlay: Option<(Size, f64, Scene<'_>)>, views: &[Waiting]) -> Pumped {
+    fn pump(&mut self, overlay: Option<Scene<'_>>, views: &[Waiting]) -> Pumped {
         let mut out = Pumped::default();
         if RESHOW.with(|r| r.replace(false)) {
             self.renderer.show_next_frame();
@@ -146,8 +146,9 @@ impl Gpu {
         out.overlay = self.take(shown);
         let mut batch = self.renderer.batch();
         let mut sent = None;
-        if let Some((size, scale, scene)) = overlay {
-            match batch.frame(size, scale, &self.output, scene) {
+        if let Some(Scene { size, scale, display_scale, draw }) = overlay {
+            batch.set_dmabuf_scale(display_scale);
+            match batch.frame(size, scale, &self.output, draw) {
                 Ok(true) => sent = Some(scale),
                 Ok(false) => {}
                 Err(e) => {
@@ -313,7 +314,12 @@ pub struct Picture {
 type ShowOverlay = Box<dyn Fn(&Picture)>;
 
 /// The overlay's scene, handing its layers to a compositor (false when it couldn't draw).
-type Scene<'a> = &'a mut dyn FnMut(&mut dyn Compositor) -> bool;
+struct Scene<'a> {
+    size: Size,
+    scale: f64,
+    display_scale: f64,
+    draw: &'a mut dyn FnMut(&mut dyn Compositor) -> bool,
+}
 
 #[derive(Default)]
 struct Pumped {
@@ -372,8 +378,15 @@ pub fn set_overlay(show: impl Fn(&Picture) + 'static) {
 /// One frame of the overlay, with the views waiting to be drawn: sends it to the GPU without waiting and
 /// returns the newest finished picture of the overlay (with its pixels per point), if there is one.
 pub fn frame(size: Size, scale: f64, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Option<Picture> {
+    zoomed_frame(size, scale, 1.0, scene)
+}
+
+pub(crate) fn zoomed_frame(size: Size, display_scale: f64, zoom: f64, scene: impl FnOnce(&mut dyn Compositor) -> bool) -> Option<Picture> {
     let mut scene = Some(scene);
-    pump(Some((size, scale, &mut |c: &mut dyn Compositor| scene.take().is_some_and(|f| f(c)))))
+    pump(Some(Scene {
+        size, scale: display_scale * zoom, display_scale,
+        draw: &mut |c| scene.take().is_some_and(|f| f(c)),
+    }))
 }
 
 /// A view to draw now: its name, itself, and its size and pixels per point.
@@ -414,7 +427,7 @@ fn waiting_views() -> Vec<Waiting> {
 /// Collects what the GPU finished, then sends the overlay's frame (when given) and the waiting views as one
 /// batch. The views' pictures are handed over here; the overlay's is returned when drawing a frame, and
 /// otherwise shown through `set_overlay`.
-fn pump(overlay: Option<(Size, f64, Scene<'_>)>) -> Option<Picture> {
+fn pump(overlay: Option<Scene<'_>>) -> Option<Picture> {
     let framed = overlay.is_some();
     let views = waiting_views();
     let Some(out) = with(|g| g.pump(overlay, &views)) else {

@@ -120,3 +120,38 @@ fn moving_crop_and_attachments_cover_every_pixel_without_thrashing() {
     assert!(allocations <= 2 * (897 / STEP as usize + 1));
     assert_eq!(attachment(101, 101, capacity), 101);
 }
+
+/// Add transparent padding, never round the texture's placement or stretch its
+/// pixels. At 125% scale, for instance, five pixels are four surface units.
+#[cfg(target_os = "linux")]
+pub(crate) fn align_to_surface(crop: IRect, full: IRect, scale: f64) -> IRect {
+    let Some(step) = (1..=32).find(|&n| {
+        let points = f64::from(n) / scale;
+        points >= 1.0 && (points - points.round()).abs() < 1e-9
+    }) else { return crop };
+    let down = |x| x / step * step;
+    let up = |x| down(x + step - 1);
+    let padded = IRect::new(down(crop.x0), down(crop.y0), up(crop.x1), up(crop.y1));
+    if padded.x1 <= full.x1 && padded.y1 <= full.y1 { padded } else { crop }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fractional_surface_alignment_only_adds_padding() {
+    let full = IRect::new(0, 0, 825, 450);
+    let crop = IRect::new(238, 54, 622, 438);
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        let aligned = align_to_surface(crop, full, scale);
+        assert_eq!(aligned.intersect(&crop), crop);
+        assert_eq!(aligned.intersect(&full), aligned);
+        for n in [aligned.x0, aligned.y0, aligned.width(), aligned.height()] {
+            assert_eq!((f64::from(n) / scale).fract(), 0.);
+        }
+        assert_eq!(align_to_surface(aligned, full, scale), aligned);
+    }
+    assert_eq!(align_to_surface(crop, full, 1.25), IRect::new(235, 50, 625, 440));
+    // Leave the original frame for GTK when it cannot fit or the scale
+    // would require excessive padding.
+    assert_eq!(align_to_surface(crop, crop, 1.25), crop);
+    assert_eq!(align_to_surface(crop, full, 121. / 120.), crop);
+}

@@ -43,7 +43,7 @@ impl DragPreview {
         let area = SceneWidget::new(size.width as i32, size.height as i32);
         window.set_default_size(size.width as i32, size.height as i32);
         source.area.move_picture_to(&area);
-        window.set_child(Some(&area));
+        window.set_child(Some(&gtk4::GraphicsOffload::new(Some(&area))));
         window.connect_realize(|w| {
             if let Some(surface) = w.surface() {
                 surface.set_input_region(Some(&cairo::Region::create()));
@@ -104,7 +104,7 @@ impl LayerSurface {
         window.set_anchor(Edge::Left, true);
         window.set_default_size(size.width as i32, size.height as i32);
 
-        window.set_child(Some(&area));
+        window.set_child(Some(&gtk4::GraphicsOffload::new(Some(&area))));
         platform.attach_window(&window);
         let st = Rc::new(State {
             platform: Rc::downgrade(platform),
@@ -276,7 +276,7 @@ impl State {
     /// renderer's poll.
     fn paint(&self) {
         let scale = self.window.surface().map(|s| s.scale()).unwrap_or(1.0);
-        if let Some(picture) = crate::gpu::frame(self.size, scale * self.zoom.get(), |comp| (self.scene)(comp)) {
+        if let Some(picture) = crate::gpu::zoomed_frame(self.size, scale, self.zoom.get(), |comp| (self.scene)(comp)) {
             self.show_picture(&picture);
         }
     }
