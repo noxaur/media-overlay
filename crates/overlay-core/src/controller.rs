@@ -293,12 +293,20 @@ impl OverlayController {
             let sign = self.model.tab_side.sign();
             // Compensate for the rounded window origin too, including fractional desktop scaling.
             self.model.tab_offset = (edge - origin.x) / scale - metrics::WINDOW_WIDTH / 2.0 - sign * tab_layout::INSET;
-            if self.model.dock != Dock::Compact && self.model.dock_opacities().1 == 0.0 {
+            // The CD tab fades out before the restoring spindle crosses back over the bezel.
+            let cd_outside = !self.model.vinyl && (self.cx.x - edge) * sign >= 0.0;
+            if self.model.dock != Dock::Compact && !cd_outside && self.model.dock_opacities().1 == 0.0 {
                 self.tab_edge = None;
                 self.model.tab_offset = 0.0;
             }
         }
-        self.surface.set_origin(origin);
+        // Keep the CD on the tab's display throughout both tuck and restore.
+        let display_point = if !self.model.vinyl {
+            self.tab_point(self.center()).unwrap_or(self.center())
+        } else {
+            self.center()
+        };
+        self.surface.set_origin(origin, display_point);
     }
 
     fn deck_shown(&self) -> bool {
@@ -432,8 +440,12 @@ impl OverlayController {
     }
 
     // The CD may sit over the next monitor. Sample just inside the tab's bezel.
+    fn tab_point(&self, center: Point) -> Option<Point> {
+        Some(pt(self.tab_edge? - self.model.tab_side.sign(), center.y))
+    }
+
     fn tab_display(&self, center: Point) -> Option<Display> {
-        self.platform.display_at(pt(self.tab_edge? - self.model.tab_side.sign(), center.y))
+        self.platform.display_at(self.tab_point(center)?)
     }
 
     fn stash(&mut self, side: Side, y: f64, vf: Rect) {

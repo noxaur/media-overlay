@@ -200,27 +200,6 @@ impl ScreenSpace {
         };
         self.monitors.iter().min_by(|a, b| dist(a).total_cmp(&dist(b)))
     }
-
-    /// The monitor a layer surface centred on `center` (y down) should be on. A layer surface shows on one output
-    /// only, so stay on `current` until the centre is more than `margin` outside it: a record tucked into an
-    /// edge shared with a neighbouring monitor then stays on its own side.
-    pub fn monitor_for(&self, center: Point, current: Option<&str>, margin: f64) -> Option<&HyprMonitor> {
-        let candidate = self.monitor_containing(center);
-        let mine = current.and_then(|c| self.monitors.iter().find(|m| m.name == c));
-        match (mine, candidate) {
-            (Some(mine), Some(cand)) if cand.name != mine.name => {
-                let f = mine.logical_frame();
-                let outside = (f.min_x() - center.x).max(0.0).max(center.x - f.max_x())
-                    + (f.min_y() - center.y).max(0.0).max(center.y - f.max_y());
-                if outside > margin {
-                    Some(cand)
-                } else {
-                    Some(mine)
-                }
-            }
-            _ => candidate,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -275,15 +254,6 @@ mod tests {
     fn rotated_monitor_swaps_sides() {
         let m = HyprMonitor { transform: 1, ..HyprMonitor::new("X", 0.0, 0.0, 1920.0, 1080.0) };
         assert_eq!(m.logical_frame().size(), overlay_core::Size::new(1080.0, 1920.0));
-    }
-
-    #[test]
-    fn tucked_record_stays_on_its_monitor() {
-        let s = space();
-        // Tucked past DP-2's right edge, the centre is 128 px into DP-1: the surface stays on DP-2.
-        assert_eq!(s.monitor_for(pt(2176.0, 500.0), Some("DP-2"), 160.0).unwrap().name, "DP-2");
-        assert_eq!(s.monitor_for(pt(2400.0, 500.0), Some("DP-2"), 160.0).unwrap().name, "DP-1");
-        assert_eq!(s.monitor_for(pt(2176.0, 500.0), None, 160.0).unwrap().name, "DP-1");
     }
 
     #[test]

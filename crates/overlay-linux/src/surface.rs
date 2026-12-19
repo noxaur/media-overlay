@@ -23,12 +23,38 @@ pub type SceneFn = Box<dyn Fn(&mut dyn overlay_draw::Compositor) -> bool>;
 /// Answers whether a point (core coordinates, y up) is on the record, its deck or its tab.
 pub type HitTest = Rc<dyn Fn(Point) -> bool>;
 
-/// A record tucked into an edge shared with another monitor stays on its own until its centre is this far over.
-const MONITOR_MARGIN: f64 = 160.0;
 /// How finely the input region follows the record, and how often (every n-th frame).
 const REGION_STEP: i32 = 5;
 const REGION_EVERY: u32 = 3;
 const REGION_PLAYBACK: u32 = 15;
+
+// Changing a layer window's output remaps it and ends GTK's implicit pointer grab.
+// Leave the grabbed window in place and draw on a click-through window until release.
+struct DragPreview {
+    window: OwnedWindow,
+    area: SceneWidget,
+    monitor: RefCell<Option<String>>,
+}
+
+impl DragPreview {
+    fn new(source: &State) -> Self {
+        let window = layer_window(LinuxPlatform::LAYER_NAMESPACE, source.window.layer());
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Left, true);
+        window.set_keyboard_mode(layer_shell::KeyboardMode::None);
+        let size = source.window_size();
+        let area = SceneWidget::new(size.width as i32, size.height as i32);
+        window.set_default_size(size.width as i32, size.height as i32);
+        source.area.move_picture_to(&area);
+        window.set_child(Some(&area));
+        window.connect_realize(|w| {
+            if let Some(surface) = w.surface() {
+                surface.set_input_region(Some(&cairo::Region::create()));
+            }
+        });
+        Self { window, area, monitor: RefCell::new(None) }
+    }
+}
 
 struct State {
     platform: Weak<LinuxPlatform>,
@@ -37,6 +63,10 @@ struct State {
     input: RefCell<Option<InputRef>>,
     hit: RefCell<Option<HitTest>>,
     origin: Cell<Point>,
+    display_point: Cell<Point>,
+    input_top_left: Cell<Point>,
+    dragging: Cell<bool>,
+    preview: RefCell<Option<DragPreview>>,
     monitor: RefCell<Option<String>>,
     visible: Cell<bool>,
     passes: Cell<bool>,
@@ -86,6 +116,10 @@ impl LayerSurface {
             input: RefCell::new(None),
             hit: RefCell::new(None),
             origin: Cell::new(Point::ZERO),
+            display_point: Cell::new(Point::ZERO),
+            input_top_left: Cell::new(Point::ZERO),
+            dragging: Cell::new(false),
+            preview: RefCell::new(None),
             monitor: RefCell::new(None),
             visible: Cell::new(false),
             passes: Cell::new(false),
@@ -185,16 +219,21 @@ impl OverlaySurface for LayerSurface {
         let size = st.window_size();
         st.area.resize(size.width as i32, size.height as i32);
         st.window.set_default_size(size.width as i32, size.height as i32);
+        if let Some(preview) = st.preview.borrow().as_ref() {
+            preview.area.resize(size.width as i32, size.height as i32);
+            preview.window.set_default_size(size.width as i32, size.height as i32);
+        }
         st.applied.borrow_mut().take();
     }
 
     /// `p` is the bottom-left corner in core coordinates (y up).
-    fn set_origin(&self, p: Point) {
+    fn set_origin(&self, p: Point, display_point: Point) {
         let st = &self.st;
-        if p == st.origin.get() && st.monitor.borrow().is_some() {
+        if p == st.origin.get() && display_point == st.display_point.get() && st.monitor.borrow().is_some() {
             return;
         }
         st.origin.set(p);
+        st.display_point.set(display_point);
         st.place();
     }
 
@@ -210,6 +249,7 @@ impl OverlaySurface for LayerSurface {
     fn hide(&self) {
         let st = &self.st;
         st.visible.set(false);
+        st.end_drag();
         menu::close(&st.popover);
         st.menu_open.set(false);
         st.area.clear();
@@ -247,7 +287,9 @@ impl State {
     /// Shows a finished frame, unless the window was hidden since it was asked for.
     fn show_picture(&self, picture: &crate::gpu::Picture) {
         if self.visible.get() {
-            self.area.show_texture(&picture.texture, picture.origin, picture.scale / self.zoom.get());
+            let preview = self.preview.borrow();
+            let area = preview.as_ref().map_or(&self.area, |p| &p.area);
+            area.show_texture(&picture.texture, picture.origin, picture.scale / self.zoom.get());
         }
     }
 
@@ -255,8 +297,32 @@ impl State {
     fn place(&self) {
         let Some(platform) = self.platform.upgrade() else { return };
         // Top-left corner in the y-down layout.
-        let top_left = platform.screen_space().to_core(self.top_left_core());
-        place(&platform, &self.window, &self.monitor, top_left, self.window_size(), MONITOR_MARGIN * self.zoom.get());
+        let space = platform.screen_space();
+        let top_left = space.to_core(self.top_left_core());
+        let point = space.to_core(self.display_point.get());
+        if self.dragging.get() || self.preview.borrow().is_some() {
+            let target = space.monitor_containing(point).map(|m| m.name.as_str());
+            let mut preview = self.preview.borrow_mut();
+            // Without global pointer coordinates, keep the event origin fixed from the first
+            // movement. Compositor motion events can lag behind applied window margins.
+            let local_pointer = !platform.tracks_pointer_globally() && space.monitors.len() > 1;
+            if local_pointer || preview.is_some() || target != self.monitor.borrow().as_deref() {
+                let preview = preview.get_or_insert_with(|| DragPreview::new(self));
+                place(&platform, &preview.window, &preview.monitor, top_left, point);
+                preview.window.set_visible(true);
+                return;
+            }
+        }
+        self.input_top_left.set(self.top_left_core());
+        place(&platform, &self.window, &self.monitor, top_left, point);
+    }
+
+    fn end_drag(&self) {
+        self.dragging.set(false);
+        if let Some(preview) = self.preview.take() {
+            preview.area.move_picture_to(&self.area);
+            self.place();
+        }
     }
 
     /// Maps the window afresh on a monitor that is still there. The compositor closes a layer surface whose
@@ -335,7 +401,7 @@ impl State {
         let state = controller.current_event_state();
         let ms = controller.current_event_time();
         let location = match self.platform.upgrade() {
-            Some(p) => p.pointer_for_event(pt(x, y), self.top_left_core()),
+            Some(p) => p.pointer_for_event(pt(x, y), self.input_top_left.get()),
             None => pt(0.0, 0.0),
         };
         PointerEvent { location, timestamp: f64::from(ms) / 1000.0, alt_held: state.contains(gdk::ModifierType::ALT_MASK) }
@@ -387,6 +453,7 @@ fn install_input(st: &Rc<State>) {
     let (w, s) = (Rc::downgrade(st), start.clone());
     drag.connect_drag_begin(move |g, x, y| {
         let Some(st) = w.upgrade() else { return };
+        st.dragging.set(true);
         s.set(pt(x, y));
         log(|| format!("pointer down at {x}, {y}"));
         // Pick the control from the press event. A compositor query here can
@@ -411,6 +478,16 @@ fn install_input(st: &Rc<State>) {
         let e = st.event(g, start.get().x + dx, start.get().y + dy);
         log(|| format!("pointer up at {:?}", e.location));
         with_input(&st.input(), |h| h.pointer_up(e));
+        // GTK still uses the event's native surface while unwinding this callback.
+        st.dragging.set(false);
+        if st.preview.borrow().is_some() {
+            glib::idle_add_local_once(move || {
+                if !st.dragging.get() {
+                    st.end_drag();
+                    st.apply_region(true);
+                }
+            });
+        }
     });
     area.add_controller(drag);
 
@@ -432,7 +509,7 @@ fn install_input(st: &Rc<State>) {
             let Some(st) = w.upgrade() else { return };
             if let Some(p) = st.platform.upgrade() {
                 p.interact();
-                p.pointer_seen(pt(x, y), st.top_left_core());
+                p.pointer_seen(pt(x, y), st.input_top_left.get());
             }
         }
     };

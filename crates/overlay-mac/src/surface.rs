@@ -191,7 +191,7 @@ impl OverlaySurface for MacSurface {
         }
     }
 
-    fn set_origin(&self, p: Point) {
+    fn set_origin(&self, p: Point, _display_point: Point) {
         let origin = ns_point(p);
         if self.panel.frame().origin != origin {
             self.panel.setFrameOrigin(origin);
