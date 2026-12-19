@@ -184,8 +184,9 @@ fn bench(r: &mut Renderer, size: Size, scale: f64, mode: &str) {
         m.vinyl = true;
         m.dock = overlay_core::Dock::Mounted;
         m.stash.x = 0.;
-        // Let the deck springs and track transition settle before sampling.
-        for _ in 0..240 {
+        // The paused Spotify fixture first lifts the arm and then moves it
+        // to the groove. Even tiny changes in its transform submit a frame.
+        for _ in 0..900 {
             m.tick(1. / 60., Vector::ZERO, None, None);
         }
     }

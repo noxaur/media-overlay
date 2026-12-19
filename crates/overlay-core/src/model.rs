@@ -124,7 +124,7 @@ pub struct Model {
     pub flags: Rc<FeatureFlags>,
 
     pub t: f64,
-    mounted_drift_time: f64,
+    drift_clock: Option<f64>,
     pub info: TrackInfo,
 
     pub light: Lighting,
@@ -225,7 +225,7 @@ impl Model {
             place: Place::from_time_zone(),
             flags: Rc::new(FeatureFlags::new(Rc::new(MemoryPreferences::new()))),
             t: 0.0,
-            mounted_drift_time: 0.0,
+            drift_clock: None,
             info,
             light: Lighting::default(),
             day_cycle_preview: false,
@@ -320,15 +320,17 @@ impl Model {
 
     /// Pause the reflections and scribble together while the mounted turntable is quiet.
     pub fn drift_time(&self) -> f64 {
-        if self.vinyl && self.dock.is_mounted() { self.mounted_drift_time } else { self.t }
+        self.drift_clock.unwrap_or(self.t)
     }
 
     pub fn tick(&mut self, dt: f64, edge_lean: Vector, cursor: Option<Vector>, press_point: Option<Vector>) {
+        let previous = self.drift_time();
         self.tick_playback(dt);
-        if !self.vinyl || !self.dock.is_mounted() {
-            self.mounted_drift_time = self.t;
-        } else if self.icon_animating() {
-            self.mounted_drift_time += dt;
+        // After the first pause, resume from the held phase even on detach.
+        if self.vinyl && self.dock.is_mounted() && !self.icon_animating() {
+            self.drift_clock = Some(previous);
+        } else if let Some(clock) = &mut self.drift_clock {
+            *clock += dt;
         }
         self.has_track = self.deck.media.has_track();
         self.spotify_playing = self.deck.media.is_spotify();

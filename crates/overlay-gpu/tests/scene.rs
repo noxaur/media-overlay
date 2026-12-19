@@ -83,7 +83,12 @@ fn mounted_vinyl_ignores_drift_but_tracks_visible_changes() {
     assert!(frame(&mut r, &m).is_some(), "daylight");
     m.tick(1. / 60., Vector::ZERO, None, None);
     assert!(m.drift_time() > phase, "audio should restart the mounted animation");
+    let resumed = m.drift_time();
     m.dock = overlay_core::Dock::Free;
+    assert_eq!(m.drift_time(), resumed);
+    m.tick(1. / 60., Vector::ZERO, None, None);
+    assert_eq!(m.drift_time(), resumed + 1. / 60.);
+    m.record = overlay_core::RecordState::MUSIC;
     assert!(frame(&mut r, &m).is_some());
     m.tilt_y.x += 3.;
     assert!(frame(&mut r, &m).is_some(), "floating tilt");
