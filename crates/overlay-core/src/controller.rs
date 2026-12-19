@@ -21,6 +21,54 @@ use volume::VolumeKnob;
 
 pub type ControllerRef = Rc<RefCell<OverlayController>>;
 
+/// Reuse a sampled input grid while only the drawing or the tonearm moves.
+/// The host resets this when replacing the region or changing the grid.
+#[derive(Default)]
+pub struct RegionCache {
+    geometry: Option<RegionGeometry>,
+    travel: f64,
+    arm: Vec<(Point, bool)>,
+}
+
+#[derive(PartialEq)]
+struct RegionGeometry {
+    origin: Point,
+    center: Point,
+    scale: f64,
+    dock: Dock,
+    deck_angle: Option<f64>,
+}
+
+impl RegionCache {
+    /// Returns None when the previous grid still matches every sample.
+    pub fn sample<T>(&mut self, c: &OverlayController, origin: Point, sample: impl FnOnce(&mut dyn FnMut(Point) -> bool) -> T) -> Option<T> {
+        let m = &c.model;
+        // Tab and menu hit tests also depend on the bezel and menu state.
+        let geometry = matches!(m.dock, Dock::Free | Dock::Mounted | Dock::Hidden).then(|| RegionGeometry {
+            origin, center: c.center(), scale: c.scale(), dock: m.dock,
+            deck_angle: c.deck_shown().then_some(m.deck_angle.x),
+        });
+        let probe = c.region_probe();
+        if geometry.is_some() && self.geometry == geometry
+            && (self.travel == m.arm_travel.x || self.arm.iter().all(|&(p, was)| probe(p).0 == was))
+        {
+            self.travel = m.arm_travel.x;
+            return None;
+        }
+        self.arm.clear();
+        let result = sample(&mut |p| {
+            let (hit, movable) = probe(p);
+            if movable {
+                self.arm.push((p, hit));
+            }
+            hit
+        });
+        self.geometry = geometry;
+        self.travel = m.arm_travel.x;
+        Some(result)
+    }
+}
+
 /// Runs the frame loop and turns pointer input into window motion or platter motion.
 /// Talks to the system only through `Platform`, `OverlaySurface` and `StatusAreaItem`.
 pub struct OverlayController {
@@ -191,6 +239,12 @@ impl OverlayController {
     /// Prepare one window input grid. Only the narrow area outside the disc
     /// and within reach of the hardware needs the detailed pointer tests.
     pub fn region_hit_test(&self) -> impl Fn(Point) -> bool + '_ {
+        let probe = self.region_probe();
+        move |p| probe(p).0
+    }
+
+    // The second result marks samples that may change with arm travel alone.
+    fn region_probe(&self) -> impl Fn(Point) -> (bool, bool) + '_ {
         let center = self.center();
         let inverse_scale = 1.0 / self.scale();
         let dock = self.model.dock;
@@ -201,20 +255,20 @@ impl OverlayController {
         let disc_sq = radius * radius;
         move |p| {
             if let Some(rect) = tab {
-                return rect.contains(p);
+                return (rect.contains(p), false);
             }
             let rel = (p - center) * inverse_scale;
             if dock != Dock::Menubar {
                 let d = rel.dx * rel.dx + rel.dy * rel.dy;
                 // Defer the boundary to the same hypot comparison as pointer events.
                 if d < disc_sq - 0.01 {
-                    return true;
+                    return (true, false);
                 }
                 if d > disc_sq + 0.01 {
-                    return deck && hardware_hit(rel);
+                    return if deck { hardware_hit(rel) } else { (false, false) };
                 }
             }
-            self.hit_local(p, rel)
+            (self.hit_local(p, rel), deck)
         }
     }
 

@@ -217,7 +217,7 @@ const HEAD_RADIUS: f64 = 8.0;
 /// Prepare the hardware that extends outside the disc hit radius once per grid.
 /// In cabinet modes the disc covers the loop and the body covers the keys and dial.
 /// Hidden mode has only the arm.
-pub(crate) fn hardware_hit_test(angle: f64, radius: f64, cabinet: bool) -> impl Fn(Vector) -> bool {
+pub(crate) fn hardware_hit_test(angle: f64, radius: f64, cabinet: bool) -> impl Fn(Vector) -> (bool, bool) {
     let (sin, cos) = angle.sin_cos();
     let head = pickup(arm_angle(radius));
     let left = BODY_START.min(PIVOT.along - HEAD_RADIUS);
@@ -226,10 +226,14 @@ pub(crate) fn hardware_hit_test(angle: f64, radius: f64, cabinet: bool) -> impl 
         let out = rel.dx * cos + rel.dy * sin;
         let along = rel.dx * sin - rel.dy * cos;
         if !(PIVOT.out - REACH - HEAD_RADIUS..=BODY_OUTER).contains(&out) || !(left..=right).contains(&along) {
-            return false;
+            return (false, false);
         }
         let p = Local { along, out };
-        (cabinet && (body_contains(p) || pulley_contains(p))) || arm_contains(p, head)
+        if cabinet && (body_contains(p) || pulley_contains(p)) {
+            return (true, false);
+        }
+        // Only these samples can change when the arm moves.
+        (arm_contains(p, head), true)
     }
 }
 

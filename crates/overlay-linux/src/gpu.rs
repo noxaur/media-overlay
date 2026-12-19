@@ -138,12 +138,18 @@ impl Gpu {
         if RESHOW.with(|r| r.replace(false)) {
             self.renderer.show_next_frame();
         }
-        let shown = self.sent;
-        let mut done = match self.renderer.collect(false) {
-            Ok(d) => d,
+        // Drain both outputs against one fence check. Keep the submission's
+        // scale and generation until its picture has actually been collected.
+        let (done, presented) = match self.renderer.collect_batch(false) {
+            Ok(pair) => pair,
             Err(e) => return self.fail(e, out),
         };
-        out.overlay = self.take(shown);
+        out.views = done;
+        out.overlay = presented.and_then(|p| self.picture(p));
+        if self.renderer.busy() {
+            out.busy = true;
+            return out;
+        }
         let mut batch = self.renderer.batch();
         let mut sent = None;
         if let Some(Scene { size, scale, display_scale, draw }) = overlay {
@@ -169,14 +175,8 @@ impl Gpu {
         if let Some(scale) = sent {
             self.sent = Sent { scale, generation: overlay_generation() };
         }
-        match self.renderer.collect(false) {
-            Ok(d) => done.extend(d),
-            Err(e) => return self.fail(e, out),
-        }
-        if out.overlay.is_none() {
-            out.overlay = self.take(self.sent);
-        }
-        out.views = done;
+        // A fresh submission completes asynchronously. The existing poll
+        // or the next frame drains it without probing twice on submission.
         out.busy = self.renderer.busy();
         out
     }
@@ -195,19 +195,14 @@ impl Gpu {
 
     /// The picture of the frame on the GPU, if it has finished, with its pixels per point.
     pub fn finished(&mut self) -> Option<Picture> {
-        self.take(self.sent)
+        match self.renderer.presented(false) {
+            Ok(p) => p.and_then(|p| self.picture(p)),
+            Err(e) => self.fail(e, Pumped::default()).overlay,
+        }
     }
 
-    /// The finished picture of the frame `sent`, unless the overlay forgot it meanwhile (it is dropped then).
-    fn take(&mut self, sent: Sent) -> Option<Picture> {
-        let presented = match self.renderer.presented(false) {
-            Ok(p) => p?,
-            Err(e) => {
-                eprintln!("media-overlay: GPU frame failed: {e}");
-                self.failed = true;
-                return None;
-            }
-        };
+    fn picture(&mut self, presented: Presented) -> Option<Picture> {
+        let sent = self.sent;
         // The window let go of the overlay since this was sent: dropped (and its output image freed) unseen.
         if sent.generation != overlay_generation() {
             return None;
@@ -489,13 +484,11 @@ fn schedule_poll() {
 fn poll() {
     POLL_QUEUED.with(|q| q.set(false));
     let Some((overlay, views, busy)) = with(|g| {
-        let views = g.renderer.collect(false);
-        let overlay = g.finished();
-        match views {
-            Ok(v) => (overlay, v, g.renderer.busy()),
+        match g.renderer.collect_batch(false) {
+            Ok((views, presented)) => (presented.and_then(|p| g.picture(p)), views, g.renderer.busy()),
             Err(e) => {
                 let out = g.fail(e, Pumped::default());
-                (overlay, out.views, false)
+                (None, out.views, false)
             }
         }
     }) else {
