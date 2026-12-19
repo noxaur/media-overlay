@@ -48,6 +48,8 @@ pub struct LinuxPlatform {
     cursor: Cell<Option<(Instant, Point)>>,
     cursor_still: Cell<bool>,
     previous_pointer: Cell<Option<Point>>,
+    hover_aligned: Cell<bool>,
+    pending_hover: Cell<Option<Point>>,
     last_seen: Cell<Option<Point>>,
     dark: Cell<Option<(Instant, bool)>>,
     settings: RefCell<Option<gio::Settings>>,
@@ -91,6 +93,8 @@ impl LinuxPlatform {
             cursor: Cell::new(None),
             cursor_still: Cell::new(false),
             previous_pointer: Cell::new(None),
+            hover_aligned: Cell::new(false),
+            pending_hover: Cell::new(None),
             last_seen: Cell::new(None),
             dark: Cell::new(None),
             settings: RefCell::new(None),
@@ -223,7 +227,22 @@ impl LinuxPlatform {
         p
     }
 
+    // Layer-shell margins are asynchronous. After a move, trust local motion
+    // again only once it agrees with the compositor's global coordinates.
+    pub(crate) fn origin_changed(&self) {
+        self.hover_aligned.set(false);
+        self.pending_hover.set(None);
+    }
+
+    fn confirm_hover(&self, global: Point) {
+        if let Some(event) = self.pending_hover.take() {
+            // Hyprland reports whole pixels, Wayland can deliver fractions.
+            self.hover_aligned.set((event.x - global.x).abs() < 1.0 && (event.y - global.y).abs() < 1.0);
+        }
+    }
+
     pub(crate) fn pointer_left(&self) {
+        self.pending_hover.set(None);
         self.last_seen.set(None);
         self.cursor.set(None);
         self.cursor_still.set(false);
@@ -235,9 +254,12 @@ impl LinuxPlatform {
         if self.hyprland.is_none() {
             self.last_seen.set(Some(p));
         } else if !dragging {
-            // A fresh Wayland motion already gives us this frame's position.
-            // During a grab the window can move ahead of the event origin.
-            self.cursor.set(Some((Instant::now(), p)));
+            if self.hover_aligned.get() {
+                self.cursor.set(Some((Instant::now(), p)));
+            } else {
+                self.pending_hover.set(Some(p));
+                self.cursor.set(None);
+            }
             self.cursor_still.set(false);
         }
     }
@@ -562,6 +584,7 @@ impl Platform for LinuxPlatform {
         }
         if let Some(p) = self.hyprland.as_ref().and_then(|h| h.cursor_position()) {
             let core = self.screen_space().to_core(p);
+            self.confirm_hover(core);
             self.cursor_still.set(self.cursor.get().is_some_and(|(_, last)| last == core));
             self.cursor.set(Some((now, core)));
             return core;
@@ -669,10 +692,23 @@ mod tests {
         let platform = LinuxPlatform::with(desktop, prefs, Some(ipc));
         let top = pt(-300., 450.);
         platform.pointer_seen(pt(60., 20.), top, false);
+        platform.confirm_hover(pt(-240., 430.));
+        platform.pointer_seen(pt(60., 20.), top, false);
         let (_, pos) = platform.cursor.get().unwrap();
         assert_eq!(pos, pt(-240., 430.));
         platform.pointer_seen(pt(90., 65.), top, true);
         assert_eq!(platform.cursor.get().unwrap().1, pos);
+
+        // A post-fling event can still refer to the old surface origin.
+        platform.origin_changed();
+        let moved = pt(-290., 450.);
+        platform.pointer_seen(pt(60., 20.), moved, false);
+        assert!(platform.cursor.get().is_none());
+        platform.confirm_hover(pos);
+        assert!(!platform.hover_aligned.get());
+        platform.pointer_seen(pt(50.25, 20.), moved, false);
+        platform.confirm_hover(pos);
+        assert!(platform.hover_aligned.get());
     }
 
     #[test]

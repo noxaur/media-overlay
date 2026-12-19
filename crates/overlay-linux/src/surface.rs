@@ -316,7 +316,10 @@ impl State {
                 return;
             }
         }
-        self.input_top_left.set(self.top_left_core());
+        let origin = self.top_left_core();
+        if self.input_top_left.replace(origin) != origin {
+            platform.origin_changed();
+        }
         place(&platform, &self.window, &self.monitor, top_left, point);
     }
 
