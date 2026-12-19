@@ -149,6 +149,8 @@ pub struct Renderer {
     meshes: HashMap<(usize, usize), Rc<Mesh>>,
     #[cfg(target_os = "macos")]
     surface_failed: bool,
+    #[cfg(target_os = "linux")]
+    dmabuf_scale: f64,
     last_crop: Option<IRect>,
     slots: Vec<Slot>,
     /// One free DMA-BUF from the previous crop size, for alternating sizes.
@@ -200,6 +202,8 @@ impl Renderer {
             meshes: HashMap::new(),
             #[cfg(target_os = "macos")]
             surface_failed: false,
+            #[cfg(target_os = "linux")]
+            dmabuf_scale: 1.0,
             last_crop: None,
             slots: Vec::new(),
             #[cfg(target_os = "linux")]
@@ -332,6 +336,12 @@ impl Renderer {
         } else {
             full
         };
+        // Keep alignment padding out of the crop hysteresis. Otherwise each
+        // shift can add another few pixels to the previous frame's width.
+        #[cfg(target_os = "linux")]
+        let next_crop = shared.then_some(crop);
+        #[cfg(target_os = "linux")]
+        let crop = if shared { crate::crop::align_to_surface(crop, full, self.dmabuf_scale) } else { crop };
         let slot = self.slot(crop.width() as u32, crop.height() as u32, output);
         #[cfg(target_os = "macos")]
         let (slot, crop) = match slot {
@@ -349,7 +359,9 @@ impl Renderer {
             self.last_print = 0;
             return Ok(None);
         };
-        self.last_crop = shared.then_some(crop);
+        #[cfg(target_os = "macos")]
+        let next_crop = shared.then_some(crop);
+        self.last_crop = next_crop;
         let region = crate::Region { x: crop.x0 as u32, y: crop.y0 as u32, width: w, height: h };
         let (scene_w, scene_h) = (
             crate::crop::attachment(crop.x1 as u32, w, self.accum.as_ref().map(|t| t.width)),
@@ -949,6 +961,17 @@ impl Batch<'_> {
         self.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     }
 
+    /// The Wayland surface scale excludes application zoom. GTK can hand a
+    /// DMA-BUF directly to the compositor only at integral surface coordinates.
+    #[cfg(target_os = "linux")]
+    pub fn set_dmabuf_scale(&mut self, scale: f64) {
+        if self.r.dmabuf_scale != scale {
+            self.r.dmabuf_scale = scale;
+            self.r.last_crop = None;
+            self.r.show_next_frame();
+        }
+    }
+
     /// Adds a frame of a whole scene, composited by the GPU with its layers' true transforms (as `submit_frame`
     /// sends one), to go with the batch's layers; `Renderer::presented` hands its picture over once done.
     /// False when it isn't sent: the GPU is busy, nothing changed, there is no free output image, or `scene`
@@ -1136,6 +1159,7 @@ fn dmabuf_matches_full_live_scene() {
         model.bob = Size::new(tilt * 160., tilt * 75.);
         let mut render = |full: bool| {
             let mut batch = r.batch();
+            batch.set_dmabuf_scale(scale);
             assert!(batch.frame(size, scale, &output, |c| {
                 draw_overlay(&model, c, size);
                 // Transparent corner quads force a full viewport with identical live pipelines.

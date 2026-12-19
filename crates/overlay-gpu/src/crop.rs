@@ -120,3 +120,64 @@ fn moving_crop_and_attachments_cover_every_pixel_without_thrashing() {
     assert!(allocations <= 2 * (897 / STEP as usize + 1));
     assert_eq!(attachment(101, 101, capacity), 101);
 }
+
+/// Add transparent padding, never round the texture's placement or stretch its
+/// pixels. At 125% scale, for instance, five pixels are four surface units.
+#[cfg(target_os = "linux")]
+pub(crate) fn align_to_surface(crop: IRect, full: IRect, scale: f64) -> IRect {
+    let Some(step) = (1..=32).find(|&n| {
+        let points = f64::from(n) / scale;
+        points >= 1.0 && (points - points.round()).abs() < 1e-9
+    }) else { return crop };
+    // GTK checks origin and size individually after multiplying in f32.
+    // Even an integral surface coordinate can miss a pixel (195 * 1.2f32).
+    let exact = |pixels: i32| (f64::from(pixels) / scale) as f32 * scale as f32 == pixels as f32;
+    let axis = |lo: i32, hi: i32, limit: i32| {
+        // The nearest valid origin leaves the smallest required extent.
+        // At 120%, several consecutive multiples of six can fail the f32 check.
+        let start = (0..=lo / step).rev().map(|i| i * step).find(|&n| exact(n))?;
+        let min = (hi - start + step - 1) / step;
+        let max = (limit - start) / step;
+        let width = (min..=max).map(|i| i * step).find(|&n| exact(n))?;
+        Some((start, start + width))
+    };
+    match (axis(crop.x0, crop.x1, full.x1), axis(crop.y0, crop.y1, full.y1)) {
+        (Some((x0, x1)), Some((y0, y1))) => IRect::new(x0, y0, x1, y1),
+        _ => crop,
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fractional_surface_alignment_only_adds_padding() {
+    let full = IRect::new(0, 0, 825, 450);
+    let crop = IRect::new(238, 54, 622, 438);
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        let aligned = align_to_surface(crop, full, scale);
+        assert_eq!(aligned.intersect(&crop), crop);
+        assert_eq!(aligned.intersect(&full), aligned);
+        for n in [aligned.x0, aligned.y0, aligned.width(), aligned.height()] {
+            assert_eq!((f64::from(n) / scale).fract(), 0.);
+        }
+        assert_eq!(align_to_surface(aligned, full, scale), aligned);
+    }
+    assert_eq!(align_to_surface(crop, full, 1.25), IRect::new(235, 50, 625, 440));
+    // Leave the original frame for GTK when it cannot fit or the scale
+    // would require excessive padding.
+    assert_eq!(align_to_surface(crop, crop, 1.25), crop);
+    assert_eq!(align_to_surface(crop, full, 121. / 120.), crop);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offload_survives_gtk_device_rounding_at_120_percent() {
+    let crop = IRect::new(238, 54, 622, 374);
+    let aligned = align_to_surface(crop, IRect::new(0, 0, 792, 432), 1.2);
+    assert_eq!(aligned.intersect(&crop), crop);
+    assert_ne!(195.0_f32 * 1.2, 234.0);
+    for pixels in [aligned.x0, aligned.y0, aligned.width(), aligned.height()] {
+        let points = (f64::from(pixels) / 1.2) as f32;
+        assert_eq!(points.fract(), 0.);
+        assert_eq!(points * 1.2, pixels as f32);
+    }
+}

@@ -755,7 +755,7 @@ fn spotify_key_shows_only_for_spotify_with_its_setting_on() {
 }
 
 #[test]
-fn mounted_input_grid_matches_pointer_hits() {
+fn input_grid_matches_pointer_hits() {
     let (controller, platform, _, media) = rig();
     let flags = controller.borrow().model.flags.clone();
     media.spotify.set(true);
@@ -766,23 +766,35 @@ fn mounted_input_grid_matches_pointer_hits() {
         flags.set_scale_percent(percent);
         time = run_frames(&platform, time, 2);
         let mut c = controller.borrow_mut();
-        c.model.dock = Dock::Mounted;
-        c.model.deck_presence.x = 1.;
-        let scale = percent as f64 / 100.;
-        let center = c.center();
-        for i in 0..16 {
-            c.model.deck_angle.x = i as f64 * PI / 8.;
-            c.model.arm_travel.x = [turntable::REST, turntable::stylus(0.), turntable::stylus(0.5), turntable::stylus(1.)][i % 4];
-            let hit = c.region_hit_test();
-            let radius = (135. * scale).ceil() as i32;
-            for x in (-radius..radius).step_by(5) {
-                for y in (-radius..radius).step_by(5) {
-                    let p = center + vec2(x as f64 + 2.5, y as f64 + 2.5);
-                    assert_eq!(hit(p), c.hit(p), "scale {scale}, rotation {i}, point {p:?}");
+        for (dock, vinyl, presence) in [
+            (Dock::Mounted, true, 1.),
+            (Dock::Free, true, 1.),
+            (Dock::Free, true, 0.),
+            (Dock::Hidden, true, 0.),
+            (Dock::Compact, true, 0.),
+            (Dock::Free, false, 1.),
+            (Dock::Hidden, false, 0.),
+        ] {
+            c.model.dock = dock;
+            c.model.vinyl = vinyl;
+            c.model.deck_presence.x = presence;
+            let disc_radius = if dock == Dock::Hidden { turntable::PLATTER_RADIUS } else { metrics::DISC_RADIUS * 1.18 };
+            let scale = percent as f64 / 100.;
+            let center = c.center();
+            for i in 0..16 {
+                c.model.deck_angle.x = i as f64 * PI / 8.;
+                c.model.arm_travel.x = [turntable::REST, turntable::stylus(0.), turntable::stylus(0.5), turntable::stylus(1.)][i % 4];
+                let hit = c.region_hit_test();
+                let radius = (135. * scale).ceil() as i32;
+                for x in (-radius..radius).step_by(5) {
+                    for y in (-radius..radius).step_by(5) {
+                        let p = center + vec2(x as f64 + 2.5, y as f64 + 2.5);
+                        assert_eq!(hit(p), c.hit(p), "{dock:?}, vinyl {vinyl}, scale {scale}, rotation {i}, point {p:?}");
+                    }
                 }
+                let edge = center + vec2(disc_radius * scale, 0.);
+                assert_eq!(hit(edge), c.hit(edge));
             }
-            let edge = center + vec2(metrics::DISC_RADIUS * 1.18 * scale, 0.);
-            assert_eq!(hit(edge), c.hit(edge));
         }
     }
 }

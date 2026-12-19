@@ -193,19 +193,25 @@ impl OverlayController {
     pub fn region_hit_test(&self) -> impl Fn(Point) -> bool + '_ {
         let center = self.center();
         let inverse_scale = 1.0 / self.scale();
-        let mounted = self.model.dock == Dock::Mounted && self.model.vinyl;
-        let (sin, cos) = self.model.deck_angle.x.sin_cos();
-        let disc_sq = (metrics::DISC_RADIUS * 1.18).powi(2);
+        let dock = self.model.dock;
+        let deck = self.deck_shown();
+        let tab = (dock == Dock::Compact).then(|| self.tab_rect());
+        let hardware_hit = turntable::hardware_hit_test(self.model.deck_angle.x, self.model.arm_travel.x, dock.has_cabinet());
+        let radius = if dock == Dock::Hidden { turntable::PLATTER_RADIUS } else { metrics::DISC_RADIUS * 1.18 };
+        let disc_sq = radius * radius;
         move |p| {
+            if let Some(rect) = tab {
+                return rect.contains(p);
+            }
             let rel = (p - center) * inverse_scale;
-            if mounted {
+            if dock != Dock::Menubar {
                 let d = rel.dx * rel.dx + rel.dy * rel.dy;
                 // Defer the boundary to the same hypot comparison as pointer events.
                 if d < disc_sq - 0.01 {
                     return true;
                 }
-                if d > disc_sq + 0.01 && !turntable::within_deck_bounds(rel, sin, cos) {
-                    return false;
+                if d > disc_sq + 0.01 {
+                    return deck && hardware_hit(rel);
                 }
             }
             self.hit_local(p, rel)

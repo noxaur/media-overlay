@@ -187,7 +187,10 @@ pub fn button(rel: Vector, angle: f64, row: &KeyRow) -> Option<(usize, DeckKey)>
 }
 
 pub fn hits_body(rel: Vector, angle: f64) -> bool {
-    let p = local(rel, angle);
+    body_contains(local(rel, angle))
+}
+
+fn body_contains(p: Local) -> bool {
     (BODY_START..=BODY_END).contains(&p.along) && (BODY_INNER..=BODY_OUTER).contains(&p.out)
 }
 
@@ -197,7 +200,10 @@ pub fn hits_loop(rel: Vector, angle: f64) -> bool {
 }
 
 pub fn hits_pulley(rel: Vector, angle: f64) -> bool {
-    let p = local(rel, angle);
+    pulley_contains(local(rel, angle))
+}
+
+fn pulley_contains(p: Local) -> bool {
     (p.along - PULLEY_ALONG).hypot(p.out - PULLEY_OUT) <= PULLEY_RADIUS + 3.0
 }
 
@@ -208,24 +214,34 @@ pub fn hits_dial(rel: Vector, angle: f64) -> bool {
 
 const HEAD_RADIUS: f64 = 8.0;
 
-/// Conservative bounds in the deck frame for hits outside the mounted disc.
-/// The belt loop fits inside the disc hit radius. The keys and dial fit inside
-/// the body. Allow the whole sweep of the arm and the pulley's hit margin.
-pub(crate) fn within_deck_bounds(rel: Vector, sin: f64, cos: f64) -> bool {
-    let out = rel.dx * cos + rel.dy * sin;
-    let along = rel.dx * sin - rel.dy * cos;
+/// Prepare the hardware that extends outside the disc hit radius once per grid.
+/// In cabinet modes the disc covers the loop and the body covers the keys and dial.
+/// Hidden mode has only the arm.
+pub(crate) fn hardware_hit_test(angle: f64, radius: f64, cabinet: bool) -> impl Fn(Vector) -> bool {
+    let (sin, cos) = angle.sin_cos();
+    let head = pickup(arm_angle(radius));
     let left = BODY_START.min(PIVOT.along - HEAD_RADIUS);
     let right = BODY_END.max(PIVOT.along + REACH + HEAD_RADIUS).max(PULLEY_ALONG + PULLEY_RADIUS + 3.0);
-    (PIVOT.out - REACH - HEAD_RADIUS..=BODY_OUTER).contains(&out) && (left..=right).contains(&along)
+    move |rel| {
+        let out = rel.dx * cos + rel.dy * sin;
+        let along = rel.dx * sin - rel.dy * cos;
+        if !(PIVOT.out - REACH - HEAD_RADIUS..=BODY_OUTER).contains(&out) || !(left..=right).contains(&along) {
+            return false;
+        }
+        let p = Local { along, out };
+        (cabinet && (body_contains(p) || pulley_contains(p))) || arm_contains(p, head)
+    }
 }
 
 pub fn hits_arm(rel: Vector, angle: f64, radius: f64) -> bool {
-    let p = local(rel, angle);
+    arm_contains(local(rel, angle), pickup(arm_angle(radius)))
+}
+
+fn arm_contains(p: Local, head: Local) -> bool {
     // Grabbing the solid shoulder should rotate the deck, never lift the hidden bearing.
     if p.out >= BODY_INNER && p.along < PIVOT.along + 16.0 * UNIT {
         return false;
     }
-    let head = pickup(arm_angle(radius));
     let dx = head.along - PIVOT.along;
     let dy = head.out - PIVOT.out;
     let x = p.along - PIVOT.along;
