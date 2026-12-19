@@ -4,12 +4,13 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use overlay_core::geom::{pt, Point, Rect};
+use overlay_core::geom::{pt, Point, Rect, Size};
 use overlay_core::math::clock;
 use overlay_core::tab_layout::{self, Item};
 use overlay_core::{Model, Side};
 
 use crate::canvas::{fill, Canvas, Font};
+use crate::compose::{Compositor, LayerSpec, Transform3D};
 use crate::sketch;
 use overlay_core::tuning::{WEIGHT, WOBBLE};
 use crate::paint::{Color, FillRule, Paint, Path, Shadow};
@@ -21,6 +22,17 @@ pub const MARGIN: f64 = 16.0;
 
 /// Everything the tab's drawing depends on, so a compositor can skip redrawing an unchanged tab.
 pub fn content_key(m: &Model) -> u64 {
+    super::mix(panel_key(m), super::mix(disc_key(m), m.disc_angle.to_bits()))
+}
+
+fn disc_key(m: &Model) -> u64 {
+    let mut h = DefaultHasher::new();
+    m.dark.hash(&mut h);
+    super::cover::art_id(&m.info).hash(&mut h);
+    h.finish()
+}
+
+fn panel_key(m: &Model) -> u64 {
     let mut h = DefaultHasher::new();
     m.dark.hash(&mut h);
     WEIGHT.get().to_bits().hash(&mut h);
@@ -29,10 +41,6 @@ pub fn content_key(m: &Model) -> u64 {
     m.deck.is_playing().hash(&mut h);
     m.pressed_button.hash(&mut h);
     clock(m.deck.position()).hash(&mut h);
-    m.disc_angle.to_bits().hash(&mut h);
-    m.info.title.hash(&mut h);
-    m.info.artist.hash(&mut h);
-    super::cover::art_id(&m.info).hash(&mut h);
     h.finish()
 }
 
@@ -96,16 +104,77 @@ fn glyph(item: Item, playing: bool, s: f64) -> Path {
     }
 }
 
-/// Draws the tab centred on `center`.
-pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
-    let dark = m.dark;
-    let ink = if dark { Color::WHITE } else { Color::white(0.12, 1.0) };
+fn shift(m: &Model) -> f64 {
     let right = m.tab_side == Side::Right;
     let inward = if right { -1.0 } else { 1.0 };
     // Centre of the on-screen strip relative to the tab's centre.
-    let shift = inward * (tab_layout::WIDTH / 2.0 - tab_layout::VISIBLE / 2.0 - 4.0);
+    inward * (tab_layout::WIDTH / 2.0 - tab_layout::VISIBLE / 2.0 - 4.0)
+}
+
+fn disc_center(m: &Model, center: Point) -> Point {
+    pt(center.x + shift(m), center.y + tab_layout::y(Item::Disc))
+}
+
+fn disc_scale(m: &Model) -> f64 {
+    if m.pressed_button == Some(Item::Disc as i32) { 0.85 } else { 1.0 }
+}
+
+pub(super) fn draw_layers(comp: &mut dyn Compositor, m: &Model, center: Point, opacity: f64) {
+    let bounds = Rect::from_center(center, Size::new(tab_layout::WIDTH + 2.0 * MARGIN, tab_layout::HEIGHT + 2.0 * MARGIN));
+    let tab = LayerSpec::new("tab", bounds).opacity(opacity);
+    // Fade the assembled tab as one image so the panel doesn't bleed through the disc.
+    // The spring approaches one asymptotically. Use the compositor’s precision.
+    if (opacity as f32) < 1.0 {
+        comp.layer(&tab.key(content_key(m)), &mut |c| draw_tab(c, m, center));
+        return;
+    }
+    comp.layer(&tab.key(panel_key(m)), &mut |c| draw_panel(c, m, center));
+
+    let dc = disc_center(m, center);
+    let spin = Transform3D::translate(-dc.x, -dc.y, 0.0)
+        .then(&Transform3D::rotate(m.disc_angle, 0.0, 0.0, 1.0))
+        .then(&Transform3D::scale(disc_scale(m), disc_scale(m)))
+        .then(&Transform3D::translate(dc.x, dc.y, 0.0));
+    let disc = LayerSpec::new("tab-disc", Rect::from_center(dc, Size::new(20.0, 20.0))).transform(spin).key(disc_key(m));
+    comp.layer(&disc, &mut |c| draw_disc(c, m, dc, 0.0));
+}
+
+fn ink(dark: bool) -> Color {
+    if dark { Color::WHITE } else { Color::white(0.12, 1.0) }
+}
+
+fn draw_disc(c: &mut dyn Canvas, m: &Model, dc: Point, angle: f64) {
+    let ink = ink(m.dark);
+    c.save();
+    c.clip(&ring(dc, 18.0, 0.22), FillRule::EvenOdd);
+    c.save();
+    c.clip(&Path::circle(dc, 9.0), FillRule::NonZero);
+    c.translate(dc.x, dc.y);
+    c.rotate(angle);
+    c.translate(-dc.x, -dc.y);
+    draw_cover(c, &m.info, Rect::new(dc.x - 9.0, dc.y - 9.0, 18.0, 18.0), true);
+    c.restore();
+    stroke_border(c, dc, 18.0, 0.5, &Paint::Solid(ink.opacity(0.25)));
+    c.restore();
+}
+
+/// Draws the tab centred on `center`.
+pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
+    draw_panel(c, m, center);
+    let dc = disc_center(m, center);
+    c.save();
+    c.translate(dc.x, dc.y);
+    c.scale(disc_scale(m), disc_scale(m));
+    c.translate(-dc.x, -dc.y);
+    draw_disc(c, m, dc, m.disc_angle);
+    c.restore();
+}
+
+fn draw_panel(c: &mut dyn Canvas, m: &Model, center: Point) {
+    let dark = m.dark;
+    let ink = ink(dark);
     let pressed = m.pressed_button.and_then(Item::from_raw);
-    let rect = Rect::from_center(center, overlay_core::geom::Size::new(tab_layout::WIDTH, tab_layout::HEIGHT));
+    let rect = Rect::from_center(center, Size::new(tab_layout::WIDTH, tab_layout::HEIGHT));
 
     // Frosted and see-through. A canvas can't blur the desktop behind the window, so this stands in for
     // `.ultraThinMaterial`: a translucent sheet that reads on light and dark desktops, plus the same tint.
@@ -123,25 +192,7 @@ pub fn draw_tab(c: &mut dyn Canvas, m: &Model, center: Point) {
     sketch::stroke(c, &inner, lw, border);
 
     c.save();
-    c.translate(shift, 0.0);
-
-    let dc = pt(center.x, center.y + tab_layout::y(Item::Disc));
-    c.save();
-    if pressed == Some(Item::Disc) {
-        c.translate(dc.x, dc.y);
-        c.scale(0.85, 0.85);
-        c.translate(-dc.x, -dc.y);
-    }
-    c.clip(&ring(dc, 18.0, 0.22), FillRule::EvenOdd);
-    c.save();
-    c.clip(&Path::circle(dc, 9.0), FillRule::NonZero);
-    c.translate(dc.x, dc.y);
-    c.rotate(m.disc_angle);
-    c.translate(-dc.x, -dc.y);
-    draw_cover(c, &m.info, Rect::new(dc.x - 9.0, dc.y - 9.0, 18.0, 18.0), true);
-    c.restore();
-    stroke_border(c, dc, 18.0, 0.5, &Paint::Solid(ink.opacity(0.25)));
-    c.restore();
+    c.translate(shift(m), 0.0);
 
     let playing = m.deck.is_playing();
     for item in [Item::Back, Item::Play, Item::Forward] {

@@ -3,6 +3,7 @@
 //!   ... --example scene -- --bench                                       times frames the way the app draws them
 //!   ... --example scene -- --bench-motion                                12 rpm, natural tilt drift and synthetic waveform at 60 Hz
 //! Environment: MO_FLAG_vinyl=0 for the CD, MO_SCALE (default 2), MO_TILT="x,y" (degrees), MO_PICTURE=1.
+//! MO_COMPACT=1 shows the stashed vinyl tab.
 //! MO_CUE=0.38 previews a song at 38%, MO_SIDE=0 puts the cabinet on the right, MO_WALL=1 holds it still against the wall.
 //! MO_SPOTIFY=1 plays from Spotify, which adds the Spotify key. MO_SPOTIFY=heart adds the heart too.
 //! MO_PRESS=1 holds down the key in slot 1 (slots count from the pulley end).
@@ -90,16 +91,23 @@ fn model() -> Model {
             m.tilt_y.x = v[1];
         }
     }
+    if std::env::var_os("MO_COMPACT").is_some() {
+        m.vinyl = true;
+        m.stash.x = 1.0;
+    }
     m
 }
 
-fn gpu_frame(r: &mut Renderer, m: &Model, size: Size, scale: f64) -> Option<Image> {
+fn gpu_frame(r: &mut Renderer, m: &Model, size: Size, scale: f64) -> (Option<Image>, std::time::Duration) {
+    let mut recording = std::time::Duration::ZERO;
     match r.frame(size, scale, &Output::Pixels, |comp| {
+        let start = std::time::Instant::now();
         draw_overlay(m, comp, size);
+        recording = start.elapsed();
         true
     }) {
-        Ok(Some(Presented::Pixels(img))) => Some(img),
-        Ok(_) => None,
+        Ok(Some(Presented::Pixels(img))) => (Some(img), recording),
+        Ok(_) => (None, recording),
         Err(e) => panic!("gpu frame: {e}"),
     }
 }
@@ -154,11 +162,11 @@ fn main() {
     }
     let prefix = args.first().cloned().unwrap_or("/tmp/scene".into());
     let m = model();
-    let gpu = gpu_frame(&mut r, &m, size, scale).expect("a first frame");
+    let gpu = gpu_frame(&mut r, &m, size, scale).0.expect("a first frame");
     gpu.write_png(std::path::Path::new(&format!("{prefix}-gpu.png"))).unwrap();
     println!("wrote {prefix}-gpu.png");
     // A second frame of the same model changes nothing, so nothing is drawn or shown.
-    assert!(gpu_frame(&mut r, &m, size, scale).is_none(), "an unchanged frame should produce no picture");
+    assert!(gpu_frame(&mut r, &m, size, scale).0.is_none(), "an unchanged frame should produce no picture");
 }
 
 fn bench(r: &mut Renderer, size: Size, scale: f64, idle: bool) {
@@ -176,19 +184,28 @@ fn bench(r: &mut Renderer, size: Size, scale: f64, idle: bool) {
             m.tilt_x.x = 6.0 * (i as f64 * 0.05).sin();
             m.tilt_y.x = 4.0 * (i as f64 * 0.04).cos();
         }
-        gpu_frame(r, &m, size, scale).is_some()
+        gpu_frame(r, &m, size, scale)
     };
     const WARMUP: usize = 20;
     for i in 0..WARMUP {
         draw(r, i);
     }
     let mut samples = Vec::with_capacity(n);
-    let name = if idle { "unchanged" } else { "spinning" };
+    let name = match (std::env::var_os("MO_COMPACT").is_some(), idle) {
+        (true, true) => "compact-unchanged",
+        (true, false) => "compact-spinning",
+        (false, true) => "unchanged",
+        (false, false) => "spinning",
+    };
     r.start_benchmark(name).expect("open benchmark report");
+    let mut recording = std::time::Duration::ZERO;
     let mut shown = 0;
     for i in 0..n {
         let start = Instant::now();
-        shown += usize::from(draw(r, WARMUP + i));
+        let (image, elapsed) = draw(r, WARMUP + i);
+        recording += elapsed;
+        shown += usize::from(image.is_some());
+        drop(image);
         samples.push(start.elapsed().as_secs_f64() * 1000.0);
     }
     let report = r.finish_benchmark(&mut samples, scale).expect("write benchmark report");
@@ -196,6 +213,7 @@ fn bench(r: &mut Renderer, size: Size, scale: f64, idle: bool) {
         println!("{report}");
         return;
     }
+    println!("Scene recording: {:.2} µs/frame", recording.as_secs_f64() * 1e6 / n as f64);
     let times = &report["frame_ms"];
     println!("{name}: {n} frames at {}×{} @{scale}x: {:.3} ms mean, {:.3} ms p95 (with read-back), {shown} shown",
         size.width, size.height, times["mean"].as_f64().unwrap(), times["p95"].as_f64().unwrap());

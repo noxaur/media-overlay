@@ -325,6 +325,28 @@ fn vinyl_swaps_with_its_tab_without_ever_drawing_both() {
     }
 }
 
+#[test]
+fn compact_spin_reuses_the_panel_and_disc_pixels() {
+    let mut r = common::renderer();
+    let mut m = model(true);
+    let size = window_size();
+    m.stash.x = 0.99999;
+    let first = layers(&mut r, &m, size);
+    let disc = first.iter().find(|l| l.spec.id == "tab-disc").unwrap();
+    m.disc_angle += 0.5;
+    let next = layers(&mut r, &m, size);
+    assert_eq!(next.len(), 2);
+    assert!(next.iter().all(|l| l.image.is_none()));
+    let spun = next.iter().find(|l| l.spec.id == "tab-disc").unwrap();
+    assert_ne!(disc.spec.transform, spun.spec.transform);
+
+    m.stash.x = 0.75;
+    let fading = layers(&mut r, &m, size);
+    assert_eq!(fading.len(), 1);
+    assert_eq!(fading[0].spec.id, "tab");
+    assert!(fading[0].image.is_some());
+}
+
 static TRIANGLE: &[u8] = &[
     3, 0, 0, 0,
     0x18, 0xfc, 0x18, 0xfc, 0x90, 1, 0, 0,
