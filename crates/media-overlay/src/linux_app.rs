@@ -14,7 +14,7 @@ use std::rc::Rc;
 use overlay_core::geom::{Size, Vector};
 use overlay_core::metrics::DISC_RADIUS;
 use overlay_core::platform::window_size;
-use overlay_core::{Dock, DockingPolicy, FeatureFlag, FeatureFlags, Model, Platform, Point};
+use overlay_core::{Dock, DockingPolicy, FeatureFlag, FeatureFlags, Model, Platform};
 use overlay_draw::menubar::{draw_icon, MenubarPanel, ICON_SIZE};
 use overlay_draw::settings::SettingsView;
 use overlay_draw::scene::draw_overlay;
@@ -178,11 +178,6 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
         return;
     };
 
-    // Clicks reach the window only where the core says the record is.
-    {
-        let slot = slot.clone();
-        surface.set_hit_test(Rc::new(move |p: Point| read(&slot, |c| c.hit(p)).unwrap_or(false)));
-    }
     platform.set_disc_hit_radius(DISC_RADIUS * 1.18);
     platform.set_tray_content(Rc::new(Icon(slot.clone())));
     let frosted: Box<dyn Fn() -> bool> = {
@@ -223,6 +218,7 @@ fn run_overlay(platform: Rc<LinuxPlatform>) {
     let _watch = flags.observe(apply_rules);
 
     let controller = start_controller(model, &platform, &surface, &slot);
+    surface.set_controller(&controller);
 
     // For screenshots: MO_OPEN_SETTINGS=1.
     if std::env::var_os("MO_OPEN_SETTINGS").is_some() {

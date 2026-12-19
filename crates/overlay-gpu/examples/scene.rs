@@ -1,6 +1,7 @@
 //! The overlay drawn by the GPU renderer.
 //!   cargo run --release -p overlay-gpu --example scene -- [out-prefix]   writes <prefix>-gpu.png
 //!   ... --example scene -- --bench                                       times frames the way the app draws them
+//!   ... --example scene -- --bench-mounted-idle                          stationary vinyl with live model ticks
 //!   ... --example scene -- --bench-motion                                12 rpm, natural tilt drift and synthetic waveform at 60 Hz
 //! Environment: MO_FLAG_vinyl=0 for the CD, MO_SCALE (default 2), MO_TILT="x,y" (degrees), MO_PICTURE=1.
 //! MO_COMPACT=1 shows the stashed vinyl tab.
@@ -115,7 +116,7 @@ fn gpu_frame(r: &mut Renderer, m: &Model, size: Size, scale: f64) -> (Option<Ima
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str);
-    let benchmarking = matches!(mode, Some("--bench" | "--bench-idle"));
+    let benchmarking = matches!(mode, Some("--bench" | "--bench-idle" | "--bench-mounted-idle"));
     if benchmarking {
         // Pin the normally random error-record shader before Vulkan starts worker threads.
         let style = std::env::var("MO_DREAM").unwrap_or_else(|_| "riso".into());
@@ -158,7 +159,7 @@ fn main() {
         return;
     }
     if benchmarking {
-        return bench(&mut r, size, scale, mode == Some("--bench-idle"));
+        return bench(&mut r, size, scale, mode.unwrap());
     }
     let prefix = args.first().cloned().unwrap_or("/tmp/scene".into());
     let m = model();
@@ -169,17 +170,33 @@ fn main() {
     assert!(gpu_frame(&mut r, &m, size, scale).0.is_none(), "an unchanged frame should produce no picture");
 }
 
-fn bench(r: &mut Renderer, size: Size, scale: f64, idle: bool) {
+fn bench(r: &mut Renderer, size: Size, scale: f64, mode: &str) {
     use std::time::Instant;
 
     assert!(scale.is_finite() && scale > 0.0, "MO_SCALE must be positive");
     let mut m = model();
-    // The live sky depends on local time. Keep both workloads identical across runs.
+    // The live sky depends on local time. Keep all workloads identical across runs.
     m.light = overlay_core::Lighting::default();
     let n = std::env::var("MO_FRAMES").map_or(240, |v| v.parse::<usize>().expect("MO_FRAMES is a count"));
     assert!(n > 0, "MO_FRAMES must be positive");
+    let mounted_idle = mode == "--bench-mounted-idle";
+    if mounted_idle {
+        m.vinyl = true;
+        m.dock = overlay_core::Dock::Mounted;
+        m.stash.x = 0.;
+        // The paused Spotify fixture first lifts the arm and then moves it
+        // to the groove. Even tiny changes in its transform submit a frame.
+        for _ in 0..900 {
+            m.tick(1. / 60., Vector::ZERO, None, None);
+        }
+    }
     let mut draw = |r: &mut Renderer, i: usize| {
-        if !idle {
+        if mounted_idle {
+            m.tick(1. / 60., Vector::ZERO, None, None);
+            // Isolate idle motion from the no-player shader and changes in daylight.
+            m.record = overlay_core::RecordState::MUSIC;
+            m.light = overlay_core::Lighting::default();
+        } else if mode == "--bench" {
             m.disc_angle += 0.05;
             m.tilt_x.x = 6.0 * (i as f64 * 0.05).sin();
             m.tilt_y.x = 4.0 * (i as f64 * 0.04).cos();
@@ -191,11 +208,12 @@ fn bench(r: &mut Renderer, size: Size, scale: f64, idle: bool) {
         draw(r, i);
     }
     let mut samples = Vec::with_capacity(n);
-    let name = match (std::env::var_os("MO_COMPACT").is_some(), idle) {
-        (true, true) => "compact-unchanged",
-        (true, false) => "compact-spinning",
-        (false, true) => "unchanged",
-        (false, false) => "spinning",
+    let name = match (std::env::var_os("MO_COMPACT").is_some(), mode) {
+        (_, "--bench-mounted-idle") => "mounted-idle",
+        (true, "--bench-idle") => "compact-unchanged",
+        (true, _) => "compact-spinning",
+        (false, "--bench-idle") => "unchanged",
+        (false, _) => "spinning",
     };
     r.start_benchmark(name).expect("open benchmark report");
     let mut recording = std::time::Duration::ZERO;

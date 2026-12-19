@@ -56,6 +56,44 @@ fn the_overlay_matches_the_reference_and_idles() {
     }
 }
 
+#[test]
+fn mounted_vinyl_ignores_drift_but_tracks_visible_changes() {
+    let mut r = common::renderer();
+    let mut m = model(true);
+    m.dock = overlay_core::Dock::Mounted;
+    // Let the arm, idle record transition and scribble settle.
+    for _ in 0..240 {
+        m.tick(1. / 60., Vector::ZERO, None, None);
+    }
+    m.record = overlay_core::RecordState::MUSIC;
+    assert!(m.scribble.x > 0.99);
+    assert!(frame(&mut r, &m).is_some());
+    let phase = m.drift_time();
+    for _ in 0..10 {
+        m.tick(1. / 60., Vector::ZERO, None, None);
+        m.record = overlay_core::RecordState::MUSIC;
+        assert_eq!(m.drift_time(), phase);
+        assert!(frame(&mut r, &m).is_none(), "floating drift woke a mounted record");
+    }
+    m.disc_angle += 0.1;
+    assert!(frame(&mut r, &m).is_some(), "record rotation");
+    m.analyzer.bass = 0.8;
+    assert!(frame(&mut r, &m).is_some(), "bass pulse");
+    m.light.intensity += 0.1;
+    assert!(frame(&mut r, &m).is_some(), "daylight");
+    m.tick(1. / 60., Vector::ZERO, None, None);
+    assert!(m.drift_time() > phase, "audio should restart the mounted animation");
+    let resumed = m.drift_time();
+    m.dock = overlay_core::Dock::Free;
+    assert_eq!(m.drift_time(), resumed);
+    m.tick(1. / 60., Vector::ZERO, None, None);
+    assert_eq!(m.drift_time(), resumed + 1. / 60.);
+    m.record = overlay_core::RecordState::MUSIC;
+    assert!(frame(&mut r, &m).is_some());
+    m.tilt_y.x += 3.;
+    assert!(frame(&mut r, &m).is_some(), "floating tilt");
+}
+
 fn layers(r: &mut Renderer, m: &Model, size: Size) -> Vec<DrawnLayer> {
     let mut batch = r.batch();
     batch.set_scale(2.0);

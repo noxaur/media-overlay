@@ -8,7 +8,7 @@ use gtk4::gdk;
 use gtk4::prelude::*;
 use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{with_input, InputRef, PointerCursor, PointerEvent, ScrollEvent, SurfaceLevel};
-use overlay_core::{KeyPress, OverlaySurface};
+use overlay_core::{ControllerRef, KeyPress, OverlayController, OverlaySurface};
 
 use crate::cadence::Pace;
 use crate::layer_shell::{self, layer_window, place, Edge, Layer, LayerShell, OwnedWindow};
@@ -19,9 +19,6 @@ use crate::scene::SceneWidget;
 
 /// Draws one frame of the scene into the compositor it is given. False when it couldn't (the core is mid-frame).
 pub type SceneFn = Box<dyn Fn(&mut dyn overlay_draw::Compositor) -> bool>;
-
-/// Answers whether a point (core coordinates, y up) is on the record, its deck or its tab.
-pub type HitTest = Rc<dyn Fn(Point) -> bool>;
 
 /// How finely the input region follows the record, and how often (every n-th frame).
 const REGION_STEP: i32 = 5;
@@ -61,7 +58,7 @@ struct State {
     size: Size,
     zoom: Cell<f64>,
     input: RefCell<Option<InputRef>>,
-    hit: RefCell<Option<HitTest>>,
+    controller: RefCell<Weak<RefCell<OverlayController>>>,
     origin: Cell<Point>,
     display_point: Cell<Point>,
     input_top_left: Cell<Point>,
@@ -114,7 +111,7 @@ impl LayerSurface {
             size,
             zoom: Cell::new(1.0),
             input: RefCell::new(None),
-            hit: RefCell::new(None),
+            controller: RefCell::new(Weak::new()),
             origin: Cell::new(Point::ZERO),
             display_point: Cell::new(Point::ZERO),
             input_top_left: Cell::new(Point::ZERO),
@@ -159,8 +156,8 @@ impl LayerSurface {
     }
 
     /// How the surface asks the core what is clickable (the region follows it).
-    pub fn set_hit_test(&self, hit: HitTest) {
-        *self.st.hit.borrow_mut() = Some(hit);
+    pub fn set_controller(&self, controller: &ControllerRef) {
+        *self.st.controller.borrow_mut() = Rc::downgrade(controller);
         self.st.apply_region(true);
     }
 
@@ -366,9 +363,14 @@ impl State {
         }
         // Keep the shape installed when the pointer leaves. Clearing it until
         // the next cursor poll loses a quick press when returning to the tab.
-        let hit = self.hit.borrow().clone();
-        match hit {
-            Some(hit) => {
+        match self.controller.borrow().upgrade() {
+            Some(controller) => {
+                // Borrow once for the entire grid. A reentrant show during a
+                // controller update must not replace the last region with holes.
+                let Ok(controller) = controller.try_borrow() else {
+                    return self.applied.borrow().clone().unwrap_or_default();
+                };
+                let hit = controller.region_hit_test();
                 let tl = self.top_left_core();
                 region::sample(w, h, REGION_STEP, |x, y| hit(pt(tl.x + x, tl.y - y)))
             }

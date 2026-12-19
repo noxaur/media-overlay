@@ -86,7 +86,10 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
     let d = metrics::DISC_DIAMETER;
     let r = d / 2.0;
     let center = pt(size.width / 2.0, size.height / 2.0);
+    // Anchor the halo and shadow to the cabinet. Tilt still controls reflections.
+    let mounted = m.vinyl && m.dock.is_mounted();
     let n = disc::surface_normal(m.tilt_x.x, m.tilt_y.x);
+    let bob = if mounted { Size::ZERO } else { m.bob };
     let l = m.light.direction;
     let lift = m.lift.x;
     let pump = 1.0 + 0.018 * overlay_core::tuning::ENERGY.get() * m.analyzer.bass as f64 + 0.01 * lift;
@@ -109,7 +112,7 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
         let reach_px = r + 3.0 * blur + 4.0;
         let spec = LayerSpec::new("shadow", Rect::from_center(center, Size::new(2.0 * reach_px, 2.0 * reach_px)))
             .transform(
-                Transform3D::translate(sx + m.bob.width * 0.4, sy - m.bob.height * 0.6 + 6.0, 0.0)
+                Transform3D::translate(sx + bob.width * 0.4, sy - bob.height * 0.6 + 6.0, 0.0)
                     .then(&Transform3D::scale_about(center, scale)),
             )
             .opacity(shadow_opacity)
@@ -132,7 +135,7 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
         // Keep the layer origin on whole points as the live controls change its extent.
         let reach = (r * (1.75 + extra) + 3.0 * overlay_core::tuning::WEIGHT.get().max(1.0)).ceil().min(size.height / 2.0);
         let spec = LayerSpec::new("halo", Rect::from_center(center, Size::new(2.0 * reach, 2.0 * reach)))
-            .transform(pose(m, center, view, pump, scale))
+            .transform(if mounted { Transform3D::scale_about(center, pump * scale) } else { pose(m, center, view, pump, scale) })
             .opacity(halo_opacity);
         // Outlines only: a compositor that fills shapes itself takes them as they are, no pixels drawn.
         halo::with_shapes(m, center, r, |paths| comp.shapes(&spec, paths));
@@ -149,7 +152,7 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
             let q = |v: f64| (v * 256.0).round() / 256.0;
             let nq = overlay_core::v3(q(n.x), q(n.y), q(n.z));
             // Floating drift and tilt would pull a mounted cabinet away from the bezel.
-            let still = m.dock.is_mounted() || m.stash.x > 0.001;
+            let still = mounted || m.stash.x > 0.001;
             let t = if still { Transform3D::scale_about(center, scale) } else { pose(m, center, view, 1.0, scale) };
             vinyl::draw_vinyl_layers(comp, m, nq, center, Rect::from_center(center, view), &t, disc_opacity);
         } else {
