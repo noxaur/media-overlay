@@ -143,6 +143,7 @@ pub struct MprisMedia {
     state: RefCell<State>,
     bus: RefCell<Option<Connection>>,
     heart: RefCell<Option<Rc<Heart>>>,
+    drops: overlay_core::spotify::LatestDrop,
     /// The session bus couldn't be reached.
     no_bus: Cell<bool>,
     changed: RefCell<Option<Box<dyn Fn()>>>,
@@ -167,6 +168,7 @@ impl MprisMedia {
             state: RefCell::default(),
             bus: RefCell::new(None),
             heart: RefCell::default(),
+            drops: Default::default(),
             no_bus: Cell::new(false),
             changed: RefCell::default(),
         });
@@ -404,6 +406,54 @@ async fn watch(media: Weak<MprisMedia>, bus: Connection, instance: String) {
     }
 }
 
+async fn guard_drop(timeout_ms: u64) {
+    // Private bus tests must not touch the host compositor.
+    if !cfg!(test) {
+        let _ = gio::spawn_blocking(move || {
+            if let Some(ipc) = crate::hyprland::HyprlandIpc::current() {
+                guard_spotify_focus(ipc, timeout_ms);
+            }
+        }).await;
+    }
+}
+
+fn guard_spotify_focus(ipc: crate::hyprland::HyprlandIpc, timeout_ms: u64) {
+    use std::sync::Mutex;
+    let script = include_str!("mpris/spotify_drop.lua");
+    if ipc.eval(&format!("local timeout_ms = {timeout_ms}\n{script}")).trim() == "ok" {
+        return;
+    }
+
+    // Hyprland 0.53–0.54 has named rules but no Lua timers. Serialize updates
+    // so an earlier drop's timer never disables a newer drop's rule.
+    static GENERATION: Mutex<u64> = Mutex::new(0);
+    const ENABLE: &str = "windowrule[media-overlay-spotify-drop]:enable";
+    let Ok(mut generation) = GENERATION.lock() else { return };
+    if ipc.keyword(ENABLE, "false").trim() != "ok" {
+        return;
+    }
+    for (key, value) in [
+        ("match:class", "(?i)^(spotify|com[.]spotify[.]client)$"),
+        ("focus_on_activate", "false"),
+        ("no_initial_focus", "true"),
+    ] {
+        if ipc.keyword(&format!("windowrule[media-overlay-spotify-drop]:{key}"), value).trim() != "ok" {
+            return;
+        }
+    }
+    *generation += 1;
+    let current = *generation;
+    ipc.keyword(ENABLE, "true");
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(timeout_ms));
+        if let Ok(generation) = GENERATION.lock() {
+            if *generation == current {
+                ipc.keyword(ENABLE, "false");
+            }
+        }
+    });
+}
+
 impl MediaController for MprisMedia {
     fn info(&self) -> TrackInfo {
         let s = self.state.borrow();
@@ -491,6 +541,39 @@ impl MediaController for MprisMedia {
             Ok(track) => self.call(PLAYER, "SetPosition", (track, us(target))),
             Err(_) => self.call(PLAYER, "Seek", us(target - from)),
         }
+    }
+
+    fn play_spotify(&self, item: overlay_core::spotify::SpotifyDrop) {
+        let bus = self.bus.borrow().clone();
+        let state = self.state.borrow();
+        let target = state.players.keys().map(String::as_str)
+            .filter(|key| *key == "spotify" || key.starts_with("spotify."))
+            .min().unwrap_or("spotify");
+        let name = format!("{PREFIX}{target}");
+        let pending = self.drops.begin();
+        spawn(async move {
+            let Ok(Some(uri)) = gio::spawn_blocking(move || item.resolve()).await else { return };
+            if pending.upgrade().is_none() {
+                return;
+            }
+            if let Some(bus) = bus {
+                guard_drop(650).await;
+                if pending.upgrade().is_none() {
+                    return;
+                }
+                if bus.call_method(Some(name.as_str()), PATH, Some(PLAYER), "OpenUri", &(uri.as_str(),)).await.is_ok() {
+                    return;
+                }
+            }
+            // A cold launch can take longer than activation of a running player.
+            guard_drop(4000).await;
+            if pending.upgrade().is_none() {
+                return;
+            }
+            if let Err(e) = gio::AppInfo::launch_default_for_uri_future(&uri, None::<&gio::AppLaunchContext>).await {
+                eprintln!("media-overlay: could not open Spotify: {e}");
+            }
+        });
     }
 
     fn show_app(&self) {
@@ -650,6 +733,9 @@ mod tests {
 
     #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
     impl Fake {
+        fn open_uri(&self, uri: &str) {
+            self.0.lock().unwrap().push(format!("OpenUri {uri}"));
+        }
         fn play_pause(&self) {
             self.0.lock().unwrap().push("PlayPause".into());
         }
@@ -675,6 +761,59 @@ mod tests {
 
     async fn connect(address: String) -> zbus::Result<Connection> {
         zbus::connection::Builder::address(address.as_str())?.build().await
+    }
+
+    #[test]
+    fn legacy_focus_guard_targets_spotify_and_expires() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        let socket_path = std::env::temp_dir().join(format!("mo-focus-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let path = socket_path.clone();
+        let worker = std::thread::spawn(move || guard_spotify_focus(crate::hyprland::HyprlandIpc { socket_path: path }, 20));
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut commands = Vec::new();
+        while commands.len() < 7 && std::time::Instant::now() < deadline {
+            let Ok((mut peer, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            let mut buf = [0u8; 2048];
+            let len = peer.read(&mut buf).unwrap();
+            let command = std::str::from_utf8(&buf[..len]).unwrap();
+            peer.write_all(if command.starts_with("eval ") { b"unknown" } else { b"ok" }).unwrap();
+            commands.push(command.to_owned());
+        }
+        worker.join().unwrap();
+        std::fs::remove_file(socket_path).unwrap();
+        assert_eq!(commands.len(), 7);
+        assert!(commands[2].contains("match:class (?i)^(spotify|com[.]spotify[.]client)$"));
+        assert!(commands[3].ends_with("focus_on_activate false"));
+        assert!(commands[4].ends_with("no_initial_focus true"));
+        assert!(commands[5].ends_with("enable true"));
+        assert!(commands[6].ends_with("enable false"));
+    }
+
+    #[test]
+    fn drops_target_spotify_even_when_another_player_is_active() {
+        let Some((mut daemon, address)) = private_bus() else { return };
+        mainloop::in_own_context(|| {
+            let media = MprisMedia::following(connect(address.clone()));
+            let calls = Arc::default();
+            let fake = Fake(Arc::clone(&calls), String::new());
+            let builder = zbus::connection::Builder::address(address.as_str()).unwrap().name("org.mpris.MediaPlayer2.spotify.instance1").unwrap();
+            let _player = futures_lite::future::block_on(builder.serve_at(PATH, fake).unwrap().build()).unwrap();
+            assert!(mainloop::spin_until(Duration::from_secs(5), || media.has_track()));
+            media.update("spotify.instance1", Some(player(false, "")));
+            media.update("browser", Some(player(true, "Song")));
+            let link = "https://open.spotify.com/track/7821Yoget43Yx9vonX8DDE?autoplay_ok=1";
+            media.play_spotify(overlay_core::spotify::SpotifyDrop::parse(link).unwrap());
+            assert!(mainloop::spin_until(Duration::from_secs(5), || !calls.lock().unwrap().is_empty()));
+            assert_eq!(*calls.lock().unwrap(), ["OpenUri spotify:track:7821Yoget43Yx9vonX8DDE"]);
+        });
+        let _ = daemon.kill();
+        let _ = daemon.wait();
     }
 
     #[test]

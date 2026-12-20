@@ -32,6 +32,7 @@ pub(crate) enum Event {
     Scale,
     Closed,
     Outputs,
+    DropHover(bool),
     Cancel,
 }
 type Handler = Box<dyn Fn(Event)>;
@@ -51,6 +52,7 @@ pub(crate) struct Window {
     picture: RefCell<Option<Rc<Presented>>>,
     region: RefCell<Option<Vec<region::Cell>>>,
     mapping: RefCell<Option<Mapping>>,
+    pub drop_input: RefCell<Option<overlay_core::platform::InputRef>>,
     handler: RefCell<Option<Handler>>,
     tick: RefCell<Option<Tick>>,
 }
@@ -92,6 +94,7 @@ pub(crate) fn layer_window(namespace: &'static str, layer: Layer) -> OwnedWindow
         picture: RefCell::default(),
         region: RefCell::default(),
         mapping: RefCell::default(),
+        drop_input: RefCell::default(),
         handler: RefCell::default(),
         tick: RefCell::default(),
     });

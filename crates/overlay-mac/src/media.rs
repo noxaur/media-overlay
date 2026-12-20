@@ -56,6 +56,7 @@ struct Inner {
 
 pub struct MediaRemoteMedia {
     inner: Rc<Inner>,
+    drops: overlay_core::spotify::LatestDrop,
     post_access: Cell<Option<(std::time::Instant, bool)>>,
 }
 
@@ -89,7 +90,7 @@ impl MediaRemoteMedia {
             spoke: Cell::new(false),
         });
         LIVE.with(|l| l.borrow_mut().insert(id, Rc::downgrade(&inner)));
-        MediaRemoteMedia { inner, post_access: Cell::new(None) }
+        MediaRemoteMedia { inner, drops: Default::default(), post_access: Cell::new(None) }
     }
 }
 
@@ -364,6 +365,24 @@ impl MediaController for MediaRemoteMedia {
 
     fn trouble(&self) -> Option<Trouble> {
         self.inner.trouble.get()
+    }
+
+    fn play_spotify(&self, item: overlay_core::spotify::SpotifyDrop) {
+        let pending = self.drops.begin();
+        std::thread::spawn(move || {
+            let Some(uri) = item.resolve() else { return };
+            if pending.upgrade().is_none() {
+                return;
+            }
+            let script = r#"on run argv
+                tell application id "com.spotify.client" to play track (item 1 of argv)
+            end run"#;
+            let result = std::process::Command::new("/usr/bin/osascript").args(["-e", script, &uri]).status();
+            if !result.is_ok_and(|s| s.success()) && pending.upgrade().is_some() {
+                // Automation permission may be unavailable. Let Spotify handle the link directly.
+                let _ = std::process::Command::new("/usr/bin/open").args(["-g", "-b", "com.spotify.client", &uri]).status();
+            }
+        });
     }
 
     fn show_app(&self) {

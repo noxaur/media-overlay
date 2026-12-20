@@ -18,6 +18,7 @@ pub mod math;
 pub mod media;
 pub mod model;
 pub mod platform;
+pub mod spotify;
 pub mod trouble;
 pub mod tuning;
 pub mod turntable;

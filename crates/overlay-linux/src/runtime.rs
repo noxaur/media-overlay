@@ -94,12 +94,13 @@ impl Client {
     fn windows(&self) -> Vec<Rc<Window>> {
         self.windows.borrow().iter().filter_map(Weak::upgrade).collect()
     }
-    fn window(&self, s: &WlSurface) -> Option<Rc<Window>> {
+    pub(crate) fn window(&self, s: &WlSurface) -> Option<Rc<Window>> {
         self.windows().into_iter().find(|w| w.owns(s))
     }
 }
 pub(crate) struct DispatchState {
-    client: Rc<Client>,
+    pub(crate) client: Rc<Client>,
+    pub(crate) drops: crate::surface_drop::Drops,
     registry: RegistryState,
     seats: SeatState,
     outputs: OutputState,
@@ -155,6 +156,7 @@ fn connect() -> Result<(), Box<dyn std::error::Error>> {
     });
     let mut state = DispatchState {
         client: client.clone(),
+        drops: crate::surface_drop::Drops::new(&globals, &qh),
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
         outputs: OutputState::new(&globals, &qh),
@@ -295,8 +297,11 @@ impl SeatHandler for DispatchState {
         &mut self.seats
     }
     fn new_seat(&mut self, _: &Connection, _: &Q, _: WlSeat) {}
-    fn remove_seat(&mut self, _: &Connection, _: &Q, _: WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &Q, seat: WlSeat) {
+        self.drops.remove(&seat);
+    }
     fn new_capability(&mut self, _: &Connection, q: &Q, s: WlSeat, c: Capability) {
+        self.drops.bind(q, &s);
         if c == Capability::Touch && self.touch.is_none() {
             self.touch = self.seats.get_touch(q, &s).ok();
         }

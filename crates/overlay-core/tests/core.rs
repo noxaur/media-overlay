@@ -72,6 +72,10 @@ impl MediaController for FakeMedia {
     fn seek(&self, seconds: f64) {
         self.seeks.borrow_mut().push(seconds)
     }
+    fn play_spotify(&self, item: spotify::SpotifyDrop) {
+        assert_eq!(item.resolve().as_deref(), Some("spotify:artist:1VfZ7ea6UA8spw6YSbNGYM"));
+        self.actions.borrow_mut().push("play Spotify");
+    }
     fn show_app(&self) {
         self.actions.borrow_mut().push("open")
     }
@@ -714,6 +718,23 @@ fn vinyl_keys_follow_reading_order_and_only_act_on_a_matching_release() {
         media.likes_enabled.set(true);
         assert!(media.actions.take().is_empty(), "quarter {quarter}");
     }
+}
+
+#[test]
+fn spotify_drops_follow_the_live_setting_independently_of_vinyl_and_current_player() {
+    let (controller, _platform, _, media) = rig();
+    let flags = controller.borrow().model.flags.clone();
+    let item = || spotify::SpotifyDrop::parse("https://open.spotify.com/artist/1VfZ7ea6UA8spw6YSbNGYM").unwrap();
+    flags.set(FeatureFlag::VINYL, false);
+    assert!(controller.borrow().accepts_spotify_drops());
+    assert!(controller.borrow_mut().drop_spotify(item()));
+    assert_eq!(media.actions.take(), ["play Spotify"]);
+    flags.set(FeatureFlag::SPOTIFY_DROPS, false);
+    assert!(!controller.borrow().accepts_spotify_drops());
+    assert!(!controller.borrow_mut().drop_spotify(item()));
+    assert!(media.actions.take().is_empty());
+    flags.reset(FeatureFlag::SPOTIFY_DROPS);
+    assert!(controller.borrow().accepts_spotify_drops());
 }
 
 #[test]

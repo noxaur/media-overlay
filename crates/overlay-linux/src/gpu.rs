@@ -103,6 +103,10 @@ pub fn active() -> bool {
 }
 
 impl Gpu {
+    pub(crate) fn set_drop_hover(&mut self, active: bool) {
+        self.renderer.set_drop_hover(active);
+    }
+
     fn start() -> Option<Gpu> {
         let mut renderer = match Renderer::new() {
             Ok(r) => r,

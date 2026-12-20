@@ -165,6 +165,7 @@ impl LayerSurface {
 
 impl OverlaySurface for LayerSurface {
     fn set_input(&self, input: InputRef) {
+        self.st.window.drop_input.replace(Some(input.clone()));
         *self.st.input.borrow_mut() = Some(input);
     }
 
@@ -418,6 +419,10 @@ fn install_input(st: &Rc<State>) {
                         st.reopen(closed)
                     }
                 });
+            }
+            Event::DropHover(active) => {
+                crate::gpu::with(|g| g.set_drop_hover(active));
+                st.interact();
             }
             Event::Scale => {
                 if let Some(p) = st.platform.upgrade() {

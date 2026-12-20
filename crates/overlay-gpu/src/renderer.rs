@@ -143,6 +143,7 @@ pub struct Renderer {
     /// When the submission in flight was made (for `MO_FRAME_STATS`).
     submitted_at: Option<std::time::Instant>,
     scene_scale: Option<f64>,
+    drop_hover: bool,
     accum: Option<Rc<Texture>>,
     depth: Option<Rc<Texture>>,
     multisample: Option<Rc<Texture>>,
@@ -196,6 +197,7 @@ impl Renderer {
             presented: None,
             submitted_at: None,
             scene_scale: None,
+            drop_hover: false,
             accum: None,
             depth: None,
             multisample: None,
@@ -331,7 +333,7 @@ impl Renderer {
             Output::Surface => self.gpu.metal_objects && !self.surface_failed,
         };
         let full = IRect::new(0, 0, w as i32, h as i32);
-        let crop = if shared {
+        let crop = if shared && !self.drop_hover {
             crate::crop::crop(&commands, &rec.data.words, w, h, self.last_crop)
         } else {
             full
@@ -398,6 +400,10 @@ impl Renderer {
                 extent: ash::vk::Extent2D { width: w, height: h },
             }, ash::vk::Extent2D { width: region.width, height: region.height }));
         }
+        // The drop preview needs transparent pixels beyond the usual tight crop.
+        if self.drop_hover {
+            GpuCanvas::blur_target(rec, &mut self.res, &accum, full, 5.0 * scale);
+        }
         rec.resolve(accum, &out.tex, true).origin = (crop.x0, crop.y0);
         let readback = match output {
             #[cfg(target_os = "macos")]
@@ -455,6 +461,15 @@ impl Renderer {
         self.depth = None;
         self.readback = None;
         self.last_print = 0;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_drop_hover(&mut self, active: bool) {
+        if self.drop_hover != active {
+            self.drop_hover = active;
+            self.last_crop = None;
+            self.show_next_frame();
+        }
     }
 
     /// Makes the next frame come back as a picture even when it draws exactly what the last one did: for a
