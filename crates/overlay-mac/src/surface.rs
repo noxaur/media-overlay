@@ -4,6 +4,11 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2_app_kit::{NSDragOperation, NSDraggingInfo, NSPasteboardTypeString, NSPasteboardTypeURL};
+use objc2_core_image::CIFilter;
+use objc2_foundation::{ns_string, NSArray, NSDictionary, NSNumber};
+use overlay_core::spotify::SpotifyDrop;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearanceCustomization,
@@ -35,6 +40,34 @@ define_class!(
     unsafe impl NSObjectProtocol for InputView {}
 
     impl InputView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            let operation = if self.with(|h| h.accepts_spotify_drops()) == Some(true) && spotify_item(sender).is_some() {
+                let mask = sender.draggingSourceOperationMask();
+                if mask.contains(NSDragOperation::Copy) { NSDragOperation::Copy } else { mask & NSDragOperation::Link }
+            } else {
+                NSDragOperation::None
+            };
+            self.set_drop_blur(!operation.is_empty());
+            operation
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _sender: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.set_drop_blur(false);
+        }
+
+        #[unsafe(method(draggingEnded:))]
+        fn dragging_ended(&self, _sender: &ProtocolObject<dyn NSDraggingInfo>) {
+            self.set_drop_blur(false);
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drop(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            self.set_drop_blur(false);
+            spotify_item(sender).and_then(|item| self.with(|h| h.drop_spotify(item))).unwrap_or(false)
+        }
+
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             true
@@ -100,10 +133,39 @@ fn pointer(e: &NSEvent) -> PointerEvent {
     }
 }
 
+fn spotify_item(sender: &ProtocolObject<dyn NSDraggingInfo>) -> Option<SpotifyDrop> {
+    let board = sender.draggingPasteboard();
+    let types = unsafe { [NSPasteboardTypeURL, NSPasteboardTypeString] };
+    types.into_iter().find_map(|ty| SpotifyDrop::parse(&board.stringForType(ty)?.to_string()))
+}
+
 impl InputView {
     fn new(mtm: MainThreadMarker, size: NSSize) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(InputIvars { input: RefCell::new(None) });
-        unsafe { msg_send![super(this), initWithFrame: NSRect::new(NSPoint::ZERO, size)] }
+        let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::new(NSPoint::ZERO, size)] };
+        let types = unsafe { [NSPasteboardTypeURL, NSPasteboardTypeString] };
+        view.registerForDraggedTypes(&NSArray::from_slice(&types));
+        view
+    }
+
+    // Filter only the hosted record, leaving the desktop behind its transparent edges sharp.
+    fn set_drop_blur(&self, active: bool) {
+        let Some(layer) = self.layer() else { return };
+        if active {
+            self.setLayerUsesCoreImageFilters(true);
+        }
+        let filters = if active {
+            let radius = NSNumber::new_f64(5.0);
+            let params = NSDictionary::from_slices(&[ns_string!("inputRadius")], &[&*radius as &AnyObject]);
+            // SAFETY: CIGaussianBlur accepts a numeric inputRadius.
+            unsafe { CIFilter::filterWithName_withInputParameters(ns_string!("CIGaussianBlur"), Some(&params)) }
+                .map(|filter| NSArray::from_slice(&[&*filter as &AnyObject]))
+        } else { None };
+        // SAFETY: the root layer is owned by this view and the array contains only a CIFilter.
+        unsafe { layer.setFilters(filters.as_deref()) };
+        if filters.is_none() {
+            self.setLayerUsesCoreImageFilters(false);
+        }
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut dyn OverlayInputHandler) -> R) -> Option<R> {

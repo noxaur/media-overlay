@@ -468,6 +468,33 @@ fn watch_monitors(st: &Rc<State>) {
 fn install_input(st: &Rc<State>) {
     let area = &st.area;
 
+    // Browsers can initially propose MOVE. Explicitly negotiate a copy so the
+    // source keeps its selection, and read the original MIME data on release.
+    let formats = gdk::ContentFormats::new(crate::surface_drop::FORMATS);
+    let target = gtk4::DropTargetAsync::new(Some(formats.clone()), gdk::DragAction::COPY);
+    let w = Rc::downgrade(st);
+    target.connect_accept(move |_, drop| {
+        formats.match_(&drop.formats())
+            && w.upgrade().and_then(|st| with_input(&st.input(), |h| h.accepts_spotify_drops())).unwrap_or(false)
+    });
+    target.connect_drag_enter(|_, _, _, _| gdk::DragAction::COPY);
+    target.connect_drag_motion(|_, _, _, _| gdk::DragAction::COPY);
+    let w = Rc::downgrade(st);
+    target.connect_drop(move |_, drop, _, _| {
+        let (w, drop) = (w.clone(), drop.clone());
+        crate::mainloop::spawn(async move {
+            let read = glib::future_with_timeout(std::time::Duration::from_secs(2), crate::surface_drop::read(&drop));
+            let accepted = match (w.upgrade(), read.await) {
+                (Some(st), Ok(Some(item))) => with_input(&st.input(), |h| h.drop_spotify(item)).unwrap_or(false),
+                _ => false,
+            };
+            drop.finish(if accepted { gdk::DragAction::COPY } else { gdk::DragAction::empty() });
+        });
+        true
+    });
+    area.add_css_class("spotify-drop");
+    area.add_controller(target);
+
     let drag = gtk4::GestureDrag::new();
     drag.set_button(1);
     let start = Rc::new(Cell::new(Point::ZERO));

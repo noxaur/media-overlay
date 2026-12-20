@@ -45,6 +45,8 @@ impl FeatureFlag {
     pub const MENUBAR_CARD: FeatureFlag = FeatureFlag::new("menubarCard", "Menu bar popover", &[PlatformKind::MacOS, PlatformKind::Linux], true);
     /// Liquid Glass behind the menu bar card (macOS 26+); off draws the older frosted popover.
     pub const LIQUID_GLASS: FeatureFlag = FeatureFlag::new("liquidGlass", "Liquid Glass", &[PlatformKind::MacOS], true);
+    pub const SPOTIFY_DROPS: FeatureFlag =
+        FeatureFlag::new("spotifyDrops", "Spotify drops", &[PlatformKind::MacOS, PlatformKind::Linux], true);
     pub const SPOTIFY_HEART: FeatureFlag = FeatureFlag::new("spotifyHeart", "Spotify heart", &[PlatformKind::MacOS, PlatformKind::Linux], false);
     /// A key on the vinyl cabinet that opens Spotify while it is the player.
     pub const SPOTIFY_BUTTON: FeatureFlag =
@@ -67,6 +69,7 @@ impl FeatureFlag {
         Self::MENUBAR_CARD,
         Self::LIQUID_GLASS,
         Self::SPOTIFY_HEART,
+        Self::SPOTIFY_DROPS,
         Self::SPOTIFY_BUTTON,
         Self::HYPRLAND_RULES,
     ];
