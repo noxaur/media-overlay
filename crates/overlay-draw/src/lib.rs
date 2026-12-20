@@ -22,3 +22,7 @@ pub use compose::{Compositor, FlatCompositor, LayerSpec, Response, Transform3D, 
 pub use paint::{even_stops, sampled_stops, stop, Affine, BlendMode, Color, CustomPaint, DreamMaterial, Material, SpanShader, VinylMaterial, VINYL_CHANNELS, FillRule, LineCap, LineJoin, Paint, Path, PathEl, Shadow, Stop, StrokeStyle};
 
 mod premultiply;
+
+/// Keep Studio's temporary stroke weight out of pixel and outline comparisons.
+#[cfg(test)]
+static TUNING_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

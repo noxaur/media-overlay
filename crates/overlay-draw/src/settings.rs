@@ -528,6 +528,7 @@ mod tests {
 
     #[test]
     fn studio_resizes_captures_drags_and_restores_without_changing_flags() {
+        let _guard = crate::TUNING_LOCK.lock().unwrap();
         let mut v = view(&[]);
         v.studio.enabled = true;
         v.studio.open = false;
