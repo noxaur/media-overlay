@@ -33,13 +33,3 @@ The overlay uses native Wayland through Smithay Client Toolkit. It needs a compo
 To build on Ubuntu 24.04, install `pkg-config libglib2.0-dev libxkbcommon-dev` alongside Rust and a C toolchain. Run `cargo run -p media-overlay -- --capabilities` to check your session. GLib runs the event loop and GIO reads desktop preferences. No GTK installation is required.
 
 Set `MO_DEBUG=1` to see how frames reach the compositor. Set `MO_DMABUF=0` to force shared-memory presentation.
-
-## Architecture checks
-
-See the [AEL guide](docs/ael.md) for the local Workbench, staged checks, contract examples and review workflow. AEL 0.3.0 is optional for building the player.
-
-```sh
-ael map
-ael contract crates/overlay-gpu/src/renderer.rs
-ael check --strict
-```
