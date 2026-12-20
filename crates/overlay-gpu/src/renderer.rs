@@ -259,6 +259,12 @@ impl Renderer {
         Ok(sent)
     }
 
+    fn release_attachments(&mut self) {
+        self.accum = None;
+        self.depth = None;
+        self.multisample = None;
+    }
+
     /// Records a frame of `scene` into `rec`, to be submitted with whatever else it holds: its layers, the
     /// composite and, for `Output::Pixels`, the read-back. None when nothing changed, there was no free output
     /// image, or `scene` couldn't draw (what it recorded is taken out of `rec` again).
@@ -277,9 +283,7 @@ impl Renderer {
             // Let go before allocating at the new scale. Holding both sets through
             // recording can double the attachment cost during a continuous resize.
             self.res.discard_previous_scale();
-            self.accum = None;
-            self.depth = None;
-            self.multisample = None;
+            self.release_attachments();
             self.readback = None;
             self.last_crop = None;
             #[cfg(target_os = "macos")]
@@ -333,11 +337,12 @@ impl Renderer {
             Output::Surface => self.gpu.metal_objects && !self.surface_failed,
         };
         let full = IRect::new(0, 0, w as i32, h as i32);
-        let crop = if shared && !self.drop_hover {
-            crate::crop::crop(&commands, &rec.data.words, w, h, self.last_crop)
+        let bounds = if !self.drop_hover {
+            crate::crop::projected_bounds(&commands, &rec.data.words, full)
         } else {
             full
         };
+        let crop = if shared { crate::crop::crop(bounds, full, self.last_crop) } else { full };
         // Keep alignment padding out of the crop hysteresis. Otherwise each
         // shift can add another few pixels to the previous frame's width.
         #[cfg(target_os = "linux")]
@@ -365,14 +370,20 @@ impl Renderer {
         let next_crop = shared.then_some(crop);
         self.last_crop = next_crop;
         let region = crate::Region { x: crop.x0 as u32, y: crop.y0 as u32, width: w, height: h };
+        // Pixel readback still returns a full window. Only the intermediate color,
+        // depth and MSAA attachments need to reach the last projected pixel.
+        let end = if shared { crop } else { bounds };
         let (scene_w, scene_h) = (
-            crate::crop::attachment(crop.x1 as u32, w, self.accum.as_ref().map(|t| t.width)),
-            crate::crop::attachment(crop.y1 as u32, h, self.accum.as_ref().map(|t| t.height)),
+            crate::crop::attachment(end.x1 as u32, w, self.accum.as_ref().map(|t| t.width)),
+            crate::crop::attachment(end.y1 as u32, h, self.accum.as_ref().map(|t| t.height)),
         );
         let (w, h) = (out.tex.width, out.tex.height);
         let accum = match &self.accum {
             Some(a) if a.width == scene_w && a.height == scene_h => a.clone(),
             _ => {
+                // The previous submission has finished. Release the entire old set
+                // before allocating replacements, especially the multisampled color.
+                self.release_attachments();
                 let a = Texture::new(&self.gpu, scene_w, scene_h, Kind::Target, false)?;
                 self.accum = Some(a.clone());
                 a
@@ -381,7 +392,7 @@ impl Renderer {
         rec.clear(&accum, (0, 0));
         let pass = rec.pass(&accum, (0, 0));
         if has_mesh {
-            if self.depth.as_ref().is_none_or(|t| (t.width, t.height) != (scene_w, scene_h)) {
+            if self.depth.is_none() {
                 if self.gpu.mesh_samples != ash::vk::SampleCountFlags::TYPE_1 {
                     self.multisample = Some(Texture::new(&self.gpu, scene_w, scene_h, Kind::Multisample, false)?);
                 }
@@ -394,10 +405,10 @@ impl Renderer {
             self.multisample = None;
         }
         pass.cmds = commands;
-        if crop != full {
+        if crop != full || (scene_w, scene_h) != (w, h) {
             pass.crop = Some((ash::vk::Rect2D {
                 offset: ash::vk::Offset2D { x: region.x as i32, y: region.y as i32 },
-                extent: ash::vk::Extent2D { width: w, height: h },
+                extent: ash::vk::Extent2D { width: w.min(scene_w), height: h.min(scene_h) },
             }, ash::vk::Extent2D { width: region.width, height: region.height }));
         }
         // The drop preview needs transparent pixels beyond the usual tight crop.
@@ -456,9 +467,7 @@ impl Renderer {
         self.slots.clear();
         self.slots_for = None;
         self.last_crop = None;
-        self.accum = None;
-        self.multisample = None;
-        self.depth = None;
+        self.release_attachments();
         self.readback = None;
         self.last_print = 0;
     }
@@ -1344,4 +1353,33 @@ fn spinning_vinyl_relights_without_repainting_the_pressing() {
     m.tilt_y.x += 2.;
     assert!(draw(&mut r, &m).is_some());
     assert_eq!(r.layers["record-surface"].generation, 4);
+}
+
+#[test]
+fn smaller_attachments_preserve_full_readback_and_transparent_margins() {
+    use overlay_core::geom::Rect;
+    use overlay_draw::{Color, Path, Transform3D};
+
+    let mut renderer = Renderer::new().unwrap();
+    for scale in [1.0, 1.25, 2.0] {
+        let mut render = |force_full| {
+            let result = renderer.frame(Size::new(660., 360.), scale, &Output::Pixels, |c| {
+                let bounds = Rect::new(0., 0., 48., 48.);
+                let spec = LayerSpec::new("square", bounds).key(1).transform(Transform3D::translate(48., 50., 0.));
+                c.layer(&spec, &mut |canvas| overlay_draw::canvas::fill(canvas, &Path::rect(bounds), Color::rgb(1., 0., 0.)));
+                if force_full {
+                    c.layer(&LayerSpec::new("corner", Rect::new(659., 359., 1., 1.)), &mut |_| {});
+                }
+                true
+            }).unwrap();
+            let Some(Presented::Pixels(img)) = result else { panic!("missing pixels") };
+            let a = renderer.accum.as_ref().unwrap();
+            assert_eq!(a.width < img.width && a.height < img.height, !force_full);
+            img
+        };
+        let reference = render(true);
+        let got = render(false);
+        assert_eq!((got.width, got.height), (reference.width, reference.height));
+        assert!(got.pixels == reference.pixels);
+    }
 }

@@ -1,4 +1,4 @@
-//! Physical pixel bounds shared by the zero-copy presentation paths.
+//! Physical pixel bounds for scene attachments and zero-copy presentation.
 use crate::irect::IRect;
 
 /// Top-left origin of the exported image and the original full viewport size, in pixels.
@@ -12,11 +12,10 @@ pub struct Region {
 
 /// Bound the actual projected geometry, including depth, texture padding and perspective.
 /// A box crossing the eye plane cannot be bounded this way. Use the full window then.
-pub(crate) fn crop(cmds: &[crate::frame::Cmd], words: &[u32], width: u32, height: u32, previous: Option<IRect>) -> IRect {
+pub(crate) fn projected_bounds(cmds: &[crate::frame::Cmd], words: &[u32], full: IRect) -> IRect {
     use crate::frame::Cmd;
     use overlay_core::geom::pt;
 
-    let full = IRect::new(0, 0, width as i32, height as i32);
     let mut area = IRect::EMPTY;
     for cmd in cmds {
         let Cmd::Composite { words: base, mesh, clip, .. } = cmd else { return full };
@@ -48,9 +47,10 @@ pub(crate) fn crop(cmds: &[crate::frame::Cmd], words: &[u32], width: u32, height
         }
     }
     let area = area.intersect(&full);
-    if area.is_empty() {
-        return full;
-    }
+    if area.is_empty() { full } else { area }
+}
+
+pub(crate) fn crop(area: IRect, full: IRect, previous: Option<IRect>) -> IRect {
     let (x0, x1) = crop_axis(area.x0, area.x1, full.x1, previous.map(|r| (r.x0, r.x1)));
     let (y0, y1) = crop_axis(area.y0, area.y1, full.y1, previous.map(|r| (r.y0, r.y1)));
     IRect::new(x0, y0, x1, y1)
