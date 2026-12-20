@@ -1360,21 +1360,25 @@ fn smaller_attachments_preserve_full_readback_and_transparent_margins() {
     use overlay_core::geom::Rect;
     use overlay_draw::{Color, Path, Transform3D};
 
+    // Leave more than two 128 px allocation blocks beyond the square on
+    // both axes, even at 1×, so macOS also shrinks the previous full target.
+    let size = Size::new(660., 512.);
     let mut renderer = Renderer::new().unwrap();
     for scale in [1.0, 1.25, 2.0] {
         let mut render = |force_full| {
-            let result = renderer.frame(Size::new(660., 360.), scale, &Output::Pixels, |c| {
+            let result = renderer.frame(size, scale, &Output::Pixels, |c| {
                 let bounds = Rect::new(0., 0., 48., 48.);
                 let spec = LayerSpec::new("square", bounds).key(1).transform(Transform3D::translate(48., 50., 0.));
                 c.layer(&spec, &mut |canvas| overlay_draw::canvas::fill(canvas, &Path::rect(bounds), Color::rgb(1., 0., 0.)));
                 if force_full {
-                    c.layer(&LayerSpec::new("corner", Rect::new(659., 359., 1., 1.)), &mut |_| {});
+                    c.layer(&LayerSpec::new("corner", Rect::new(size.width - 1., size.height - 1., 1., 1.)), &mut |_| {});
                 }
                 true
             }).unwrap();
             let Some(Presented::Pixels(img)) = result else { panic!("missing pixels") };
             let a = renderer.accum.as_ref().unwrap();
-            assert_eq!(a.width < img.width && a.height < img.height, !force_full);
+            assert_eq!(a.width < img.width, !force_full);
+            assert_eq!(a.height < img.height, !force_full);
             img
         };
         let reference = render(true);
