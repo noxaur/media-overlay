@@ -222,9 +222,14 @@ impl MprisMedia {
             return;
         }
         let Some(p) = s.track().cloned() else {
+            // Empty property reports can keep arriving after the track is gone.
+            // Wake on the loss of the track or player, or to undo an optimistic play.
+            let changed = s.current != before || old.is_some() || s.clock.playing;
             (s.clock, s.art) = Default::default();
             drop(state);
-            self.notify();
+            if changed {
+                self.notify();
+            }
             return;
         };
         // A repeated properties signal still rebases the clock, but a timestamp alone
@@ -692,6 +697,25 @@ mod tests {
             m.update("x", Some(player(false, "T")));
             m.update("x", Some(Player { position: 5.0, ..player(false, "T") }));
             assert_eq!(count.get(), 3);
+        })
+    }
+
+    #[test]
+    fn repeated_empty_reports_leave_the_settled_record_asleep() {
+        offline(|m| {
+            let count = Rc::new(Cell::new(0));
+            let n = count.clone();
+            m.on_change(move || n.set(n.get() + 1));
+            m.update("x", Some(player(false, "Track")));
+            m.update("x", Some(player(false, "")));
+            assert_eq!(count.get(), 2);
+            m.update("x", Some(player(false, "")));
+            m.update("other", Some(player(false, "")));
+            assert_eq!(count.get(), 2);
+            m.update("x", None);
+            assert_eq!(count.get(), 3, "the followed player went away");
+            m.update("other", Some(player(false, "Next")));
+            assert_eq!(count.get(), 4);
         })
     }
 

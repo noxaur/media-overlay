@@ -444,16 +444,7 @@ impl LinuxPlatform {
         if let Some(item) = self.tray.borrow().upgrade() {
             item.frame(now.as_secs_f64(), m);
         }
-        let moving = visible && (m.icon_animating()
-            || m.day_cycle_preview
-            || m.hand_on
-            // Includes the whole dropdown transition and its independently animated controls.
-            || m.dock == overlay_core::Dock::Menubar
-            || m.record.progress(m.t) < 1.0
-            || (m.record.now.is_some() && !m.record_still())
-            || m.knob.v.abs() > 0.001
-            || m.arm_travel.v.abs() > 0.001
-            || m.arm_lift.v.abs() > 0.001);
+        let moving = visible && overlay_animating(m);
         let mut cadence = self.cadence.borrow_mut();
         let was_active = cadence.pace.uses_display();
         // On Hyprland the CD tilts even outside its input region. Use
@@ -511,6 +502,25 @@ impl LinuxPlatform {
         });
         self.timer.replace(Some(id));
     }
+}
+
+fn overlay_animating(m: &overlay_core::Model) -> bool {
+    // A monitor can publish nonzero samples indefinitely below the visualizer's
+    // noise floor. Keep probing it while settled, including between FFT updates.
+    let audio = &m.analyzer;
+    m.playback_animating()
+        || audio.onset > 0.0001
+        || audio.bands.iter().any(|&v| v > 0.0001)
+        || audio.wave.iter().any(|v| v.abs() > 0.0001)
+        || m.day_cycle_preview
+        || m.hand_on
+        // Includes the whole dropdown transition and its independently animated controls.
+        || m.dock == overlay_core::Dock::Menubar
+        || m.record.progress(m.t) < 1.0
+        || (m.record.now.is_some() && !m.record_still())
+        || m.knob.v.abs() > 0.001
+        || m.arm_travel.v.abs() > 0.001
+        || m.arm_lift.v.abs() > 0.001
 }
 
 fn display_of(s: &crate::hyprland::Screen) -> Display {
@@ -656,6 +666,33 @@ impl Platform for LinuxPlatform {
 mod tests {
     use super::*;
     use overlay_core::{FeatureFlag, FeatureFlags};
+
+    #[test]
+    fn monitor_noise_settles_but_visible_motion_restarts_the_display() {
+        let mut m = overlay_core::Model::default();
+        m.analyzer.silent = false;
+        m.analyzer.level = 0.000032;
+        m.analyzer.wave.fill(0.00001);
+        assert!(!overlay_animating(&m));
+
+        m.analyzer.level = 0.2;
+        assert!(overlay_animating(&m));
+        m.analyzer.level = 0.0;
+        m.analyzer.silent = true;
+        m.analyzer.bands[12] = 0.1;
+        assert!(overlay_animating(&m), "let the spectrum decay");
+        m.analyzer.bands.fill(0.0);
+        assert!(!overlay_animating(&m));
+
+        m.hand_on = true;
+        assert!(overlay_animating(&m));
+        m.hand_on = false;
+        m.arm_travel.v = 0.2;
+        assert!(overlay_animating(&m));
+        m.arm_travel.v = 0.0;
+        m.record.since = m.t;
+        assert!(overlay_animating(&m), "finish the transition to the new track");
+    }
 
     #[test]
     fn hover_supplies_core_coordinates_without_overwriting_drag_positions() {

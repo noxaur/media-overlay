@@ -314,8 +314,12 @@ impl Model {
     }
 
     pub fn icon_animating(&self) -> bool {
-        demo() || self.deck.spinning() || !self.analyzer.silent
-            || self.analyzer.level > 0.0001 || self.analyzer.bass > 0.0001
+        !self.analyzer.silent || self.playback_animating()
+    }
+
+    /// Includes the coast after pause and the decay of the level and bass meters.
+    pub fn playback_animating(&self) -> bool {
+        demo() || self.deck.spinning() || self.analyzer.level > 0.0001 || self.analyzer.bass > 0.0001
     }
 
     /// Pause the reflections and scribble together while the mounted turntable is quiet.
