@@ -8,6 +8,39 @@ use crate::{
     pt, Dock, FeatureFlag, KeyPress, MenuEntry, OverlayInputHandler, PointerCursor, PointerEvent, ScrollEvent, Spring, Vector,
 };
 
+impl OverlayController {
+    /// End an interrupted gesture without clicking, seeking or throwing the window.
+    pub fn cancel_pointer(&mut self) {
+        let drag = std::mem::take(&mut self.drag);
+        match drag.grab {
+            Grab::Platter { .. } => {
+                self.model.deck.cancel_scrub();
+                self.model.hand_on = false;
+            }
+            Grab::Window { .. } => {
+                if self.model.dock == Dock::Free {
+                    self.target = self.center();
+                    self.cx.v = 0.0;
+                    self.cy.v = 0.0;
+                    self.model.menubar_goal = 0.0;
+                }
+                if let Some(bar) = &self.menubar {
+                    bar.highlight(false);
+                }
+            }
+            Grab::Arm { .. } => self.model.arm_held = None,
+            Grab::DeckButton { .. } => self.model.pressed_deck_button = None,
+            Grab::Tab { .. } => self.model.pressed_button = None,
+            Grab::DeckBody { .. } => {
+                let quarter = PI / 2.0;
+                self.model.deck_angle_goal = (self.model.deck_angle_goal / quarter).round() * quarter;
+            }
+            Grab::None | Grab::Volume { .. } | Grab::Pulley => {}
+        }
+        self.surface.set_cursor(PointerCursor::Arrow);
+    }
+}
+
 impl OverlayInputHandler for OverlayController {
     fn pointer_down(&mut self, event: PointerEvent) {
         let point = event.location;

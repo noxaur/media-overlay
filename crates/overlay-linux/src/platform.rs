@@ -1,4 +1,4 @@
-//! `Platform` for Linux: MPRIS for media, the PipeWire/PulseAudio monitor for sound, and (once GTK has started)
+//! `Platform` for Linux: MPRIS for media, the PipeWire/PulseAudio monitor for sound, and (once connected to Wayland)
 //! a wlr-layer-shell overlay and a StatusNotifierItem tray icon. Hyprland's IPC fills in what Wayland keeps
 //! from clients: where the monitors and bars are, and where the pointer is.
 
@@ -7,8 +7,8 @@ use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use gtk4::gdk;
-use gtk4::prelude::*;
+use gio::prelude::*;
+use crate::layer_shell::Window;
 use overlay_core::geom::{pt, Point};
 use overlay_core::platform::{Display, PlatformCapabilities, PreferenceStore, StatusAreaItem, StatusPanel, Token};
 use overlay_core::OutputVolume;
@@ -16,7 +16,7 @@ use overlay_core::{AudioSource, MediaController, Platform};
 
 use crate::cadence::{Cadence, Pace};
 use crate::desktop::LinuxDesktop;
-use crate::hyprland::{HyprMonitor, HyprlandIpc, ScreenSpace};
+use crate::hyprland::{HyprlandIpc, ScreenSpace};
 use crate::mainloop;
 use crate::audio::MonitorAudio;
 use crate::mpris::MprisMedia;
@@ -62,7 +62,7 @@ pub struct LinuxPlatform {
     timer: RefCell<Option<glib::SourceId>>,
     tick: RefCell<Option<FrameTick>>,
     cadence: RefCell<Cadence>,
-    window: glib::WeakRef<gtk4::Window>,
+    window: RefCell<Weak<Window>>,
     ticking: Cell<bool>,
     vsync: Cell<Option<Instant>>,
 
@@ -106,7 +106,7 @@ impl LinuxPlatform {
             tick: RefCell::new(None),
             vsync: Cell::new(None),
             cadence: RefCell::default(),
-            window: glib::WeakRef::new(),
+            window: RefCell::default(),
             ticking: Cell::new(false),
             card_content: RefCell::new(None),
             card: RefCell::new(Weak::new()),
@@ -173,7 +173,7 @@ impl LinuxPlatform {
         let mut c = PlatformCapabilities::NONE;
         c.media_control = crate::mpris::session_bus_present();
         c.system_audio = crate::audio::available();
-        if crate::runtime::started() && crate::layer_shell::is_supported() {
+        if crate::runtime::started() {
             c.free_placement = true;
             c.click_through = true;
             // Hyprland leaves a layer surface wherever its margins put it, past the monitor edge included.
@@ -193,7 +193,8 @@ impl LinuxPlatform {
         }
         let monitors = match &self.hyprland {
             Some(h) => h.monitors(),
-            None => self.gdk_monitors(),
+            None if crate::runtime::started() => crate::runtime::client().outputs.borrow().iter().map(|(_, m, _)| m.clone()).collect(),
+            None => Vec::new(),
         };
         let fresh = ScreenSpace::new(monitors);
         let mut slot = self.space.borrow_mut();
@@ -297,32 +298,6 @@ impl LinuxPlatform {
         }
     }
 
-    pub(crate) fn gdk_monitor(&self, name: &str) -> Option<gdk::Monitor> {
-        let list = gdk::Display::default()?.monitors();
-        (0..list.n_items())
-            .filter_map(|i| list.item(i).and_downcast::<gdk::Monitor>())
-            .find(|m| m.connector().as_deref() == Some(name))
-    }
-
-    /// Monitors from GDK, for compositors without Hyprland's IPC. GDK knows no reserved areas.
-    fn gdk_monitors(&self) -> Vec<HyprMonitor> {
-        if !crate::runtime::started() {
-            return Vec::new();
-        }
-        let Some(display) = gdk::Display::default() else { return Vec::new() };
-        let list = display.monitors();
-        (0..list.n_items())
-            .filter_map(|i| list.item(i).and_downcast::<gdk::Monitor>().map(|m| (i, m)))
-            .map(|(i, m)| {
-                let r = m.geometry();
-                let name = m.connector().map(|c| c.to_string()).unwrap_or_else(|| format!("monitor-{i}"));
-                let mut mon = HyprMonitor::new(&name, f64::from(r.x()), f64::from(r.y()), f64::from(r.width()), f64::from(r.height()));
-                mon.focused = i == 0;
-                mon
-            })
-            .collect()
-    }
-
     /// Layer rules so the overlay moves without Hyprland's open/close animation lagging behind it,
     /// isn't dimmed like a bar, and so the dropdown card is frosted like the macOS one. Runtime only: nothing
     /// is written to the user's config.
@@ -407,8 +382,8 @@ impl LinuxPlatform {
         }
     }
 
-    pub(crate) fn attach_window(&self, window: &gtk4::Window) {
-        self.window.set(Some(window));
+    pub(crate) fn attach_window(&self, window: &Rc<Window>) {
+        self.window.replace(Rc::downgrade(window));
     }
 
     pub(crate) fn interact(&self) {
@@ -429,7 +404,7 @@ impl LinuxPlatform {
     }
 
     fn start_ticks(&self) {
-        let Some(window) = self.window.upgrade() else { return };
+        let Some(window) = self.window.borrow().upgrade() else { return };
         if !window.is_visible() {
             // A hidden window never gets a compositor callback.
             if self.tick.borrow().is_some() {
@@ -445,10 +420,8 @@ impl LinuxPlatform {
             self.arm_timer(self.cadence.borrow().pace.period(Self::max_fps()));
         }
         let me = self.me.clone();
-        window.add_tick_callback(move |_, clock| {
+        window.add_tick_callback(move |micros| {
             let Some(p) = me.upgrade() else { return glib::ControlFlow::Break };
-            // Use presented timings. The current frame has no refresh interval yet.
-            let micros = clock.refresh_info(clock.frame_time()).0;
             p.vsync.set(Some(Instant::now()));
             let due = p.cadence.borrow_mut().vsync(micros, p.started.elapsed(), Self::max_fps());
             if due {
@@ -483,7 +456,7 @@ impl LinuxPlatform {
             || m.arm_lift.v.abs() > 0.001);
         let mut cadence = self.cadence.borrow_mut();
         let was_active = cadence.pace.uses_display();
-        // On Hyprland the CD tilts even outside its GTK input region. Use
+        // On Hyprland the CD tilts even outside its input region. Use
         // the position already sampled by the controller, without another IPC.
         let pointer = self.cursor.get().map(|(_, p)| p);
         if self.previous_pointer.replace(pointer) != pointer && visible && !m.vinyl {
@@ -636,7 +609,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn make_status_panel(&self) -> Option<Box<dyn StatusPanel>> {
-        if !crate::runtime::started() || !crate::layer_shell::is_supported() {
+        if !crate::runtime::started() {
             return None;
         }
         let content = self.card_content.borrow().clone()?;
@@ -647,7 +620,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn has_settings(&self) -> bool {
-        self.settings_content.borrow().is_some() && crate::runtime::started() && crate::layer_shell::is_supported()
+        self.settings_content.borrow().is_some() && crate::runtime::started()
     }
 
     fn open_settings(&self) {

@@ -311,7 +311,7 @@ pub trait View {
     fn event(&mut self, e: ViewEvent) -> Response;
 }
 
-/// What a native host (an NSView, a GTK widget, a tray icon) draws and how it reacts. Takes `&self`:
+/// What a native host (an NSView, a Wayland surface, a tray icon) draws and how it reacts. Takes `&self`:
 /// implementors keep their state in cells, because a redraw can arrive while an event is being handled.
 pub trait ViewContent {
     fn size(&self) -> Size;

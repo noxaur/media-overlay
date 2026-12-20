@@ -961,8 +961,8 @@ impl Batch<'_> {
         self.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     }
 
-    /// The Wayland surface scale excludes application zoom. GTK can hand a
-    /// DMA-BUF directly to the compositor only at integral surface coordinates.
+    /// The Wayland surface scale excludes application zoom. The cropped
+    /// DMA-BUF subsurface is positioned in integral surface coordinates.
     #[cfg(target_os = "linux")]
     pub fn set_dmabuf_scale(&mut self, scale: f64) {
         if self.r.dmabuf_scale != scale {

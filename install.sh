@@ -100,14 +100,13 @@ install_linux() {
 
   # The runtime libraries the binary links or loads.
   missing=""
-  for lib in libgtk-4.so.1 libgtk4-layer-shell.so libvulkan.so.1; do
+  for lib in libglib-2.0.so.0 libgio-2.0.so.0 libxkbcommon.so.0 libvulkan.so.1; do
     ldconfig -p 2>/dev/null | grep -q "$lib" || missing="$missing $lib"
   done
   if [ -n "$missing" ]; then
     echo "Missing:$missing" >&2
-    echo "On Arch: sudo pacman -S gtk4 gtk4-layer-shell libpulse vulkan-icd-loader (and your GPU's Vulkan driver)" >&2
-    echo "On Debian 13 / Ubuntu 24.10 or later: sudo apt install libgtk-4-1 libgtk4-layer-shell0 libvulkan1 mesa-vulkan-drivers pulseaudio-utils" >&2
-    echo "(Ubuntu 24.04 doesn't package gtk4-layer-shell: build it from https://github.com/wmww/gtk4-layer-shell)" >&2
+    echo "On Arch: sudo pacman -S glib2 libxkbcommon libpulse vulkan-icd-loader (and your GPU's Vulkan driver)" >&2
+    echo "On Debian 13 / Ubuntu 24.04 or later: sudo apt install libglib2.0-0t64 libxkbcommon0 libvulkan1 mesa-vulkan-drivers pulseaudio-utils" >&2
   fi
 
   pkill -x MediaOverlay 2>/dev/null || true

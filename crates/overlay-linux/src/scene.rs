@@ -1,112 +1,149 @@
-//! The overlay as GTK shows it: `SceneWidget` shows one render node, a single texture, the frame overlay-gpu
-//! finished (see `gpu`). A frame that changes nothing isn't handed to GTK at all.
+//! A transparent layer owns input and placement. A synchronized subsurface shows
+//! the cropped image, so its buffer can be passed straight to the compositor.
+use crate::runtime::Client;
+use overlay_gpu::Presented;
+use smithay_client_toolkit::compositor::Region;
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    os::fd::AsFd,
+    rc::{Rc, Weak},
+};
+use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm::Format, wl_subsurface::WlSubsurface, wl_surface::WlSurface};
+use wayland_protocols::wp::{
+    linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
+    viewporter::client::wp_viewport::WpViewport,
+};
 
-use std::cell::{Cell, RefCell};
-
-use gtk4::prelude::*;
-use gtk4::subclass::prelude::*;
-use gtk4::{gdk, glib, graphene, gsk};
-
-mod imp {
-    use super::*;
-
-    #[derive(Default)]
-    pub struct SceneWidget {
-        pub node: RefCell<Option<(gsk::RenderNode, i32, i32)>>,
-        pub size: Cell<(i32, i32)>,
+pub(crate) struct Scene {
+    parent: WlSurface,
+    child: WlSurface,
+    sub: WlSubsurface,
+    viewport: WpViewport,
+    generation: Cell<u64>,
+}
+impl Drop for Scene {
+    fn drop(&mut self) {
+        self.viewport.destroy();
+        self.sub.destroy();
+        self.child.destroy();
     }
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for SceneWidget {
-        const NAME: &'static str = "MediaOverlayScene";
-        type Type = super::SceneWidget;
-        type ParentType = gtk4::Widget;
+}
+impl Scene {
+    pub fn new(c: &Client, parent: &WlSurface) -> Rc<Self> {
+        let (sub, child) = c.subs.create_subsurface(parent.clone(), &c.qh);
+        let region = Region::new(&c.compositor).unwrap();
+        child.set_input_region(Some(region.wl_region()));
+        let viewport = c.viewport.get_viewport(&child, &c.qh, ());
+        Rc::new(Self { parent: parent.clone(), child, sub, viewport, generation: Cell::new(0) })
     }
-
-    impl ObjectImpl for SceneWidget {}
-
-    impl WidgetImpl for SceneWidget {
-        fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
-            let (w, h) = self.size.get();
-            let v = if orientation == gtk4::Orientation::Horizontal { w } else { h };
-            (v, v, -1, -1)
-        }
-
-        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
-            if let Some((node, width, height)) = self.node.borrow().as_ref() {
-                // A resized overlay can still be waiting on the GPU. Fit the last
-                // picture to the current window until its replacement arrives.
-                let (w, h) = self.size.get();
-                if (w, h) == (*width, *height) {
-                    snapshot.append_node(node);
+    pub fn clear(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.child.attach(None, 0, 0);
+        self.commit();
+    }
+    pub fn show(self: &Rc<Self>, c: &Client, image: Rc<Presented>, size: (i32, i32), opacity: f64) {
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        match image.as_ref() {
+            Presented::Pixels(img) => {
+                let (w, h) = (img.width as i32, img.height as i32);
+                let mut pool = c.pool.borrow_mut();
+                let direct = c.shm_rgba.get() && opacity == 1.0;
+                let format = if direct { Format::Abgr8888 } else { Format::Argb8888 };
+                let Ok((b, data)) = pool.create_buffer(w, h, w * 4, format) else { return };
+                if direct {
+                    // SlotPool can pad the allocation past the final row.
+                    data[..img.pixels.len()].copy_from_slice(&img.pixels);
                 } else {
-                    snapshot.save();
-                    snapshot.scale(w as f32 / *width as f32, h as f32 / *height as f32);
-                    snapshot.append_node(node);
-                    snapshot.restore();
+                    rgba_to_argb(&img.pixels, data, opacity);
                 }
-            } else {
-                // An empty snapshot can leave the previous buffer on screen during a drag.
-                let (w, h) = self.size.get();
-                snapshot.append_color(&gdk::RGBA::TRANSPARENT, &graphene::Rect::new(0., 0., w as f32, h as f32));
+                self.sub.set_position(0, 0);
+                self.viewport.set_destination(size.0, size.1);
+                if b.attach_to(&self.child).is_ok() {
+                    self.commit()
+                }
+            }
+            Presented::Dmabuf(f) => {
+                let Some(dma) = &c.dma else { return };
+                let p = dma.create_params(&c.qh, ());
+                p.add(f.fd.as_fd(), 0, f.offset as u32, f.stride as u32, (f.modifier >> 32) as u32, f.modifier as u32);
+                p.create(f.width as i32, f.height as i32, f.fourcc, Flags::empty());
+                c.imports.borrow_mut().pending.insert(p, Pending { scene: Rc::downgrade(self), image, generation, size });
             }
         }
+        c.flush();
+    }
+    fn commit(&self) {
+        self.child.damage(0, 0, i32::MAX, i32::MAX);
+        self.child.commit();
+        self.parent.commit();
     }
 }
-
-glib::wrapper! {
-    /// A widget that shows one render node: the scene as the compositor last built it.
-    pub struct SceneWidget(ObjectSubclass<imp::SceneWidget>) @extends gtk4::Widget, @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
-}
-
-impl SceneWidget {
-    pub fn new(width: i32, height: i32) -> SceneWidget {
-        let w: SceneWidget = glib::Object::new();
-        w.resize(width, height);
-        w
-    }
-
-    pub fn resize(&self, width: i32, height: i32) {
-        self.imp().size.set((width, height));
-        self.set_size_request(width, height);
-        self.queue_draw();
-    }
-
-    /// Transfer the last rendered frame between windows without waiting for another GPU frame.
-    pub fn move_picture_to(&self, other: &SceneWidget) {
-        other.imp().node.replace(self.imp().node.take());
-        other.queue_draw();
-        self.queue_draw();
-    }
-
-    /// Lets go of the picture, so nothing old is shown when the widget is shown again.
-    pub fn clear(&self) {
-        if self.imp().node.borrow_mut().take().is_some() {
-            self.queue_draw();
+fn rgba_to_argb(src: &[u8], dst: &mut [u8], opacity: f64) {
+    let a = (opacity * 255.).round() as u16;
+    for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0) {
+        let mut pixel = [s[2], s[1], s[0], s[3]];
+        if a < 255 {
+            for v in &mut pixel {
+                *v = ((*v as u16 * a + 127) / 255) as u8;
+            }
         }
+        d.copy_from_slice(&u32::from_le_bytes(pixel).to_ne_bytes());
     }
-
-    /// Shows a finished picture drawn at `scale` pixels per point, from the widget's top left.
-    pub fn show_texture(&self, texture: &gdk::Texture, origin: (u32, u32), scale: f64) {
-        let snap = gtk4::Snapshot::new();
-        let [x, y, w, h] = placement(origin, (texture.width(), texture.height()), scale);
-        snap.append_texture(texture, &graphene::Rect::new(x, y, w, h));
-        if let Some(node) = snap.to_node() {
-            let (width, height) = self.imp().size.get();
-            *self.imp().node.borrow_mut() = Some((node, width, height));
-            self.queue_draw();
+}
+struct Pending {
+    scene: Weak<Scene>,
+    image: Rc<Presented>,
+    generation: u64,
+    size: (i32, i32),
+}
+#[derive(Default)]
+pub(crate) struct Imports {
+    pending: HashMap<ZwpLinuxBufferParamsV1, Pending>,
+    // A buffer may outlive the surface, or even the renderer that allocated it.
+    busy: HashMap<WlBuffer, Rc<Presented>>,
+}
+impl Imports {
+    pub fn created(&mut self, p: &ZwpLinuxBufferParamsV1, b: WlBuffer) {
+        if let Some(req) = self.pending.remove(p) {
+            if let Some(scene) = req.scene.upgrade().filter(|s| s.generation.get() == req.generation) {
+                let Presented::Dmabuf(f) = req.image.as_ref() else { unreachable!() };
+                let r = &f.region;
+                let (x, w) = placement(r.x, f.width, r.width, req.size.0);
+                let (y, h) = placement(r.y, f.height, r.height, req.size.1);
+                scene.sub.set_position(x, y);
+                scene.viewport.set_destination(w, h);
+                scene.child.attach(Some(&b), 0, 0);
+                scene.commit();
+                self.busy.insert(b, req.image);
+                return;
+            }
         }
+        b.destroy();
+    }
+    pub fn failed(&mut self, p: &ZwpLinuxBufferParamsV1) {
+        self.pending.remove(p);
+        crate::gpu::import_failed();
+    }
+    pub fn released(&mut self, b: &WlBuffer) {
+        self.busy.remove(b);
+        b.destroy();
     }
 }
-
-// Keep the fractional position. Rounding to widget points shifts the sampling grid.
-fn placement((x, y): (u32, u32), (w, h): (i32, i32), scale: f64) -> [f32; 4] {
-    [x as f64, y as f64, w as f64, h as f64].map(|v| (v / scale) as f32)
+fn placement(origin: u32, length: u32, full: u32, logical: i32) -> (i32, i32) {
+    let edge = |x: u32| (x as f64 * logical as f64 / full as f64).round() as i32;
+    let start = edge(origin);
+    (start, (edge(origin + length) - start).max(1))
 }
-
 #[test]
-fn cropped_texture_follows_full_frame_through_fractional_scale_and_zoom() {
-    let scale = 1.25 * 1.5 / 1.5;
-    assert_eq!(placement((31, 49), (256, 128), scale), [24.8, 39.2, 204.8, 102.4]);
-    assert_eq!(placement((0, 0), (800, 600), scale), [0., 0., 640., 480.]);
+fn cropped_edges_align_at_fractional_scale() {
+    assert_eq!(placement(30, 300, 800, 640), (24, 240));
+    assert_eq!(placement(31, 769, 800, 640), (25, 615));
+}
+#[test]
+fn fade_scales_premultiplied_color_and_alpha() {
+    let mut pixel = [0; 4];
+    rgba_to_argb(&[120, 80, 40, 160], &mut pixel, 0.5);
+    assert_eq!(u32::from_ne_bytes(pixel), 0x503c2814);
 }

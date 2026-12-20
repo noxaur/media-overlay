@@ -18,7 +18,7 @@ env:
 
 jobs:
   linux:
-    # Keep both Linux jobs on Noble for GTK 4.14 and the glibc 2.39 baseline.
+    # Keep both Linux jobs on Noble for the glibc 2.39 baseline.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5

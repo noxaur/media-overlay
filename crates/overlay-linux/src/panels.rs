@@ -6,11 +6,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use gtk4::prelude::*;
 use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{InputRef, StatusPanel};
+use smithay_client_toolkit::seat::{keyboard::Keysym, pointer::PointerEventKind};
 
-use crate::layer_shell::{layer_window, place, Edge, KeyboardMode, Layer, LayerShell, OwnedWindow};
+use crate::layer_shell::{layer_window, place, Anchor, Event, KeyboardMode, Layer, OwnedWindow};
 use crate::platform::LinuxPlatform;
 use crate::view_host::{ContentRef, ViewArea};
 
@@ -36,10 +36,8 @@ impl CardPanel {
     pub fn new(platform: &Rc<LinuxPlatform>, content: ContentRef) -> Rc<CardPanel> {
         let size = content.size();
         let window = layer_window(CARD_NAMESPACE, Layer::Top);
-        window.set_anchor(Edge::Top, true);
-        window.set_anchor(Edge::Left, true);
-        let area = ViewArea::new(platform, content);
-        window.set_child(Some(&area.widget));
+        window.set_anchor(Anchor::TOP | Anchor::LEFT);
+        let area = ViewArea::new(platform, content, window.clone());
         window.set_default_size(size.width as i32, size.height as i32);
         Rc::new(CardPanel {
             platform: Rc::downgrade(platform),
@@ -116,7 +114,6 @@ impl StatusPanel for SharedCard {
         let center = pt(top_left.x + card.size.width / 2.0, top_left.y + card.size.height / 2.0);
         place(&platform, &card.window, &card.monitor, top_left, center);
         card.window.set_visible(true);
-        card.window.present();
         card.area.redraw();
         if !was_visible {
             card.fade(0.0, 1.0, 0.16, || {});
@@ -164,36 +161,20 @@ impl ClickCatcher {
     fn new(platform: &Rc<LinuxPlatform>, near: Point, bar_inset: f64) -> ClickCatcher {
         let window = layer_window(CATCHER_NAMESPACE, Layer::Top);
         window.set_keyboard_mode(KeyboardMode::None);
-        for e in [Edge::Top, Edge::Left, Edge::Right, Edge::Bottom] {
-            window.set_anchor(e, true);
-        }
-        window.set_margin(Edge::Top, bar_inset as i32);
-        let monitor_name = platform.screen_space().monitor_containing(near).map(|m| m.name.clone());
-        if let Some(gdk) = monitor_name.clone().and_then(|n| platform.gdk_monitor(&n)) {
-            window.set_monitor(Some(&gdk));
-        }
-        let area = gtk4::DrawingArea::new();
-        area.set_hexpand(true);
-        area.set_vexpand(true);
-        // Nearly clear, but not nothing: a surface with no pixels at all may never be shown.
-        area.set_draw_func(|_, cr, _, _| {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.004);
-            let _ = cr.paint();
-        });
-        window.set_child(Some(&area));
-        let click = gtk4::GestureClick::new();
-        click.set_button(0);
-        click.connect_pressed(|_, _, _, _| {
+        window.set_anchor(Anchor::all());
+        window.set_default_size(0, 0);
+        window.set_margin(0, bar_inset as i32);
+        window.set_monitor(platform.screen_space().monitor_containing(near).map(|m| m.name.clone()));
+        window.on_event(|event| {
+            let Event::Pointer(e, ..) = event else { return };
+            if !matches!(e.kind, PointerEventKind::Press { .. }) {
+                return;
+            }
             let handler = ON_CLICK.with(|h| h.borrow().as_ref().map(|(_, f)| f.clone()));
             if let Some(f) = handler {
                 f();
             }
         });
-        window.add_controller(click);
-        if std::env::var_os("MO_DEBUG").is_some() {
-            eprintln!("media-overlay: click catcher over {:?}, bar {bar_inset}", monitor_name);
-            window.connect_map(|_| eprintln!("media-overlay: click catcher mapped"));
-        }
         window.set_visible(true);
         ClickCatcher { _window: window }
     }
@@ -236,13 +217,12 @@ impl SettingsWindow {
     pub fn new(platform: &Rc<LinuxPlatform>, content: ContentRef) -> Rc<SettingsWindow> {
         let size = content.size();
         let window = layer_window(SETTINGS_NAMESPACE, Layer::Overlay);
-        let area = ViewArea::new(platform, content);
+        let area = ViewArea::new(platform, content, window.clone());
         window.set_default_size(size.width as i32, size.height as i32);
 
-        window.set_child(Some(&area.widget));
-        let w = window.downgrade();
+        let w = Rc::downgrade(&window);
         area.set_on_key(move |k| {
-            if *k == gtk4::gdk::Key::Escape {
+            if *k == Keysym::Escape {
                 w.upgrade().into_iter().for_each(|w| w.set_visible(false));
                 return true;
             }
@@ -250,8 +230,8 @@ impl SettingsWindow {
         });
         // The page animates (the marker, the knob): redraw it with the display, up to thirty times a second.
         let (a, last) = (Rc::downgrade(&area), Cell::new(0i64));
-        window.add_tick_callback(move |_, clock| {
-            let t = clock.frame_time();
+        window.add_tick_callback(move |_| {
+            let t = glib::monotonic_time();
             if t - last.get() >= 33_000 {
                 last.set(t);
                 if let Some(a) = a.upgrade() {
@@ -265,8 +245,6 @@ impl SettingsWindow {
 
     pub fn show(&self) {
         self.window.set_visible(true);
-        self.window.present();
-        self.area.widget.grab_focus();
         self.area.redraw();
     }
 

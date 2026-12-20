@@ -74,7 +74,7 @@ impl Cadence {
         };
     }
 
-    /// Prefer a constant whole number of refreshes. GDK reports integer microseconds:
+    /// Prefer a constant whole number of refreshes. Refresh intervals use integer microseconds:
     /// even 240.001 Hz may read as 4166 µs. Allow 0.1% for nominal display rates.
     fn divisor(&self, micros: i64, cap: f64) -> u32 {
         let hz = 1_000_000.0 / micros as f64;
@@ -108,7 +108,7 @@ impl Cadence {
         } else {
             (self.pace.period(cap), Duration::from_millis(1))
         };
-        // GTK can deliver callbacks in bursts, even more often than the display
+        // Wayland can deliver callbacks in bursts, even more often than the display
         // refreshes. Follow a monotonic grid of whole refresh intervals and pick
         // the nearest callback. Carry timing error forward instead of drifting.
         let due = self.phase.unwrap_or(last) + target;

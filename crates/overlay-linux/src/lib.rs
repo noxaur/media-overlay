@@ -1,9 +1,8 @@
 //! Media Overlay on Linux: the layer-shell overlay, the tray icon, MPRIS and monitor audio.
-//! Everything (the overlay, the panels and the tray icon) is drawn by overlay-gpu on Vulkan; GTK only gets
-//! finished pictures.
+//! Vulkan renders the player, panels and tray icon. Wayland presents the windows directly.
 //!
 //! Desktop detection, preferences, Hyprland IPC and input-region sampling are plain Rust and
-//! build everywhere (so they are tested on every OS). Everything that touches GTK, D-Bus or the audio system is gated
+//! build everywhere (so they are tested on every OS). Everything that touches Wayland, D-Bus or the audio system is gated
 //! to Linux.
 
 pub mod desktop;
@@ -21,7 +20,7 @@ pub mod gpu;
 #[cfg(target_os = "linux")]
 pub mod layer_shell;
 #[cfg(target_os = "linux")]
-pub mod menu;
+mod menu;
 #[cfg(target_os = "linux")]
 pub mod mpris;
 #[cfg(target_os = "linux")]
@@ -33,7 +32,7 @@ pub mod render;
 #[cfg(target_os = "linux")]
 pub mod runtime;
 #[cfg(target_os = "linux")]
-pub mod scene;
+mod scene;
 #[cfg(target_os = "linux")]
 pub mod surface;
 #[cfg(target_os = "linux")]

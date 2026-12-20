@@ -226,6 +226,36 @@ impl OverlayController {
         self.place();
     }
 
+    /// Reconcile both the hit test and the visible position with a changed desktop layout.
+    pub fn displays_changed(&mut self, retained: Option<(Rect, Vector)>) {
+        if self.drag.active() || self.model.dock == Dock::Menubar {
+            return;
+        }
+        let dock = self.model.dock;
+        let vf = if let Some((visible, shift)) = retained {
+            // Preserve the offset from the output's top left when the desktop origin moves.
+            self.target = self.target + shift;
+            visible
+        } else {
+            let Some(display) = self.platform.display_at(self.target) else { return };
+            display.visible_frame
+        };
+        let angle = self.model.deck_angle_goal;
+        if dock == Dock::Free {
+            self.target = self.policy.clamp_on_screen(self.target, vf, 24.0);
+        } else if dock == Dock::Mounted && angle.sin().abs() > 0.5 {
+            let reach = turntable::BODY_OUTER * self.scale();
+            self.target = self.policy.clamp_on_screen(self.target, vf, 24.0);
+            self.target.y = if angle.sin() > 0.0 { vf.max_y() - reach } else { vf.min_y() + reach };
+        } else {
+            let side = if dock == Dock::Compact { self.model.tab_side } else if angle.cos() > 0.0 { Side::Right } else { Side::Left };
+            self.land(self.policy.at_side(dock, side, self.target.y, vf, self.model.vinyl), vf);
+        }
+        self.cx = Spring::new(self.target.x);
+        self.cy = Spring::new(self.target.y);
+        self.place();
+    }
+
     /// Centre of the window (and the record) in screen coordinates.
     pub fn center(&self) -> Point {
         pt(self.cx.x, self.cy.x)

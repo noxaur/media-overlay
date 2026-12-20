@@ -1,26 +1,26 @@
-//! Hosts the drawn panels (the menu bar card, the settings page) in GTK: overlay-gpu draws the page (with
+//! Hosts the drawn panels (the menu bar card, the settings page) on Wayland: overlay-gpu draws the page (with
 //! the GPU's next batch, never waited for; see `gpu`), the widget shows the finished picture, and pointer
 //! events go back to it as `ViewEvent`s. The same job `CanvasView` does on macOS.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use gtk4::prelude::*;
 use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{with_input, InputRef};
 use overlay_draw::{Canvas, ViewEvent};
+use smithay_client_toolkit::seat::{keyboard::Keysym, pointer::PointerEventKind as Kind};
 
+use crate::layer_shell::{Event, OwnedWindow};
 use crate::menu;
-use crate::scene::SceneWidget;
 use crate::platform::LinuxPlatform;
 
 pub use overlay_draw::compose::{ContentRef, ViewContent, ViewOf};
 
-type KeyHandler = Box<dyn Fn(&gtk4::gdk::Key) -> bool>;
+type KeyHandler = Box<dyn Fn(&Keysym) -> bool>;
 
 /// A widget showing `content`, with pointer input wired to it.
-pub struct ViewArea {
-    pub widget: SceneWidget,
+pub(crate) struct ViewArea {
+    widget: OwnedWindow,
     /// What the renderer draws it under.
     id: Cell<&'static str>,
     content: ContentRef,
@@ -29,14 +29,11 @@ pub struct ViewArea {
     input: RefCell<Option<InputRef>>,
     /// Called with a key press the content didn't take (Escape closes the settings page).
     on_key: RefCell<Option<KeyHandler>>,
-    popover: RefCell<Option<gtk4::Popover>>,
+    popover: RefCell<Option<Rc<menu::Popup>>>,
 }
 
 impl ViewArea {
-    pub fn new(platform: &Rc<LinuxPlatform>, content: ContentRef) -> Rc<ViewArea> {
-        let size = content.size();
-        let widget = SceneWidget::new(size.width as i32, size.height as i32);
-        widget.set_focusable(true);
+    pub fn new(platform: &Rc<LinuxPlatform>, content: ContentRef, widget: OwnedWindow) -> Rc<ViewArea> {
         let area = Rc::new(ViewArea {
             widget,
             id: Cell::new(""),
@@ -48,13 +45,6 @@ impl ViewArea {
         });
         let view: Rc<dyn crate::gpu::GpuView> = area.clone();
         area.id.set(crate::gpu::register(Rc::downgrade(&view)));
-        // Drawn once it is on screen, and again when the screen's density changes.
-        let a = Rc::downgrade(&area);
-        area.widget.connect_map(move |_| with(&a, |a| a.redraw()));
-        // Off screen it keeps no picture, so it never comes back showing an old one.
-        area.widget.connect_unmap(|w| w.clear());
-        let a = Rc::downgrade(&area);
-        area.widget.connect_scale_factor_notify(move |_| with(&a, |a| a.redraw()));
         install_input(&area);
         area
     }
@@ -63,7 +53,7 @@ impl ViewArea {
         *self.input.borrow_mut() = Some(input);
     }
 
-    pub fn set_on_key(&self, f: impl Fn(&gtk4::gdk::Key) -> bool + 'static) {
+    pub fn set_on_key(&self, f: impl Fn(&Keysym) -> bool + 'static) {
         *self.on_key.borrow_mut() = Some(Box::new(f));
     }
 
@@ -76,15 +66,10 @@ impl ViewArea {
     /// before anything below, so no borrow is held while a menu is open.
     fn send(self: &Rc<Self>, e: ViewEvent) {
         let r = self.content.event(e);
-        if r.close || r.resize.is_some() {
-            if let Some(window) = self.widget.root().and_downcast::<gtk4::Window>() {
-                if r.close {
-                    window.set_visible(false);
-                } else if let Some(size) = r.resize {
-                    self.widget.resize(size.width as i32, size.height as i32);
-                    window.set_default_size(size.width as i32, size.height as i32);
-                }
-            }
+        if r.close {
+            self.widget.set_visible(false);
+        } else if let Some(size) = r.resize {
+            self.widget.set_default_size(size.width as i32, size.height as i32);
         }
         if r.redraw {
             self.redraw();
@@ -108,61 +93,52 @@ impl ViewArea {
     }
 }
 
-/// Runs `f` on the area unless it is already gone: every handler holds it weakly.
-fn with(area: &Weak<ViewArea>, f: impl FnOnce(&Rc<ViewArea>)) {
-    if let Some(a) = area.upgrade() {
-        f(&a);
-    }
-}
-
 fn install_input(area: &Rc<ViewArea>) {
-    let weak = || Rc::downgrade(area);
-    let drag = gtk4::GestureDrag::new();
-    drag.set_button(1);
-    let start = Rc::new(Cell::new(pt(0.0, 0.0)));
-    let (a, s) = (weak(), start.clone());
-    drag.connect_drag_begin(move |_, x, y| {
-        with(&a, |a| {
-            s.set(pt(x, y));
-            a.send(ViewEvent::Down(pt(x, y)));
-        })
-    });
-    let (a, s) = (weak(), start.clone());
-    drag.connect_drag_update(move |_, dx, dy| with(&a, |a| a.send(ViewEvent::Drag(pt(s.get().x + dx, s.get().y + dy)))));
-    let a = weak();
-    // GTK also emits drag-end when unmapping cancels a gesture. Clear the press first.
-    drag.connect_cancel(move |_, _| with(&a, |a| a.send(ViewEvent::Cancel)));
-    let a = weak();
-    drag.connect_drag_end(move |_, dx, dy| with(&a, |a| a.send(ViewEvent::Up(pt(start.get().x + dx, start.get().y + dy)))));
-    area.widget.add_controller(drag);
-
-    let motion = gtk4::EventControllerMotion::new();
-    let a = weak();
-    motion.connect_motion(move |_, x, y| with(&a, |a| a.send(ViewEvent::Hover(Some(pt(x, y))))));
-    let a = weak();
-    motion.connect_leave(move |_| with(&a, |a| a.send(ViewEvent::Hover(None))));
-    area.widget.add_controller(motion);
-
-    let keys = gtk4::EventControllerKey::new();
-    let a = weak();
-    keys.connect_key_pressed(move |_, keyval, _, _| {
-        let Some(a) = a.upgrade() else { return glib::Propagation::Proceed };
-        // The card's keys are the record's (space plays, arrows skip): the core takes them first.
-        let input = a.input.borrow().clone();
-        if let Some(k) = crate::surface::key(keyval) {
-            if with_input(&input, |h| h.key(k)).unwrap_or(false) {
-                return glib::Propagation::Stop;
+    let weak = Rc::downgrade(area);
+    let dragging = Cell::new(false);
+    area.widget.on_event(move |event| {
+        let Some(a) = weak.upgrade() else { return };
+        match event {
+            Event::Scale => a.redraw(),
+            Event::Cancel => {
+                menu::close(&a.popover);
+                if dragging.replace(false) {
+                    a.send(ViewEvent::Cancel)
+                }
             }
+            Event::Key(sym) => {
+                let input = a.input.borrow().clone();
+                if let Some(k) = crate::surface::key(sym) {
+                    if with_input(&input, |h| h.key(k)).unwrap_or(false) {
+                        return;
+                    }
+                }
+                if let Some(f) = a.on_key.borrow().as_ref() {
+                    f(&sym);
+                }
+            }
+            Event::Pointer(e, ..) => {
+                let p = pt(e.position.0, e.position.1);
+                match e.kind {
+                    Kind::Press { button: 0x110, .. } => {
+                        dragging.set(true);
+                        a.send(ViewEvent::Down(p))
+                    }
+                    Kind::Release { button: 0x110, .. } if dragging.replace(false) => a.send(ViewEvent::Up(p)),
+                    Kind::Motion { .. } if dragging.get() => a.send(ViewEvent::Drag(p)),
+                    Kind::Motion { .. } | Kind::Enter { .. } => a.send(ViewEvent::Hover(Some(p))),
+                    Kind::Leave { .. } => a.send(ViewEvent::Hover(None)),
+                    _ => {}
+                }
+            }
+            _ => {}
         }
-        let taken = a.on_key.borrow().as_ref().is_some_and(|f| f(&keyval));
-        glib::Propagation::from(taken)
     });
-    area.widget.add_controller(keys);
 }
 
 impl crate::gpu::GpuView for ViewArea {
     fn frame(&self) -> Option<(Size, f64)> {
-        self.widget.is_mapped().then(|| (self.content.size(), f64::from(self.widget.scale_factor())))
+        self.widget.is_visible().then(|| (self.content.size(), self.widget.scale()))
     }
 
     fn draw(&self, canvas: &mut dyn Canvas) {
@@ -171,7 +147,6 @@ impl crate::gpu::GpuView for ViewArea {
     }
 
     fn show(&self, img: overlay_draw::Image) {
-        let scale = img.width as f64 / self.content.size().width.ceil().max(1.0);
-        self.widget.show_texture(&crate::gpu::memory_texture(img), (0, 0), scale);
+        self.widget.show_picture(Rc::new(overlay_gpu::Presented::Pixels(img)));
     }
 }
