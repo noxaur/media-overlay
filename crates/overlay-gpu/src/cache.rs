@@ -12,12 +12,9 @@ use crate::frame::{Encoder, Mark, Recording, Step};
 use crate::mem::{Buffer, Kind, Texture};
 use crate::pipes::Pipes;
 
-/// Frames an unused picture is kept for. Pictures are keyed by how they look; one that wasn't asked for
-/// in a few frames has usually been replaced by a new one (the deck tilting, a blur growing).
+/// Keep a short window for reuse across repaints. Once a layer is painted it owns
+/// its pixels, so it no longer needs the source uploads or scratch targets.
 const KEEP_FRAMES: u64 = 8;
-/// The painted layers have their own textures. After a second without a repaint,
-/// release the source uploads (notably the full-resolution deck and album art).
-const KEEP_IMAGES: u64 = 60;
 /// Kept pictures and blurs may use this much memory; past it the least recently used go first.
 const PICTURE_BUDGET: u64 = 96 << 20;
 /// Uploaded pictures may use this much memory.
@@ -114,7 +111,7 @@ impl Resources {
         self.tables.clear();
         self.pending.clear();
         self.fresh.clear();
-        self.images.retain(|_, e| f.saturating_sub(e.used) <= KEEP_IMAGES);
+        self.images.retain(|_, e| f.saturating_sub(e.used) <= KEEP_FRAMES);
         // Uploaded pictures past their budget go too, least recently used first.
         let mut held: u64 = self.images.values().map(|e| e.value.allocation).sum();
         while held > IMAGE_BUDGET {
@@ -144,8 +141,8 @@ impl Resources {
         for t in freed {
             self.give(t);
         }
-        // Free targets not taken again for a second go, and the pool never holds more than its budget.
-        self.pool.retain(|(_, at)| f.saturating_sub(*at) <= 60);
+        // Free targets age out even when the pool is below budget.
+        self.pool.retain(|(_, at)| f.saturating_sub(*at) <= KEEP_FRAMES);
         self.pool.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
         let mut held = 0;
         self.pool.retain(|(t, _)| {
@@ -307,4 +304,29 @@ impl Resources {
             eprintln!("overlay-gpu: {what} is drawn as normal blending");
         }
     }
+}
+
+#[test]
+fn cold_uploads_and_scratch_expire_while_recent_targets_are_reused() {
+    let gpu = Rc::new(Gpu::new().unwrap());
+    let pipes = Rc::new(Pipes::new(&gpu).unwrap());
+    let mut res = Resources::new(&gpu, &pipes);
+    let mut encoder = Encoder::new(&gpu, &pipes).unwrap();
+    let mut rec = encoder.recording();
+    let image = Image::from_premultiplied(32, 32, vec![0; 32 * 32 * 4]);
+    let upload = Rc::downgrade(&res.image(&image, &mut rec).unwrap());
+    let scratch = Rc::downgrade(&res.scratch(32, 32).unwrap());
+    let held = res.scratch(32, 32).unwrap();
+    encoder.run(rec).unwrap();
+    res.end_frame();
+    assert_eq!(res.pool.len(), 1, "a target still held by the caller cannot return to the pool");
+    assert!(Rc::ptr_eq(&res.scratch(32, 32).unwrap(), &scratch.upgrade().unwrap()));
+    drop(held);
+    for _ in 0..=KEEP_FRAMES {
+        res.end_frame();
+    }
+    assert!(upload.upgrade().is_none());
+    assert!(scratch.upgrade().is_some());
+    res.end_frame();
+    assert!(scratch.upgrade().is_none());
 }

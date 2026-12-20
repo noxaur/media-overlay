@@ -142,6 +142,9 @@ pub fn draw_overlay(m: &Model, comp: &mut dyn Compositor, size: Size) {
     }
 
     let disc_opacity = away * disc_fade;
+    if !m.vinyl || disc_opacity <= 0.001 {
+        vinyl::clear_cover_cache();
+    }
     if disc_opacity > 0.001 {
         if m.vinyl {
             // No bass pulse here: the record, platter and deck are one rigid machine.

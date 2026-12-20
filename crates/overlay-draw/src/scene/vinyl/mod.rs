@@ -51,6 +51,10 @@ fn at_center(c: &mut dyn Canvas, center: Point, draw: impl FnOnce(&mut dyn Canva
     c.restore();
 }
 
+pub(super) fn clear_cover_cache() {
+    label::COVERS.clear();
+}
+
 /// The record and deck as separate layers, placed by `pose` over `bounds` (the assembly's square in the
 /// scene), at `opacity`. Each layer names what its pixels depend on, so a compositor redraws only the ones
 /// that changed; the print and the label are drawn once and turned by their layer, as the record spins.
@@ -127,6 +131,8 @@ pub fn draw_vinyl_layers(comp: &mut dyn Compositor, m: &Model, n: Vec3, center: 
         let spec = LayerSpec { id, bounds: own, transform, opacity, content_key: Some(record::part_key(m, n, part)) };
         comp.layer(&spec, &mut |c| at_center(c, center, |c| record::draw_part(c, m, n, part)));
     }
+    // The compositor now owns the rotating print.
+    label::COVERS.release_tint();
     for &part in deck::ABOVE {
         let alpha = opacity * part.opacity(m);
         if alpha > 0.001 {

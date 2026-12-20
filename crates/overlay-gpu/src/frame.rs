@@ -70,6 +70,8 @@ pub struct Data {
     pub words: Vec<u32>,
     /// Working space for `cells::bin`, kept with the data so it is reused from shape to shape.
     pub scratch: Scratch,
+    pub contours: crate::flatten::Polys,
+    pub outlines: crate::flatten::Polys,
     pub polygon: crate::flatten::Poly,
 }
 
@@ -520,8 +522,9 @@ impl Encoder {
                 }
                 let t = &p.target;
                 self.transition(t, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, p.clear);
-                // Resolve is an unblended full-screen triangle, including transparent pixels.
-                let load = if matches!(p.cmds.first(), Some(Cmd::Resolve { .. })) {
+                // A smaller scene leaves transparent margins in a full-size readback.
+                // Clear them on load and restrict texelFetch to the source extent.
+                let load = if matches!(p.cmds.first(), Some(Cmd::Resolve { src, .. }) if src.width >= t.width && src.height >= t.height) {
                     vk::AttachmentLoadOp::DONT_CARE
                 } else if p.clear {
                     vk::AttachmentLoadOp::CLEAR
@@ -627,6 +630,8 @@ impl Encoder {
                             (pipe, tex.set(SamplerKind::Layer), 6, 1, 0)
                         }
                         Cmd::Resolve { src, dither } => {
+                            scissor.extent.width = t.width.min(src.width);
+                            scissor.extent.height = t.height.min(src.height);
                             push[4] = *dither as u32;
                             let resolve = pipes.resolve;
                             #[cfg(target_os = "macos")]

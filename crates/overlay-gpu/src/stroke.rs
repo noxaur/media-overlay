@@ -9,23 +9,21 @@
 use overlay_core::geom::{pt, Point};
 use overlay_draw::{LineCap, LineJoin, StrokeStyle};
 
-use crate::flatten::Poly;
+use crate::flatten::{Poly, Polys};
 
 /// Core Graphics' default miter limit.
 const MITER_LIMIT: f64 = 10.0;
 
 /// The outline of `polys` stroked with `style`. `tol` is how far a round join or cap may stray from a true arc.
-pub fn stroke(polys: &[Poly], style: &StrokeStyle, tol: f64) -> Vec<Poly> {
+pub fn stroke(polys: &mut [Poly], style: &StrokeStyle, tol: f64, out: &mut Polys) {
     let hw = style.width.abs() / 2.0;
     if hw <= 0.0 || !hw.is_finite() {
-        return Vec::new();
+        return;
     }
-    let mut out = Vec::new();
     let s = Stroker { hw, cap: style.cap, join: style.join, tol: tol.max(1e-4) };
     for p in polys {
-        s.poly(p, &mut out);
+        s.poly(p, out);
     }
-    out
 }
 
 struct Stroker {
@@ -36,13 +34,10 @@ struct Stroker {
 }
 
 impl Stroker {
-    fn poly(&self, p: &Poly, out: &mut Vec<Poly>) {
-        let mut pts: Vec<Point> = Vec::with_capacity(p.pts.len() + 1);
-        for &q in &p.pts {
-            if pts.last().is_none_or(|l: &Point| (l.x - q.x).abs() > 1e-9 || (l.y - q.y).abs() > 1e-9) {
-                pts.push(q);
-            }
-        }
+    fn poly(&self, p: &mut Poly, out: &mut Polys) {
+        // The flattened centreline is scratch, so both sides can use the same points.
+        let pts = &mut p.pts;
+        pts.dedup_by(|q, l| !((l.x - q.x).abs() > 1e-9 || (l.y - q.y).abs() > 1e-9));
         let mut closed = p.closed;
         if closed && pts.len() > 1 {
             let (f, l) = (pts[0], pts[pts.len() - 1]);
@@ -60,27 +55,14 @@ impl Stroker {
         if closed && pts.len() < 3 {
             closed = false;
         }
-        if closed {
-            let mut a = Vec::new();
-            self.side(&pts, true, &mut a);
-            out.push(Poly { pts: a, closed: true });
-            let rev: Vec<Point> = pts.iter().rev().copied().collect();
-            let mut b = Vec::new();
-            self.side(&rev, true, &mut b);
-            out.push(Poly { pts: b, closed: true });
-        } else {
-            let mut o = Vec::new();
-            self.side(&pts, false, &mut o);
-            let n = pts.len();
-            self.cap(pts[n - 1], dir(pts[n - 2], pts[n - 1]), &mut o);
-            let rev: Vec<Point> = pts.iter().rev().copied().collect();
-            self.side(&rev, false, &mut o);
-            self.cap(pts[0], dir(pts[1], pts[0]), &mut o);
-            out.push(Poly { pts: o, closed: true });
-        }
+        let side = &mut out.next(true).pts;
+        self.side(pts, closed, side);
+        pts.reverse();
+        let back = if closed { &mut out.next(true).pts } else { side };
+        self.side(pts, closed, back);
     }
 
-    /// The offset line on the left of `pts` (left of the direction of travel, normal `(-dy, dx)`), with joins.
+    /// The left side of the path, including joins and the end cap for open paths.
     fn side(&self, pts: &[Point], closed: bool, out: &mut Vec<Point>) {
         let n = pts.len();
         let hw = self.hw;
@@ -96,6 +78,7 @@ impl Stroker {
             let last = i + 1 == segs;
             if last && !closed {
                 out.push(off(p1, d0, hw));
+                self.cap(p1, d0, out);
                 break;
             }
             let d1 = d(i + 1);
@@ -170,11 +153,11 @@ impl Stroker {
         }
     }
 
-    fn dot(&self, c: Point, out: &mut Vec<Poly>) {
+    fn dot(&self, c: Point, out: &mut Polys) {
         if self.cap == LineCap::Round {
-            let mut pts = vec![pt(c.x + self.hw, c.y)];
-            self.arc(c, 0.0, std::f64::consts::TAU, &mut pts);
-            out.push(Poly { pts, closed: true });
+            let pts = &mut out.next(true).pts;
+            pts.push(pt(c.x + self.hw, c.y));
+            self.arc(c, 0.0, std::f64::consts::TAU, pts);
         }
     }
 }
@@ -211,7 +194,9 @@ mod tests {
     #[test]
     fn a_straight_line_becomes_a_rectangle() {
         let line = Poly { pts: vec![pt(0.0, 0.0), pt(10.0, 0.0)], closed: false };
-        let out = stroke(&[line], &StrokeStyle::new(2.0), 0.1);
+        let mut scratch = Polys::default();
+        stroke(&mut [line], &StrokeStyle::new(2.0), 0.1, &mut scratch);
+        let out = scratch.active();
         assert_eq!(out.len(), 1);
         assert!((area(&out[0]).abs() - 20.0).abs() < 1e-9);
     }
@@ -219,7 +204,9 @@ mod tests {
     #[test]
     fn round_caps_add_a_circle_worth_of_area() {
         let line = Poly { pts: vec![pt(0.0, 0.0), pt(10.0, 0.0)], closed: false };
-        let out = stroke(&[line], &StrokeStyle::round(2.0), 0.001);
+        let mut scratch = Polys::default();
+        stroke(&mut [line], &StrokeStyle::round(2.0), 0.001, &mut scratch);
+        let out = scratch.active();
         let want = 20.0 + std::f64::consts::PI;
         assert!((area(&out[0]).abs() - want).abs() < 0.01, "{}", area(&out[0]));
     }
@@ -227,7 +214,9 @@ mod tests {
     #[test]
     fn a_closed_loop_makes_two_opposite_loops() {
         let sq = Poly { pts: vec![pt(2.0, 2.0), pt(12.0, 2.0), pt(12.0, 12.0), pt(2.0, 12.0)], closed: true };
-        let out = stroke(&[sq], &StrokeStyle::new(2.0), 0.1);
+        let mut scratch = Polys::default();
+        stroke(&mut [sq], &StrokeStyle::new(2.0), 0.1, &mut scratch);
+        let out = scratch.active();
         assert_eq!(out.len(), 2);
         assert!(area(&out[0]) * area(&out[1]) < 0.0);
         // Filled, the band between a 12×12 outer and an 8×8 inner square (miter corners).
@@ -235,7 +224,7 @@ mod tests {
         // every edge lies on a whole point, so four samples a point count it exactly.
         let winding = |x: f64, y: f64| -> i32 {
             let mut w = 0;
-            for p in &out {
+            for p in out.iter() {
                 for i in 0..p.pts.len() {
                     let (a, b) = (p.pts[i], p.pts[(i + 1) % p.pts.len()]);
                     if (a.y <= y) != (b.y <= y) && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) {

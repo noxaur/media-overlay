@@ -5,28 +5,40 @@ use std::time::Duration;
 pub(crate) enum Pace {
     #[default]
     Playback,
+    Steady,
     Interaction,
     Settled,
     Tray,
     QuietTray,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Motion {
+    Idle,
+    Animating,
+    Steady,
+}
+
 impl Pace {
     pub fn uses_display(self) -> bool {
-        matches!(self, Self::Playback | Self::Interaction)
+        matches!(self, Self::Playback | Self::Steady | Self::Interaction)
+    }
+
+    fn hz(self) -> f64 {
+        match self {
+            Self::Interaction => 120.0,
+            Self::Playback => 60.0,
+            Self::Steady => 30.0,
+            // Leave headroom under the controller's 50 ms maximum step.
+            Self::Tray => 25.0,
+            // Overlap the 42.7 ms monitor windows at 48 kHz without painting.
+            Self::Settled => 30.0,
+            Self::QuietTray => 5.0,
+        }
     }
 
     pub fn period(self, cap: f64) -> Duration {
-        let hz: f64 = match self {
-            Self::Interaction => 120.0,
-            Self::Playback => 60.0,
-            // Leave headroom under the controller's 50 ms maximum step.
-            Self::Tray => 25.0,
-            // Probe for audio, volume and global pointer changes without painting.
-            Self::Settled => 10.0,
-            Self::QuietTray => 5.0,
-        };
-        Duration::from_secs_f64(1.0 / hz.min(cap))
+        Duration::from_secs_f64(1.0 / self.hz().min(cap))
     }
 }
 
@@ -53,12 +65,12 @@ impl Cadence {
             self.last_frame = None;
             self.phase = None;
         }
-        if !self.pace.uses_display() {
+        if self.pace != Pace::Interaction {
             self.pace = Pace::Playback;
         }
     }
 
-    pub fn update(&mut self, now: Duration, visible: bool, moving: bool, menu_idle: bool) {
+    pub fn update(&mut self, now: Duration, visible: bool, motion: Motion, menu_idle: bool) {
         self.pace = if !visible {
             if menu_idle {
                 Pace::QuietTray
@@ -67,10 +79,14 @@ impl Cadence {
             }
         } else if now < self.interactive_until {
             Pace::Interaction
-        } else if moving || now < self.settle_after {
+        } else if now < self.settle_after {
             Pace::Playback
         } else {
-            Pace::Settled
+            match motion {
+                Motion::Idle => Pace::Settled,
+                Motion::Animating => Pace::Playback,
+                Motion::Steady => Pace::Steady,
+            }
         };
     }
 
@@ -79,10 +95,10 @@ impl Cadence {
     fn divisor(&self, micros: i64, cap: f64) -> u32 {
         let hz = 1_000_000.0 / micros as f64;
         let minimum = (hz / (cap.min(120.0) * 1.001)).ceil();
-        let preferred = if self.pace == Pace::Playback {
+        let preferred = if matches!(self.pace, Pace::Playback | Pace::Steady) {
             // The same tolerance around half-divisors prevents 90 Hz
             // alternating between one and two refreshes as timings round.
-            (hz * 1.001 / 60.0).round()
+            (hz * 1.001 / self.pace.hz()).round()
         } else {
             1.0
         };
@@ -147,6 +163,81 @@ impl Cadence {
 mod tests {
     use super::*;
     use Duration as D;
+
+    #[test]
+    fn settled_probes_catch_a_short_tone_between_frames() {
+        struct Monitor(usize);
+        impl overlay_core::AudioSource for Monitor {
+            fn sample_rate(&self) -> f64 { 48_000. }
+            fn latest_samples(&self, dst: &mut [f32]) {
+                for (age, sample) in dst.iter_mut().rev().enumerate() {
+                    // A 20 ms tone starts 10 ms after the previous probe.
+                    let t = self.0.saturating_sub(age);
+                    *sample = if (480..1440).contains(&t) { 0.1 * (t as f32 * 0.13).sin() } else { 0.00001 };
+                }
+            }
+        }
+        let mut analyzer = overlay_core::Analyzer::new();
+        let dt = Pace::Settled.period(120.).as_secs_f64();
+        analyzer.update(&Monitor(0), dt);
+        analyzer.update(&Monitor((dt * 48_000.).round() as usize), dt);
+        assert!(analyzer.level > 0.01, "missed the tone at {dt} s");
+    }
+
+    #[test]
+    fn steady_playback_follows_whole_refreshes_and_fallback_clock() {
+        for (micros, every) in [(16683, 2), (11111, 3), (8333, 4), (6944, 5), (4167, 8)] {
+            let mut c = Cadence::default();
+            c.update(D::ZERO, true, Motion::Steady, false);
+            assert!(c.pace.uses_display());
+            c.presented(D::ZERO);
+            assert_eq!(c.remaining(D::ZERO, 120.), D::from_nanos(33_333_333));
+            for tick in 1..=240 {
+                let now = D::from_micros(tick * micros);
+                let due = c.vsync(micros as i64, now, 120.);
+                assert_eq!(due, tick % every == 0, "{micros} tick {tick}");
+                if due {
+                    assert_eq!(c.steps(now).collect::<Vec<_>>(), [now.as_secs_f64()]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_wake_accelerates_steady_playback_without_resetting_time() {
+        let mut c = Cadence::default();
+        c.update(D::ZERO, true, Motion::Steady, false);
+        c.presented(D::ZERO);
+        let now = D::from_millis(17);
+        assert!(!c.vsync(0, now, 120.));
+        c.wake(now);
+        assert!(c.vsync(0, now, 120.));
+        assert_eq!(c.steps(now).collect::<Vec<_>>(), [0.017]);
+        c.update(D::from_secs(1), true, Motion::Steady, false);
+        assert_eq!(c.pace, Pace::Playback);
+        c.update(D::from_secs(2), true, Motion::Steady, false);
+        assert_eq!(c.pace, Pace::Steady);
+    }
+
+    #[test]
+    fn input_and_transitions_interrupt_steady_playback() {
+        let mut c = Cadence::default();
+        c.update(D::ZERO, true, Motion::Steady, false);
+        c.presented(D::ZERO);
+        assert!(!c.vsync(4167, D::from_micros(4167), 120.));
+        c.interact(D::from_millis(5));
+        assert!(c.vsync(4167, D::from_micros(8334), 120.));
+        for (ms, motion, pace) in [
+            (750, Motion::Steady, Pace::Interaction),
+            (1000, Motion::Steady, Pace::Playback),
+            (1505, Motion::Steady, Pace::Steady),
+            (1600, Motion::Animating, Pace::Playback),
+            (1700, Motion::Idle, Pace::Settled),
+        ] {
+            c.update(D::from_millis(ms), true, motion, false);
+            assert_eq!(c.pace, pace);
+        }
+    }
 
     #[test]
     fn refresh_divisors_are_even_at_fractional_rates_and_caps() {
@@ -235,13 +326,13 @@ mod tests {
         c.interact(D::from_millis(5));
         c.interact(D::from_millis(6));
         assert!(c.vsync(4167, D::from_micros(8334), 120.));
-        c.update(D::from_millis(751), true, false, false);
+        c.update(D::from_millis(751), true, Motion::Idle, false);
         assert_eq!(c.pace, Pace::Interaction);
-        c.update(D::from_secs(1), true, false, false);
+        c.update(D::from_secs(1), true, Motion::Idle, false);
         assert_eq!(c.pace, Pace::Playback);
-        c.update(D::from_secs(2), true, true, false);
+        c.update(D::from_secs(2), true, Motion::Animating, false);
         assert_eq!(c.pace, Pace::Playback);
-        c.update(D::from_secs(3), true, false, false);
+        c.update(D::from_secs(3), true, Motion::Idle, false);
         assert_eq!(c.pace, Pace::Settled);
         c.wake(D::from_secs(4));
         assert!(c.vsync(4167, D::from_secs(4), 120.));
@@ -252,16 +343,16 @@ mod tests {
     fn hiding_overrides_input_until_the_surface_reopens() {
         let mut c = Cadence::default();
         c.interact(D::ZERO);
-        c.update(D::ZERO, false, false, false);
+        c.update(D::ZERO, false, Motion::Idle, false);
         assert_eq!(c.pace, Pace::Tray);
         assert_eq!(c.pace.period(120.), D::from_millis(40));
-        c.update(D::from_secs(1), false, false, true);
+        c.update(D::from_secs(1), false, Motion::Idle, true);
         assert_eq!(c.pace, Pace::QuietTray);
         assert!(!c.pace.uses_display());
-        c.update(D::from_secs(2), false, false, false);
+        c.update(D::from_secs(2), false, Motion::Idle, false);
         assert_eq!(c.pace, Pace::Tray);
         c.interact(D::from_secs(3));
-        c.update(D::from_secs(3), true, false, false);
+        c.update(D::from_secs(3), true, Motion::Idle, false);
         assert_eq!(c.pace, Pace::Interaction);
     }
 

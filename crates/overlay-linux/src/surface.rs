@@ -26,6 +26,22 @@ const REGION_STEP: i32 = 5;
 const REGION_EVERY: u32 = 3;
 const REGION_PLAYBACK: u32 = 15;
 
+fn region_interval(pace: Pace, tracking: bool) -> u32 {
+    match pace {
+        // At 30 fps, 15 frames would leave the moving arm stale for half a second.
+        Pace::Steady if tracking => REGION_PLAYBACK / 2,
+        Pace::Playback if tracking => REGION_PLAYBACK,
+        _ => REGION_EVERY,
+    }
+}
+
+#[test]
+fn steady_tracking_updates_the_tonearm_hit_area_within_a_quarter_second() {
+    let interval = region_interval(Pace::Steady, true);
+    assert!(Pace::Steady.period(120.) * interval <= std::time::Duration::from_millis(250));
+    assert_eq!(region_interval(Pace::Steady, false), REGION_EVERY);
+}
+
 // Changing a layer window's output remaps it and ends Wayland's implicit pointer grab.
 // Leave the grabbed window in place and draw on a click-through window until release.
 struct DragPreview {
@@ -141,18 +157,17 @@ impl LayerSurface {
     /// Call it outside the controller's own frame (the hit test reads the controller).
     pub fn redraw(&self, controller: &overlay_core::OverlayController) {
         let Some(p) = self.st.platform.upgrade() else { return };
-        let Some(pace) = p.update(controller, self.st.visible.get()) else { return };
-        self.st.paint();
         // Disc rotation doesn't move the hit targets. A slowly tracking arm needs
         // far fewer grid samples than a drag, a cue or a docking transition.
         let m = &controller.model;
-        let tracking = pace == Pace::Playback
-            && m.dock != overlay_core::Dock::Menubar
+        let tracking = m.dock != overlay_core::Dock::Menubar
             && m.arm_travel.v.abs() < 1.0
             && m.deck_angle.v.abs() < 0.001
             && m.stash.v.abs() < 0.001
             && m.deck_presence.v.abs() < 0.001;
-        let every = if tracking { REGION_PLAYBACK } else { REGION_EVERY };
+        let Some(pace) = p.update(controller, self.st.visible.get(), tracking) else { return };
+        self.st.paint();
+        let every = region_interval(pace, tracking);
         let n = self.st.frames.get() + 1;
         if n >= every || pace == Pace::Settled || self.st.applied.borrow().is_none() {
             self.st.frames.set(0);

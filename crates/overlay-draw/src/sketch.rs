@@ -170,7 +170,7 @@ pub fn sketch_box(rect: Rect, radius: f64, seed: u64, wobble: f64, passes: u32) 
     }
     let mut p = Path::polyline(&outline(rect, radius, seed, wobble));
     if passes > 1 {
-        p.add_path(&Path::polyline(&outline(rect.inset(0.6, 0.6), radius, seed.wrapping_add(101), wobble * 0.8)));
+        p.add_lines(&outline(rect.inset(0.6, 0.6), radius, seed.wrapping_add(101), wobble * 0.8));
     }
     p
 }

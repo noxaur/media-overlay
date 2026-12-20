@@ -265,6 +265,7 @@ mod tests {
 
     #[test]
     fn pooled_outlines_follow_live_inputs_and_survive_nested_draws() {
+        let _guard = crate::TUNING_LOCK.lock().unwrap();
         let mut m = Model::new(Rc::new(NullMedia), Rc::new(SilentAudio));
         let c = pt(330., 180.);
         let initial = halo_shapes(&m, c, 84.);

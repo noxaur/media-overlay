@@ -451,6 +451,7 @@ impl Path {
     /// A polyline through `pts` (starts a new subpath).
     pub fn add_lines(&mut self, pts: &[Point]) -> &mut Self {
         if let Some((first, rest)) = pts.split_first() {
+            self.els.reserve(pts.len());
             self.move_to(*first);
             for p in rest {
                 self.line_to(*p);
@@ -460,6 +461,7 @@ impl Path {
     }
 
     pub fn add_rect(&mut self, r: Rect) -> &mut Self {
+        self.els.reserve(5);
         self.move_to(pt(r.min_x(), r.min_y()))
             .line_to(pt(r.max_x(), r.min_y()))
             .line_to(pt(r.max_x(), r.max_y()))
@@ -472,6 +474,7 @@ impl Path {
         let (cx, cy) = (r.mid_x(), r.mid_y());
         let (rx, ry) = (r.width / 2.0, r.height / 2.0);
         let (kx, ky) = (rx * KAPPA, ry * KAPPA);
+        self.els.reserve(6);
         self.move_to(pt(cx + rx, cy))
             .curve_to(pt(cx + rx, cy + ky), pt(cx + kx, cy + ry), pt(cx, cy + ry))
             .curve_to(pt(cx - kx, cy + ry), pt(cx - rx, cy + ky), pt(cx - rx, cy))
@@ -494,6 +497,7 @@ impl Path {
         let (lead, k) = if continuous { ((rad * 1.28).min(r.width / 2.0).min(r.height / 2.0), 0.64) } else { (rad, KAPPA) };
         let h = lead * k;
         let (x0, y0, x1, y1) = (r.min_x(), r.min_y(), r.max_x(), r.max_y());
+        self.els.reserve(10);
         self.move_to(pt(x0 + lead, y0))
             .line_to(pt(x1 - lead, y0))
             .curve_to(pt(x1 - lead + h, y0), pt(x1, y0 + lead - h), pt(x1, y0 + lead))
