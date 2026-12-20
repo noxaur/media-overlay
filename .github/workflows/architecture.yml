@@ -1,0 +1,36 @@
+name: Architecture
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ael:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - name: Check architecture and pinned tests
+        run: |
+          archive="$RUNNER_TEMP/ael.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/0xff-ai/ael/releases/download/v0.3.0/ael-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$archive"
+          echo "77fb50379f891f3ae3923cd16dbd9d64b5da8dfcbc3b19fc58583ac9240c4b4c  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" ael
+          "$RUNNER_TEMP/ael" --no-daemon check --strict
+      - name: Review architecture changes against the PR base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          "$RUNNER_TEMP/ael" --no-daemon diff --base "$BASE_SHA" --fail-on-breaking HEAD \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Test benchmark analysis
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
