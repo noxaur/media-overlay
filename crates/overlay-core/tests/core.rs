@@ -850,6 +850,43 @@ fn scaled_deck_buttons_disc_and_tab_follow_their_drawn_positions() {
 }
 
 #[test]
+fn extending_the_desktop_downward_preserves_the_players_output() {
+    let (c, _, surface, _) = rig();
+    let original = c.borrow().center();
+    let shift = vec2(0., 900.);
+    c.borrow_mut().displays_changed(Some((Rect::new(0., 900., 1440., 875.), shift)));
+    assert_eq!(surface.display_point.get(), original + shift);
+}
+
+#[test]
+fn cancelling_a_platter_press_releases_it_without_a_seek_or_click() {
+    let (c, _, _, media) = rig();
+    let center = c.borrow().center();
+    c.borrow_mut().pointer_down(hub_event(center.x - 58., center.y, 0.1));
+    assert!(c.borrow().model.hand_on);
+    c.borrow_mut().cancel_pointer();
+    assert!(!c.borrow().model.hand_on);
+    media.elapsed.set(65.);
+    assert_eq!(c.borrow().model.deck.position(), 65.);
+    assert_eq!(media.toggles.get(), 0);
+    assert!(media.seeks.borrow().is_empty());
+}
+
+#[test]
+fn removing_an_output_keeps_the_player_and_its_hit_test_together() {
+    let (c, p, surface, _) = rig();
+    p.second_display.set(Some(Rect::new(1440., 0., 1440., 900.)));
+    drag_hub(&c, 2050., 420., 0.);
+    run_frames(&p, 0.01, 90);
+    assert!(surface.display_point.get().x > 1440.);
+    p.second_display.set(None);
+    c.borrow_mut().displays_changed(None);
+    let center = surface.display_point.get();
+    assert!(p.displays()[0].visible_frame.contains(center));
+    assert!(c.borrow().hit(center));
+}
+
+#[test]
 fn crossing_a_shared_edge_moves_the_cabinet_and_tab_to_the_new_display() {
     let (c, p, surface, _) = rig();
     let right = Rect::new(1440., 0., 1440., 900.);

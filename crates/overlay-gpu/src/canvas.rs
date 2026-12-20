@@ -637,24 +637,28 @@ impl<'a> GpuCanvas<'a> {
 
     /// Blurs `a` (covering `area`) by `sigma` pixels in place, through a second scratch target.
     fn blur(&mut self, a: &Rc<Texture>, area: IRect, sigma: f64) -> Option<Rc<Texture>> {
+        Self::blur_target(self.rec, self.res, a, area, sigma)
+    }
+
+    pub(crate) fn blur_target(rec: &mut Recording, res: &mut Resources, a: &Rc<Texture>, area: IRect, sigma: f64) -> Option<Rc<Texture>> {
         let (w, h) = (area.width() as u32, area.height() as u32);
         let b = if a.format == ash::vk::Format::R16_SFLOAT {
-            self.res.mask(w, h, true)
+            res.mask(w, h, true)
         } else {
-            self.res.scratch(w, h)
+            res.scratch(w, h)
         }.ok()?;
-        let words = self.gauss(sigma);
+        let words = Self::gauss(rec, sigma);
         let origin = (area.x0, area.y0);
-        self.rec.clear(&b, origin);
-        self.rec.pass(&b, origin).cmds.push(Cmd::Blur { src: a.clone(), words, dir: 0 });
-        self.rec.clear(a, origin);
-        self.rec.pass(a, origin).cmds.push(Cmd::Blur { src: b, words, dir: 1 });
+        rec.clear(&b, origin);
+        rec.pass(&b, origin).cmds.push(Cmd::Blur { src: a.clone(), words, dir: 0 });
+        rec.clear(a, origin);
+        rec.pass(a, origin).cmds.push(Cmd::Blur { src: b, words, dir: 1 });
         Some(a.clone())
     }
 
     /// A Gaussian's taps for `sigma`, paired so each sample sits between two texels: the count, then
     /// offset and weight per tap.
-    fn gauss(&mut self, sigma: f64) -> u32 {
+    fn gauss(rec: &mut Recording, sigma: f64) -> u32 {
         let r = (sigma * 3.0).ceil().max(1.0) as i32;
         let w: Vec<f64> = (0..=r).map(|i| (-(i * i) as f64 / (2.0 * sigma * sigma)).exp()).collect();
         let total: f64 = w[0] + 2.0 * w[1..].iter().sum::<f64>();
@@ -668,10 +672,10 @@ impl<'a> GpuCanvas<'a> {
             taps.push((-off, sum / total));
             i += 2;
         }
-        let off = self.rec.data.words.len() as u32;
-        self.rec.data.words.push(taps.len() as u32);
+        let off = rec.data.words.len() as u32;
+        rec.data.words.push(taps.len() as u32);
         for (o, wt) in taps {
-            self.rec.data.words_f(&[o as f32, wt as f32]);
+            rec.data.words_f(&[o as f32, wt as f32]);
         }
         off
     }

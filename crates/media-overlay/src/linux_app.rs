@@ -1,4 +1,4 @@
-//! The Linux composition root: the shared core on MPRIS and the PipeWire monitor, drawn with Cairo in a
+//! The Linux composition root: the shared core on MPRIS and the PipeWire monitor, drawn with Vulkan in a
 //! layer-shell overlay, with a tray icon. Without a display (or layer-shell) it falls back to the terminal.
 //!
 //!   MediaOverlay                    the floating record
@@ -45,9 +45,6 @@ pub fn main() {
     }
 
     let gui = !flag("--terminal") && runtime::start();
-    if gui {
-        runtime::reexec_with_layer_shell_preloaded();
-    }
     let platform = LinuxPlatform::new();
     if flag("--capabilities") {
         report(&platform);
@@ -55,7 +52,7 @@ pub fn main() {
     }
     if !gui {
         if !flag("--terminal") {
-            println!("No Wayland or X11 display with layer-shell here, so the record plays in the terminal.\n");
+            println!("No Wayland display with layer-shell here, so the record plays in the terminal.\n");
         }
         run_in_terminal(&platform);
         return;

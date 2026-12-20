@@ -4,18 +4,19 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use gtk4::gdk;
-use gtk4::prelude::*;
 use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{with_input, InputRef, PointerCursor, PointerEvent, ScrollEvent, SurfaceLevel};
 use overlay_core::{ControllerRef, KeyPress, OverlayController, OverlaySurface};
+use smithay_client_toolkit::seat::{
+    keyboard::Keysym,
+    pointer::{AxisScroll, PointerEventKind as Kind},
+};
 
 use crate::cadence::Pace;
-use crate::layer_shell::{self, layer_window, place, Edge, Layer, LayerShell, OwnedWindow};
+use crate::layer_shell::{self, layer_window, place, Anchor, Event, Layer, OwnedWindow};
 use crate::menu;
 use crate::platform::LinuxPlatform;
 use crate::region::{self, Cell as Rect};
-use crate::scene::SceneWidget;
 
 /// Draws one frame of the scene into the compositor it is given. False when it couldn't (the core is mid-frame).
 pub type SceneFn = Box<dyn Fn(&mut dyn overlay_draw::Compositor) -> bool>;
@@ -25,31 +26,23 @@ const REGION_STEP: i32 = 5;
 const REGION_EVERY: u32 = 3;
 const REGION_PLAYBACK: u32 = 15;
 
-// Changing a layer window's output remaps it and ends GTK's implicit pointer grab.
+// Changing a layer window's output remaps it and ends Wayland's implicit pointer grab.
 // Leave the grabbed window in place and draw on a click-through window until release.
 struct DragPreview {
     window: OwnedWindow,
-    area: SceneWidget,
     monitor: RefCell<Option<String>>,
 }
 
 impl DragPreview {
     fn new(source: &State) -> Self {
         let window = layer_window(LinuxPlatform::LAYER_NAMESPACE, source.window.layer());
-        window.set_anchor(Edge::Top, true);
-        window.set_anchor(Edge::Left, true);
+        window.set_anchor(Anchor::TOP | Anchor::LEFT);
         window.set_keyboard_mode(layer_shell::KeyboardMode::None);
         let size = source.window_size();
-        let area = SceneWidget::new(size.width as i32, size.height as i32);
         window.set_default_size(size.width as i32, size.height as i32);
-        source.area.move_picture_to(&area);
-        window.set_child(Some(&gtk4::GraphicsOffload::new(Some(&area))));
-        window.connect_realize(|w| {
-            if let Some(surface) = w.surface() {
-                surface.set_input_region(Some(&cairo::Region::create()));
-            }
-        });
-        Self { window, area, monitor: RefCell::new(None) }
+        source.window.move_picture_to(&window);
+        window.set_region(Vec::new());
+        Self { window, monitor: RefCell::new(None) }
     }
 }
 
@@ -63,19 +56,19 @@ struct State {
     display_point: Cell<Point>,
     input_top_left: Cell<Point>,
     dragging: Cell<bool>,
+    touching: Cell<bool>,
     preview: RefCell<Option<DragPreview>>,
     monitor: RefCell<Option<String>>,
     visible: Cell<bool>,
     passes: Cell<bool>,
     /// While a context menu is open the window catches clicks everywhere, so the menu's anchor stays live.
     menu_open: Cell<bool>,
-    popover: RefCell<Option<gtk4::Popover>>,
-    /// The region last handed to GDK, so an unchanged one isn't sent again.
+    popover: RefCell<Option<Rc<menu::Popup>>>,
+    /// The region last handed to Wayland, so an unchanged one isn't sent again.
     applied: RefCell<Option<Vec<Rect>>>,
     grid: RefCell<overlay_core::controller::RegionCache>,
     frames: Cell<u32>,
     window: OwnedWindow,
-    area: SceneWidget,
     scene: SceneFn,
 }
 
@@ -96,16 +89,13 @@ fn log(s: impl FnOnce() -> String) {
 impl LayerSurface {
     /// None when this session can't do layer-shell (X11, GNOME): the caller falls back to the terminal.
     pub fn new(platform: &Rc<LinuxPlatform>, size: Size, scene: SceneFn) -> Option<Rc<LayerSurface>> {
-        if !crate::runtime::started() || !layer_shell::is_supported() {
+        if !crate::runtime::started() {
             return None;
         }
         let window = layer_window(LinuxPlatform::LAYER_NAMESPACE, Layer::Top);
-        let area = SceneWidget::new(size.width as i32, size.height as i32);
-        window.set_anchor(Edge::Top, true);
-        window.set_anchor(Edge::Left, true);
+        window.set_anchor(Anchor::TOP | Anchor::LEFT);
         window.set_default_size(size.width as i32, size.height as i32);
 
-        window.set_child(Some(&gtk4::GraphicsOffload::new(Some(&area))));
         platform.attach_window(&window);
         let st = Rc::new(State {
             platform: Rc::downgrade(platform),
@@ -117,6 +107,7 @@ impl LayerSurface {
             display_point: Cell::new(Point::ZERO),
             input_top_left: Cell::new(Point::ZERO),
             dragging: Cell::new(false),
+            touching: Cell::new(false),
             preview: RefCell::new(None),
             monitor: RefCell::new(None),
             visible: Cell::new(false),
@@ -127,7 +118,6 @@ impl LayerSurface {
             grid: RefCell::default(),
             frames: Cell::new(0),
             window,
-            area,
             scene,
         });
         install_input(&st);
@@ -138,22 +128,6 @@ impl LayerSurface {
                 st.show_picture(picture);
             }
         });
-        let weak = Rc::downgrade(&st);
-        st.window.connect_realize(move |window| {
-            if let Some(st) = weak.upgrade() {
-                // GTK's integer scale factor misses fractional changes on Wayland.
-                if let Some(surface) = window.surface() {
-                    let platform = st.platform.clone();
-                    surface.connect_scale_notify(move |_| {
-                        if let Some(p) = platform.upgrade() {
-                            p.wake();
-                        }
-                    });
-                }
-                st.apply_region(true);
-            }
-        });
-        watch_monitors(&st);
         Some(Rc::new(LayerSurface { st }))
     }
 
@@ -163,7 +137,7 @@ impl LayerSurface {
         self.st.apply_region(true);
     }
 
-    /// Ask GTK for a new frame; every few frames, also keeps the input region on the record.
+    /// Request a new frame; every few frames, also keeps the input region on the record.
     /// Call it outside the controller's own frame (the hit test reads the controller).
     pub fn redraw(&self, controller: &overlay_core::OverlayController) {
         let Some(p) = self.st.platform.upgrade() else { return };
@@ -172,9 +146,12 @@ impl LayerSurface {
         // Disc rotation doesn't move the hit targets. A slowly tracking arm needs
         // far fewer grid samples than a drag, a cue or a docking transition.
         let m = &controller.model;
-        let tracking = pace == Pace::Playback && m.dock != overlay_core::Dock::Menubar
-            && m.arm_travel.v.abs() < 1.0 && m.deck_angle.v.abs() < 0.001
-            && m.stash.v.abs() < 0.001 && m.deck_presence.v.abs() < 0.001;
+        let tracking = pace == Pace::Playback
+            && m.dock != overlay_core::Dock::Menubar
+            && m.arm_travel.v.abs() < 1.0
+            && m.deck_angle.v.abs() < 0.001
+            && m.stash.v.abs() < 0.001
+            && m.deck_presence.v.abs() < 0.001;
         let every = if tracking { REGION_PLAYBACK } else { REGION_EVERY };
         let n = self.st.frames.get() + 1;
         if n >= every || pace == Pace::Settled || self.st.applied.borrow().is_none() {
@@ -188,6 +165,7 @@ impl LayerSurface {
 
 impl OverlaySurface for LayerSurface {
     fn set_input(&self, input: InputRef) {
+        self.st.window.drop_input.replace(Some(input.clone()));
         *self.st.input.borrow_mut() = Some(input);
     }
 
@@ -216,10 +194,8 @@ impl OverlaySurface for LayerSurface {
         let st = &self.st;
         st.zoom.set(scale);
         let size = st.window_size();
-        st.area.resize(size.width as i32, size.height as i32);
         st.window.set_default_size(size.width as i32, size.height as i32);
         if let Some(preview) = st.preview.borrow().as_ref() {
-            preview.area.resize(size.width as i32, size.height as i32);
             preview.window.set_default_size(size.width as i32, size.height as i32);
         }
         st.applied.borrow_mut().take();
@@ -252,13 +228,13 @@ impl OverlaySurface for LayerSurface {
         st.end_drag();
         menu::close(&st.popover);
         st.menu_open.set(false);
-        st.area.clear();
+        st.window.clear();
         crate::gpu::forget_overlay();
         st.window.set_visible(false);
     }
 
     fn set_cursor(&self, c: PointerCursor) {
-        self.st.area.set_cursor_from_name(Some(if c == PointerCursor::Grabbing { "grabbing" } else { "default" }));
+        crate::runtime::client().cursor(c == PointerCursor::Grabbing);
     }
 }
 
@@ -279,9 +255,7 @@ impl State {
     /// renderer's poll.
     fn paint(&self) {
         // The grab stays on the original monitor while the preview presents the frame.
-        let surface = self.preview.borrow().as_ref().and_then(|p| p.window.surface())
-            .or_else(|| self.window.surface());
-        let scale = surface.map(|s| s.scale()).unwrap_or(1.0);
+        let scale = self.preview.borrow().as_ref().map_or(&self.window, |p| &p.window).scale();
         if let Some(picture) = crate::gpu::zoomed_frame(self.size, scale, self.zoom.get(), |comp| (self.scene)(comp)) {
             self.show_picture(&picture);
         }
@@ -291,8 +265,8 @@ impl State {
     fn show_picture(&self, picture: &crate::gpu::Picture) {
         if self.visible.get() {
             let preview = self.preview.borrow();
-            let area = preview.as_ref().map_or(&self.area, |p| &p.area);
-            area.show_texture(&picture.texture, picture.origin, picture.scale / self.zoom.get());
+            let window = preview.as_ref().map_or(&self.window, |p| &p.window);
+            window.show_picture(picture.frame.clone());
         }
     }
 
@@ -308,7 +282,7 @@ impl State {
             let mut preview = self.preview.borrow_mut();
             // Without global pointer coordinates, keep the event origin fixed from the first
             // movement. Compositor motion events can lag behind applied window margins.
-            let local_pointer = !platform.tracks_pointer_globally() && space.monitors.len() > 1;
+            let local_pointer = self.touching.get() || !platform.tracks_pointer_globally();
             if local_pointer || preview.is_some() || target != self.monitor.borrow().as_deref() {
                 let preview = preview.get_or_insert_with(|| DragPreview::new(self));
                 place(&platform, &preview.window, &preview.monitor, top_left, point);
@@ -325,34 +299,32 @@ impl State {
 
     fn end_drag(&self) {
         self.dragging.set(false);
+        self.touching.set(false);
         if let Some(preview) = self.preview.take() {
-            preview.area.move_picture_to(&self.area);
+            preview.window.move_picture_to(&self.window);
             self.place();
         }
     }
 
-    /// Maps the window afresh on a monitor that is still there. The compositor closes a layer surface whose
-    /// monitor went away (unplugged, switched off, rearranged), and nothing brings it back by itself: the
-    /// record would be gone (or, with gtk4-layer-shell 1.3+, GTK would go on drawing into a surface no one shows).
-    /// `closed`: the compositor closed it; otherwise a monitor went, and it is reopened only if it was on it.
     fn reopen(&self, closed: bool) {
         let Some(platform) = self.platform.upgrade() else { return };
-        let on_screen = self.monitor.borrow().as_deref().is_some_and(|m| platform.gdk_monitor(m).is_some());
-        if !closed && on_screen {
-            return;
-        }
         platform.forget_screens();
-        self.monitor.borrow_mut().take();
-        self.window.set_visible(false);
-        self.area.clear();
-        crate::gpu::forget_overlay();
-        self.window.set_monitor(None);
-        if !self.visible.get() {
-            return;
+        let space = platform.screen_space();
+        let retained = space.screens().into_iter().find(|s| Some(&s.monitor.name) == self.monitor.borrow().as_ref()).map(|s| {
+            let (x, y) = self.window.top_left(&s.monitor);
+            let top = pt(s.frame.min_x() + x as f64, s.frame.max_y() - y as f64);
+            (s.visible, top - self.top_left_core())
+        });
+        if let Some(c) = self.controller.borrow().upgrade() {
+            c.borrow_mut().displays_changed(retained);
         }
-        log(|| "the overlay's monitor went away: showing it again".into());
+        // Even when the core position is unchanged, the y-down origin may have shifted.
         self.place();
-        self.window.set_visible(true);
+        if closed && self.visible.get() && !self.window.is_visible() {
+            log(|| "the overlay's monitor went away: showing it again".into());
+            crate::gpu::forget_overlay();
+            self.window.set_visible(true);
+        }
         platform.wake();
         self.apply_region(true);
     }
@@ -381,9 +353,9 @@ impl State {
                     return None;
                 };
                 let tl = self.top_left_core();
-                self.grid.borrow_mut().sample(&controller, tl, |hit| {
-                    region::sample(w, h, REGION_STEP, |x, y| hit(pt(tl.x + x, tl.y - y)))
-                })
+                self.grid
+                    .borrow_mut()
+                    .sample(&controller, tl, |hit| region::sample(w, h, REGION_STEP, |x, y| hit(pt(tl.x + x, tl.y - y))))
             }
             // Before the core installs the hit test, fall back to the disc.
             None if self.passes.get() => {
@@ -400,10 +372,6 @@ impl State {
     }
 
     fn apply_region(&self, force: bool) {
-        let Some(surface) = self.window.surface() else {
-            log(|| "input region: no surface yet".into());
-            return;
-        };
         let cells = match self.wanted_region() {
             Some(cells) => cells,
             None if force => self.applied.borrow().clone().unwrap_or_default(),
@@ -412,20 +380,20 @@ impl State {
         if !force && self.applied.borrow().as_deref() == Some(cells.as_slice()) {
             return;
         }
-        let rects: Vec<cairo::RectangleInt> = cells.iter().map(|c| cairo::RectangleInt::new(c.x, c.y, c.width, c.height)).collect();
-        log(|| format!("input region: {} rectangles", rects.len()));
-        surface.set_input_region(Some(&cairo::Region::create_rectangles(&rects)));
+        self.window.set_region(cells.clone());
         *self.applied.borrow_mut() = Some(cells);
     }
 
-    fn event(&self, controller: &impl IsA<gtk4::EventController>, x: f64, y: f64) -> PointerEvent {
-        let state = controller.current_event_state();
-        let ms = controller.current_event_time();
+    fn event(&self, x: f64, y: f64, ms: u32, alt_held: bool) -> PointerEvent {
         let location = match self.platform.upgrade() {
+            _ if self.touching.get() => {
+                let top = self.input_top_left.get();
+                pt(top.x + x, top.y - y)
+            }
             Some(p) => p.pointer_for_event(pt(x, y), self.input_top_left.get()),
             None => pt(0.0, 0.0),
         };
-        PointerEvent { location, timestamp: f64::from(ms) / 1000.0, alt_held: state.contains(gdk::ModifierType::ALT_MASK) }
+        PointerEvent { location, timestamp: f64::from(ms) / 1000.0, alt_held }
     }
 
     fn input(&self) -> Option<InputRef> {
@@ -434,175 +402,117 @@ impl State {
     }
 }
 
-/// Keeps the overlay on screen when monitors go away: when the compositor closes its surface, and when GDK
-/// loses a monitor (gtk4-layer-shell 1.3+ no longer reports the close), the window is mapped again a moment
-/// later, once the new layout has settled.
-fn watch_monitors(st: &Rc<State>) {
-    let later = |weak: Weak<State>, closed: bool| {
-        glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
-            if let Some(st) = weak.upgrade() {
-                st.reopen(closed);
-            }
-        });
-    };
-    let weak = Rc::downgrade(st);
-    st.window.connect_close_request(move |w| {
-        w.set_visible(false);
-        later(weak.clone(), true);
-        glib::Propagation::Stop
-    });
-    if let Some(display) = gdk::Display::default() {
-        let weak = Rc::downgrade(st);
-        display.monitors().connect_items_changed(move |_, _, removed, _| {
-            if let Some(platform) = weak.upgrade().and_then(|st| st.platform.upgrade()) {
-                platform.forget_screens();
-                platform.wake();
-            }
-            if removed > 0 {
-                later(weak.clone(), false);
-            }
-        });
-    }
-}
-
 fn install_input(st: &Rc<State>) {
-    let area = &st.area;
-
-    // Browsers can initially propose MOVE. Explicitly negotiate a copy so the
-    // source keeps its selection, and read the original MIME data on release.
-    let formats = gdk::ContentFormats::new(crate::surface_drop::FORMATS);
-    let target = gtk4::DropTargetAsync::new(Some(formats.clone()), gdk::DragAction::COPY);
-    let w = Rc::downgrade(st);
-    target.connect_accept(move |_, drop| {
-        formats.match_(&drop.formats())
-            && w.upgrade().and_then(|st| with_input(&st.input(), |h| h.accepts_spotify_drops())).unwrap_or(false)
-    });
-    target.connect_drag_enter(|_, _, _, _| gdk::DragAction::COPY);
-    target.connect_drag_motion(|_, _, _, _| gdk::DragAction::COPY);
-    let w = Rc::downgrade(st);
-    target.connect_drop(move |_, drop, _, _| {
-        let (w, drop) = (w.clone(), drop.clone());
-        crate::mainloop::spawn(async move {
-            let read = glib::future_with_timeout(std::time::Duration::from_secs(2), crate::surface_drop::read(&drop));
-            let accepted = match (w.upgrade(), read.await) {
-                (Some(st), Ok(Some(item))) => with_input(&st.input(), |h| h.drop_spotify(item)).unwrap_or(false),
-                _ => false,
-            };
-            drop.finish(if accepted { gdk::DragAction::COPY } else { gdk::DragAction::empty() });
-        });
-        true
-    });
-    area.add_css_class("spotify-drop");
-    area.add_controller(target);
-
-    let drag = gtk4::GestureDrag::new();
-    drag.set_button(1);
-    let start = Rc::new(Cell::new(Point::ZERO));
-    let (w, s) = (Rc::downgrade(st), start.clone());
-    drag.connect_drag_begin(move |g, x, y| {
-        let Some(st) = w.upgrade() else { return };
-        st.dragging.set(true);
-        s.set(pt(x, y));
-        log(|| format!("pointer down at {x}, {y}"));
-        // Pick the control from the press event. A compositor query here can
-        // already be several motion events ahead and turn a hub drag into a seek.
-        let top = st.top_left_core();
-        let e = PointerEvent {
-            location: pt(top.x + x, top.y - y),
-            timestamp: f64::from(g.current_event_time()) / 1000.0,
-            alt_held: g.current_event_state().contains(gdk::ModifierType::ALT_MASK),
-        };
-        with_input(&st.input(), |h| h.pointer_down(e));
-    });
-    let (w, s) = (Rc::downgrade(st), start.clone());
-    drag.connect_drag_update(move |g, dx, dy| {
-        let Some(st) = w.upgrade() else { return };
-        let e = st.event(g, s.get().x + dx, s.get().y + dy);
-        with_input(&st.input(), |h| h.pointer_dragged(e));
-    });
-    let w = Rc::downgrade(st);
-    drag.connect_drag_end(move |g, dx, dy| {
-        let Some(st) = w.upgrade() else { return };
-        let e = st.event(g, start.get().x + dx, start.get().y + dy);
-        log(|| format!("pointer up at {:?}", e.location));
-        with_input(&st.input(), |h| h.pointer_up(e));
-        // GTK still uses the event's native surface while unwinding this callback.
-        st.dragging.set(false);
-        if st.preview.borrow().is_some() {
-            glib::idle_add_local_once(move || {
-                if !st.dragging.get() {
-                    st.end_drag();
-                    st.apply_region(true);
+    let weak = Rc::downgrade(st);
+    st.window.on_event(move |event| {
+        let Some(st) = weak.upgrade() else { return };
+        match event {
+            Event::Outputs | Event::Closed => {
+                if let Some(p) = st.platform.upgrade() {
+                    p.forget_screens();
+                    p.wake();
                 }
-            });
-        }
-    });
-    area.add_controller(drag);
-
-    let click = gtk4::GestureClick::new();
-    click.set_button(3);
-    let w = Rc::downgrade(st);
-    click.connect_pressed(move |_, _, x, y| {
-        if let Some(st) = w.upgrade() {
-            show_menu(&st, x, y);
-        }
-    });
-    area.add_controller(click);
-
-    // Pointer over the window: the fallback pointer position when the compositor can't tell us.
-    let motion = gtk4::EventControllerMotion::new();
-    let seen = {
-        let w = Rc::downgrade(st);
-        move |_: &gtk4::EventControllerMotion, x, y| {
-            let Some(st) = w.upgrade() else { return };
-            if let Some(p) = st.platform.upgrade() {
-                p.interact();
-                p.pointer_seen(pt(x, y), st.input_top_left.get(), st.dragging.get());
+                let closed = matches!(event, Event::Closed);
+                let w = weak.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+                    if let Some(st) = w.upgrade() {
+                        st.reopen(closed)
+                    }
+                });
+            }
+            Event::DropHover(active) => {
+                crate::gpu::with(|g| g.set_drop_hover(active));
+                st.interact();
+            }
+            Event::Scale => {
+                if let Some(p) = st.platform.upgrade() {
+                    p.wake()
+                }
+            }
+            Event::Cancel => {
+                if st.dragging.get() {
+                    if let Some(c) = st.controller.borrow().upgrade() {
+                        c.borrow_mut().cancel_pointer();
+                    }
+                    st.end_drag();
+                }
+            }
+            Event::Key(sym) => {
+                if let Some(k) = key(sym) {
+                    with_input(&st.input(), |h| h.key(k));
+                }
+            }
+            Event::Pointer(e, m, touch) => {
+                if st.dragging.get() && st.touching.get() != touch {
+                    return;
+                }
+                let (x, y) = e.position;
+                match e.kind {
+                    Kind::Press { button: 0x110, time, .. } => {
+                        st.dragging.set(true);
+                        st.touching.set(touch);
+                        let top = st.top_left_core();
+                        let down =
+                            PointerEvent { location: pt(top.x + x, top.y - y), timestamp: time as f64 / 1000., alt_held: m.alt };
+                        with_input(&st.input(), |h| h.pointer_down(down));
+                    }
+                    Kind::Release { button: 0x110, time, .. } if st.dragging.get() => {
+                        let up = st.event(x, y, time, m.alt);
+                        with_input(&st.input(), |h| h.pointer_up(up));
+                        st.end_drag();
+                        st.apply_region(true);
+                    }
+                    Kind::Press { button: 0x111, .. } => show_menu(&st, x, y),
+                    Kind::Motion { .. } | Kind::Enter { .. } => {
+                        if let Some(p) = st.platform.upgrade() {
+                            p.interact();
+                            p.pointer_seen(pt(x, y), st.input_top_left.get(), st.dragging.get());
+                        }
+                        if let Kind::Motion { time } = e.kind {
+                            if st.dragging.get() {
+                                let drag = st.event(x, y, time, m.alt);
+                                with_input(&st.input(), |h| h.pointer_dragged(drag));
+                            }
+                        }
+                    }
+                    Kind::Leave { .. } => {
+                        if let Some(p) = st.platform.upgrade() {
+                            p.pointer_left()
+                        }
+                    }
+                    Kind::Axis { horizontal, vertical, source, .. } => {
+                        let precise = !matches!(
+                            source,
+                            Some(
+                                wayland_client::protocol::wl_pointer::AxisSource::Wheel
+                                    | wayland_client::protocol::wl_pointer::AxisSource::WheelTilt
+                            )
+                        );
+                        let delta = |a: AxisScroll| {
+                            if a.value120 != 0 {
+                                -(a.value120 as f64) / 120.
+                            } else if a.discrete != 0 {
+                                -(a.discrete as f64)
+                            } else {
+                                -a.absolute
+                            }
+                        };
+                        let scroll = ScrollEvent { dx: delta(horizontal), dy: delta(vertical), precise, shift_held: m.shift };
+                        with_input(&st.input(), |h| h.scrolled(scroll));
+                    }
+                    _ => {}
+                }
             }
         }
-    };
-    motion.connect_enter(seen.clone());
-    motion.connect_motion(seen);
-    let w = Rc::downgrade(st);
-    motion.connect_leave(move |_| {
-        if let Some(p) = w.upgrade().and_then(|st| st.platform.upgrade()) {
-            p.pointer_left();
-        }
     });
-    area.add_controller(motion);
-
-    let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
-    let w = Rc::downgrade(st);
-    scroll.connect_scroll(move |c, dx, dy| {
-        let Some(st) = w.upgrade() else { return glib::Propagation::Proceed };
-        let precise = c.unit() == gdk::ScrollUnit::Surface;
-        // GTK: positive is down/right. The core follows macOS: positive is up/left.
-        let shift_held = c.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
-        let e = ScrollEvent { dx: -dx, dy: -dy, precise, shift_held };
-        log(|| format!("scroll: {e:?}"));
-        with_input(&st.input(), |h| h.scrolled(e));
-        glib::Propagation::Stop
-    });
-    area.add_controller(scroll);
-
-    // Keys, once the record has been clicked (keyboard mode on-demand).
-    let keys = gtk4::EventControllerKey::new();
-    let w = Rc::downgrade(st);
-    keys.connect_key_pressed(move |_, keyval, _, _| {
-        let Some(st) = w.upgrade() else { return glib::Propagation::Proceed };
-        let Some(k) = key(keyval) else { return glib::Propagation::Proceed };
-        glib::Propagation::from(with_input(&st.input(), |h| h.key(k)).unwrap_or(false))
-    });
-    st.window.add_controller(keys);
 }
-
-pub fn key(keyval: gdk::Key) -> Option<KeyPress> {
-    match keyval {
-        gdk::Key::space => Some(KeyPress::Space),
-        gdk::Key::Escape => Some(KeyPress::Escape),
-        gdk::Key::Left => Some(KeyPress::Left),
-        gdk::Key::Right => Some(KeyPress::Right),
-        other => other.to_unicode().filter(|c| !c.is_control()).map(|c| KeyPress::Character(c.to_string())),
+pub fn key(sym: Keysym) -> Option<KeyPress> {
+    match sym {
+        Keysym::space => Some(KeyPress::Space),
+        Keysym::Escape => Some(KeyPress::Escape),
+        Keysym::Left => Some(KeyPress::Left),
+        Keysym::Right => Some(KeyPress::Right),
+        other => other.key_char().filter(|c| !c.is_control()).map(|c| KeyPress::Character(c.to_string())),
     }
 }
 
@@ -613,7 +523,7 @@ fn show_menu(st: &Rc<State>, x: f64, y: f64) {
     st.menu_open.set(true);
     st.apply_region(false);
     let w = Rc::downgrade(st);
-    menu::replace(&st.popover, &st.area, &entries, pt(x, y), move || {
+    menu::replace(&st.popover, &st.window, &entries, pt(x, y), move || {
         if let Some(st) = w.upgrade() {
             st.interact();
             st.menu_open.set(false);

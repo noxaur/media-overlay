@@ -1,4 +1,4 @@
-//! Linux only, for speed: finished frames as DMA-BUFs, so the system compositor (or GTK) reads the GPU's
+//! Linux only, for speed: finished frames as DMA-BUFs, so the system compositor reads the GPU's
 //! own memory instead of a copy made by the CPU. This is the one place the renderer knows about an OS.
 
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};

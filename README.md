@@ -25,3 +25,11 @@ The overlay does not perform well and I do not recommend that you install it. It
 - Open Spotify from the cabinet while it’s playing. Turn the key off in **Settings → Desktop → Spotify button**.
 - Toggle the current song in Spotify’s Liked Songs with **Settings → Desktop → Spotify heart**. This optional vinyl key uses Accessibility access on macOS. Linux supports Spotify windows on X11 and XWayland, plus native Wayland windows on Hyprland.
 - Resize the player or tuck it into the edge of your screen.
+
+## Linux
+
+The overlay uses native Wayland through Smithay Client Toolkit. It needs a compositor with layer-shell and viewporter support, such as Hyprland or Sway, and a Vulkan driver. On unsupported desktops it falls back to terminal mode.
+
+To build on Ubuntu 24.04, install `pkg-config libglib2.0-dev libxkbcommon-dev` alongside Rust and a C toolchain. Run `cargo run -p media-overlay -- --capabilities` to check your session. GLib runs the event loop and GIO reads desktop preferences. No GTK installation is required.
+
+Set `MO_DEBUG=1` to see how frames reach the compositor. Set `MO_DMABUF=0` to force shared-memory presentation.

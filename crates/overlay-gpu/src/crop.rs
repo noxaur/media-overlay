@@ -129,7 +129,7 @@ pub(crate) fn align_to_surface(crop: IRect, full: IRect, scale: f64) -> IRect {
         let points = f64::from(n) / scale;
         points >= 1.0 && (points - points.round()).abs() < 1e-9
     }) else { return crop };
-    // GTK checks origin and size individually after multiplying in f32.
+    // Check origin and size individually after multiplying in f32.
     // Even an integral surface coordinate can miss a pixel (195 * 1.2f32).
     let exact = |pixels: i32| (f64::from(pixels) / scale) as f32 * scale as f32 == pixels as f32;
     let axis = |lo: i32, hi: i32, limit: i32| {
@@ -162,7 +162,7 @@ fn fractional_surface_alignment_only_adds_padding() {
         assert_eq!(align_to_surface(aligned, full, scale), aligned);
     }
     assert_eq!(align_to_surface(crop, full, 1.25), IRect::new(235, 50, 625, 440));
-    // Leave the original frame for GTK when it cannot fit or the scale
+    // Leave the original frame when it cannot fit or the scale
     // would require excessive padding.
     assert_eq!(align_to_surface(crop, crop, 1.25), crop);
     assert_eq!(align_to_surface(crop, full, 121. / 120.), crop);
@@ -170,7 +170,7 @@ fn fractional_surface_alignment_only_adds_padding() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn offload_survives_gtk_device_rounding_at_120_percent() {
+fn offload_survives_device_rounding_at_120_percent() {
     let crop = IRect::new(238, 54, 622, 374);
     let aligned = align_to_surface(crop, IRect::new(0, 0, 792, 432), 1.2);
     assert_eq!(aligned.intersect(&crop), crop);

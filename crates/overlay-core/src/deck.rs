@@ -82,6 +82,10 @@ impl Deck {
         }
     }
 
+    pub(crate) fn cancel_scrub(&mut self) {
+        self.scrubbing = false;
+    }
+
     pub fn release(&mut self) {
         if !self.scrubbing {
             return;

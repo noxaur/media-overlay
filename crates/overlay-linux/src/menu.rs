@@ -1,82 +1,188 @@
-//! A popup menu from the core's rows (`MenuEntry`), shared by the record's context menu and the drawn panels.
-
-use std::cell::RefCell;
-
-use gtk4::prelude::*;
-use gtk4::gdk;
-use overlay_core::geom::Point;
-use overlay_core::platform::{MenuEntry, MenuKind};
-
-/// Opens `entries` as a popover on `parent`, pointing at `at` (the parent's own coordinates), in place of the one
-/// `slot` holds. `closed` runs when it is closed (not when the old one is replaced).
-pub fn replace(slot: &RefCell<Option<gtk4::Popover>>, parent: &impl IsA<gtk4::Widget>, entries: &[MenuEntry], at: Point, closed: impl Fn() + 'static) {
-    if let Some(old) = slot.borrow_mut().take() {
-        old.unparent();
-    }
-    *slot.borrow_mut() = Some(popup(parent, entries, at, closed));
+//! Context menus use the same renderer as the panels. A transparent layer
+//! beneath the menu catches outside presses until the menu is dismissed.
+use crate::{
+    gpu,
+    layer_shell::{layer_window, Anchor, Event, KeyboardMode, Layer, OwnedWindow},
+};
+use overlay_core::{
+    geom::{pt, Point, Rect, Size},
+    platform::{MenuEntry, MenuKind},
+};
+use overlay_draw::{canvas::fill, fit_text, Canvas, Color, Font, Path};
+use smithay_client_toolkit::seat::{keyboard::Keysym, pointer::PointerEventKind as Kind};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+const WIDTH: i32 = 270;
+const PAD: i32 = 6;
+type Slot = RefCell<Option<Rc<Popup>>>;
+pub(crate) struct Popup {
+    window: OwnedWindow,
+    catchers: Vec<OwnedWindow>,
+    entries: Vec<MenuEntry>,
+    height: i32,
+    active: Cell<Option<usize>>,
+    closed: Box<dyn Fn()>,
 }
-
-/// Closes the popover `slot` holds, if any, so its `closed` runs.
-pub fn close(slot: &RefCell<Option<gtk4::Popover>>) {
-    if let Some(pop) = slot.borrow_mut().take() {
-        pop.popdown();
-        pop.unparent();
+fn height(e: &MenuEntry) -> i32 {
+    match e.kind {
+        MenuKind::Separator => 9,
+        MenuKind::Label => 25,
+        _ => 31,
     }
 }
-
-fn popup(parent: &impl IsA<gtk4::Widget>, entries: &[MenuEntry], at: Point, closed: impl Fn() + 'static) -> gtk4::Popover {
-    let pop = gtk4::Popover::new();
-    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    list.add_css_class("menu");
-    for e in entries {
-        match e.kind {
-            MenuKind::Separator => list.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal)),
-            MenuKind::Label => {
-                let l = gtk4::Label::new(Some(&e.title));
-                l.add_css_class("dim-label");
-                l.set_xalign(0.0);
-                l.set_margin_start(10);
-                l.set_margin_end(10);
-                l.set_margin_top(4);
-                l.set_margin_bottom(4);
-                list.append(&l);
+pub(crate) fn close(slot: &Slot) {
+    let old = slot.take();
+    if let Some(p) = old {
+        p.dismiss()
+    }
+}
+pub(crate) fn replace(slot: &Slot, parent: &OwnedWindow, entries: &[MenuEntry], at: Point, closed: impl Fn() + 'static) {
+    slot.take();
+    let height = PAD * 2 + entries.iter().map(height).sum::<i32>();
+    let window = layer_window("media-overlay-menu", Layer::Overlay);
+    window.set_keyboard_mode(KeyboardMode::Exclusive);
+    window.set_anchor(Anchor::TOP | Anchor::LEFT);
+    window.set_default_size(WIDTH, height);
+    let c = crate::runtime::client();
+    let outputs = c.outputs.borrow();
+    if let Some((_, screen, _)) = outputs.iter().find(|(_, m, _)| Some(&m.name) == parent.monitor().as_ref()).or(outputs.first())
+    {
+        let (x, y) = parent.top_left(screen);
+        let f = screen.logical_frame();
+        window.set_margin(
+            (x + at.x as i32).clamp(0, (f.width as i32 - WIDTH).max(0)),
+            (y + at.y as i32).clamp(0, (f.height as i32 - height).max(0)),
+        );
+    }
+    let catchers = outputs
+        .iter()
+        .map(|(_, screen, _)| {
+            let catcher = layer_window("media-overlay-menu-catcher", Layer::Overlay);
+            catcher.set_anchor(Anchor::all());
+            catcher.set_default_size(0, 0);
+            catcher.set_keyboard_mode(KeyboardMode::None);
+            catcher.set_monitor(Some(screen.name.clone()));
+            catcher
+        })
+        .collect();
+    window.set_monitor(parent.monitor());
+    let p =
+        Rc::new(Popup { window, catchers, entries: entries.to_vec(), height, active: Cell::default(), closed: Box::new(closed) });
+    for catcher in &p.catchers {
+        let weak = Rc::downgrade(&p);
+        catcher.on_event(move |e| {
+            if let Some(p) = weak.upgrade() {
+                if matches!(e, Event::Closed) || matches!(e, Event::Pointer(ref ev, ..) if matches!(ev.kind, Kind::Press { .. }))
+                {
+                    p.dismiss()
+                }
             }
-            MenuKind::Action(_) => list.append(&button(&pop, e)),
+        });
+        catcher.set_visible(true);
+    }
+    let weak = Rc::downgrade(&p);
+    p.window.on_event(move |e| {
+        if let Some(p) = weak.upgrade() {
+            p.event(e)
+        }
+    });
+    let view: Rc<dyn gpu::GpuView> = p.clone();
+    gpu::register_menu(Rc::downgrade(&view));
+    p.window.set_visible(true);
+    gpu::request("popup");
+    slot.replace(Some(p));
+}
+impl Popup {
+    fn dismiss(&self) {
+        if self.window.is_visible() || self.catchers.iter().any(|c| c.is_visible()) {
+            for c in &self.catchers {
+                c.set_visible(false);
+            }
+            self.window.set_visible(false);
+            (self.closed)();
         }
     }
-    pop.set_child(Some(&list));
-    pop.set_has_arrow(false);
-    pop.set_parent(parent);
-    pop.set_pointing_to(Some(&gdk::Rectangle::new(at.x as i32, at.y as i32, 1, 1)));
-    pop.set_position(gtk4::PositionType::Bottom);
-    pop.connect_closed(move |_| closed());
-    pop.popup();
-    pop
+    fn select(&self, i: Option<usize>) {
+        if self.active.replace(i) != i {
+            gpu::request("popup")
+        }
+    }
+    fn activate(&self) {
+        if let Some(i) = self.active.get() {
+            self.dismiss();
+            self.entries[i].activate()
+        }
+    }
+    fn event(&self, e: Event) {
+        match e {
+            Event::Outputs | Event::Closed | Event::Key(Keysym::Escape) => self.dismiss(),
+            Event::Scale => gpu::request("popup"),
+            Event::Key(Keysym::Return | Keysym::space) => self.activate(),
+            Event::Key(k @ (Keysym::Up | Keysym::Down)) => {
+                let n = self.entries.len();
+                let down = k == Keysym::Down;
+                let start = self.active.get().unwrap_or(if down { n - 1 } else { 0 });
+                self.select(
+                    (1..=n)
+                        .map(|i| if down { (start + i) % n } else { (start + n - i) % n })
+                        .find(|&i| matches!(self.entries[i].kind, MenuKind::Action(_))),
+                );
+            }
+            Event::Pointer(ev, ..) => {
+                let mut y = PAD;
+                let row = self.entries.iter().position(|entry| {
+                    let top = y;
+                    y += height(entry);
+                    (top as f64..y as f64).contains(&ev.position.1) && matches!(entry.kind, MenuKind::Action(_))
+                });
+                self.select(if matches!(ev.kind, Kind::Leave { .. }) { None } else { row });
+                if matches!(ev.kind, Kind::Press { button: 0x110, .. }) {
+                    self.activate()
+                }
+            }
+            _ => {}
+        }
+    }
 }
-
-fn button(pop: &gtk4::Popover, e: &MenuEntry) -> gtk4::Button {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 28);
-    let title = gtk4::Label::new(Some(&e.title));
-    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    title.set_max_width_chars(28);
-    title.set_xalign(0.0);
-    title.set_hexpand(true);
-    row.append(&title);
-    if e.checked {
-        row.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
+impl gpu::GpuView for Popup {
+    fn frame(&self) -> Option<(Size, f64)> {
+        self.window.is_visible().then(|| (Size::new(WIDTH.into(), self.height.into()), self.window.scale()))
     }
-    if let Some(s) = &e.shortcut {
-        let hint = gtk4::Label::new(Some(&if s == " " { "Space".to_string() } else { s.to_uppercase() }));
-        hint.add_css_class("dim-label");
-        row.append(&hint);
+    fn show(&self, img: overlay_draw::Image) {
+        self.window.show_picture(Rc::new(overlay_gpu::Presented::Pixels(img)))
     }
-    let button = gtk4::Button::new();
-    button.set_child(Some(&row));
-    button.add_css_class("flat");
-    let (pop, entry) = (pop.clone(), e.clone());
-    button.connect_clicked(move |_| {
-        pop.popdown();
-        entry.activate();
-    });
-    button
+    fn draw(&self, c: &mut dyn Canvas) {
+        let w = WIDTH as f64;
+        fill(c, &Path::rounded_rect(Rect::new(0., 0., w, self.height.into()), 12., true), Color::rgb(0.13, 0.14, 0.16));
+        let mut y = PAD as f64;
+        let dim = Color::rgb(0.68, 0.7, 0.74);
+        let white = Color::rgb(0.97, 0.97, 0.97);
+        for (i, e) in self.entries.iter().enumerate() {
+            let h = height(e) as f64;
+            let mid = y + h / 2.;
+            if self.active.get() == Some(i) {
+                fill(c, &Path::rounded_rect(Rect::new(5., y, w - 10., h), 7., true), Color::rgb(0.21, 0.34, 0.55));
+            }
+            if matches!(e.kind, MenuKind::Separator) {
+                fill(c, &Path::rect(Rect::new(13., mid, w - 26., 1.)), Color::rgb(0.27, 0.28, 0.3));
+            } else {
+                let label = matches!(e.kind, MenuKind::Label);
+                let font = Font::system(if label { 12. } else { 14. }, 500);
+                let hint =
+                    e.shortcut.as_deref().map(|s| if s == " " { "Space".into() } else { s.to_uppercase() }).unwrap_or_default();
+                let right = w - 15. - c.measure_text(&hint, &font).width;
+                let (title, f) = fit_text(c, &e.title, &font, right - 41., 0.9);
+                c.draw_text(&title, &f, pt(29., mid + 5.), if label { dim } else { white });
+                if e.checked {
+                    c.draw_text("✓", &font, pt(11., mid + 5.), white)
+                }
+                if !hint.is_empty() {
+                    c.draw_text(&hint, &font, pt(right, mid + 5.), dim)
+                }
+            }
+            y += h;
+        }
+    }
 }

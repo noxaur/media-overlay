@@ -1,5 +1,5 @@
 //! Everything on Linux is drawn by overlay-gpu (Vulkan), through one renderer shared by the overlay, the
-//! panels and the tray icon. The overlay's frames stay in GPU memory and reach GTK as DMA-BUFs where both
+//! panels and the tray icon. The overlay's frames stay in GPU memory and reach Wayland as DMA-BUFs where both
 //! sides can (no copy), else as pixels; the panels and the icon are read back as pixels (they are small,
 //! and the tray protocol wants pixels anyway).
 //!
@@ -16,11 +16,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk4::prelude::*;
-use gtk4::{gdk, glib};
 use overlay_core::geom::Size;
 use overlay_draw::{Canvas, Compositor, Image};
-use overlay_gpu::dmabuf::FOURCC_ABGR8888;
+
 use overlay_gpu::{Output, Presented, Renderer};
 
 pub struct Gpu {
@@ -105,6 +103,10 @@ pub fn active() -> bool {
 }
 
 impl Gpu {
+    pub(crate) fn set_drop_hover(&mut self, active: bool) {
+        self.renderer.set_drop_hover(active);
+    }
+
     fn start() -> Option<Gpu> {
         let mut renderer = match Renderer::new() {
             Ok(r) => r,
@@ -113,12 +115,10 @@ impl Gpu {
                 return None;
             }
         };
-        // Without GTK (drawing to files) there is no one to share frames with.
-        let display = gtk4::is_initialized_main_thread().then(gdk::Display::default).flatten();
-        if display.is_some() {
+        let output = if crate::runtime::started() {
             renderer.record_dev_run();
-        }
-        let output = display.map_or(Output::Pixels, |d| choose_output(&renderer, &d));
+            choose_output(&renderer)
+        } else { Output::Pixels };
         if std::env::var_os("MO_DEBUG").is_some() || std::env::var_os("MO_FRAME_STATS").is_some() {
             let how = match &output {
                 Output::Pixels => "read back as pixels".to_string(),
@@ -183,7 +183,7 @@ impl Gpu {
 
     fn fail(&mut self, e: String, out: Pumped) -> Pumped {
         if matches!(self.output, Output::Dmabuf(_)) && e.starts_with("DMA-BUF export") {
-            // The GPU can't make an image GTK takes after all: frames are read back instead.
+            // The GPU can't make an image the compositor accepts after all: frames are read back instead.
             eprintln!("media-overlay: {e}; reading frames back instead");
             self.output = Output::Pixels;
         } else {
@@ -207,36 +207,7 @@ impl Gpu {
         if sent.generation != overlay_generation() {
             return None;
         }
-        let (texture, origin) = match presented {
-            Presented::Pixels(img) => (memory_texture(img), (0, 0)),
-            Presented::Dmabuf(f) => {
-                let display = gdk::Display::default()?;
-                let builder = gdk::DmabufTextureBuilder::new()
-                    .set_display(&display)
-                    .set_width(f.width)
-                    .set_height(f.height)
-                    .set_fourcc(f.fourcc)
-                    .set_modifier(f.modifier)
-                    .set_premultiplied(true)
-                    .set_n_planes(1)
-                    .set_offset(0, f.offset as u32)
-                    .set_stride(0, f.stride as u32);
-                // GTK reads our own copy of the fd, which lives (with the image's hold on the renderer) until
-                // GTK lets go of the texture, even if the renderer is restarted meanwhile.
-                use std::os::fd::AsRawFd;
-                let (fd, release) = (f.fd, f.release);
-                let raw = fd.as_raw_fd();
-                match unsafe { builder.set_fd(0, raw).build_with_release_func(move || drop((fd, release))) } {
-                    Ok(t) => (t, (f.region.x, f.region.y)),
-                    Err(e) => {
-                        eprintln!("media-overlay: GTK can't take frames as DMA-BUFs ({e}); reading them back instead");
-                        self.output = Output::Pixels;
-                        return None;
-                    }
-                }
-            }
-        };
-        Some(Picture { texture, origin, scale: sent.scale })
+        Some(Picture { frame: Rc::new(presented), scale: sent.scale })
     }
 
     /// A scene's frame as pixels (for files: the shared renderer's next frame is drawn in full again).
@@ -267,21 +238,18 @@ impl Gpu {
     }
 }
 
-/// Premultiplied RGBA pixels as a GTK texture.
-pub fn memory_texture(img: Image) -> gdk::Texture {
-    let (w, h) = (img.width, img.height);
-    let bytes = std::sync::Arc::unwrap_or_clone(img.pixels).into_owned();
-    gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8Premultiplied, &glib::Bytes::from_owned(bytes), w as usize * 4).upcast()
+pub(crate) fn import_failed() {
+    with(|gpu| gpu.output = Output::Pixels);
+    forget_overlay();
 }
 
-/// DMA-BUF when GTK and the GPU agree on a layout for RGBA, else pixels.
-fn choose_output(renderer: &Renderer, display: &gdk::Display) -> Output {
+fn choose_output(renderer: &Renderer) -> Output {
     if std::env::var("MO_DMABUF").as_deref() == Ok("0") {
         return Output::Pixels;
     }
-    let formats = display.dmabuf_formats();
-    let gtk: Vec<u64> = (0..formats.n_formats()).map(|i| formats.format(i)).filter(|(f, _)| *f == FOURCC_ABGR8888).map(|(_, m)| m).collect();
-    let both: Vec<u64> = renderer.dmabuf_modifiers().into_iter().filter(|m| gtk.contains(m)).collect();
+    let client = crate::runtime::client();
+    let supported = client.modifiers.borrow();
+    let both: Vec<u64> = renderer.dmabuf_modifiers().into_iter().filter(|m| supported.contains(m)).collect();
     if both.is_empty() {
         Output::Pixels
     } else {
@@ -301,8 +269,7 @@ pub trait GpuView {
 
 /// The texture and its position travel together, even across asynchronous delivery.
 pub struct Picture {
-    pub texture: gdk::Texture,
-    pub origin: (u32, u32),
+    pub(crate) frame: Rc<Presented>,
     pub scale: f64,
 }
 
@@ -334,7 +301,12 @@ struct Views {
 /// How often a batch on the GPU is looked in on.
 const POLL: std::time::Duration = std::time::Duration::from_millis(2);
 
-/// Gives a view a name to draw under; it is drawn whenever it calls `request`.
+/// Reuse one renderer slot across transient menus.
+pub(crate) fn register_menu(view: std::rc::Weak<dyn GpuView>) {
+    VIEWS.with(|v| v.borrow_mut().by_id.insert("popup", view));
+}
+
+/// Gives a persistent view a name to draw under.
 pub fn register(view: std::rc::Weak<dyn GpuView>) -> &'static str {
     let n = NEXT_VIEW.with(|c| c.replace(c.get() + 1));
     // One name per view made, for the life of the app: there are a handful.
