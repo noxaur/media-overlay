@@ -14,7 +14,7 @@ use overlay_core::platform::{Display, PlatformCapabilities, PreferenceStore, Sta
 use overlay_core::OutputVolume;
 use overlay_core::{AudioSource, MediaController, Platform};
 
-use crate::cadence::{Cadence, Pace};
+use crate::cadence::{Cadence, Motion, Pace};
 use crate::desktop::LinuxDesktop;
 use crate::hyprland::{HyprlandIpc, ScreenSpace};
 use crate::mainloop;
@@ -347,10 +347,13 @@ impl LinuxPlatform {
         replies
     }
 
-    /// The most frames a second the overlay runs, whatever the display can do: `MO_MAX_FPS`, 120 by default.
+    fn fps_override() -> Option<f64> {
+        static FPS: OnceLock<Option<f64>> = OnceLock::new();
+        *FPS.get_or_init(|| std::env::var("MO_MAX_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 10.0))
+    }
+
     fn max_fps() -> f64 {
-        static FPS: OnceLock<f64> = OnceLock::new();
-        *FPS.get_or_init(|| std::env::var("MO_MAX_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 10.0).unwrap_or(120.0))
+        Self::fps_override().unwrap_or(120.0)
     }
 
     /// One frame of the core and of everything drawn from it.
@@ -438,13 +441,17 @@ impl LinuxPlatform {
 
     /// Observe the model after stepping it. Idle probes can restart the display
     /// clock, but don't build a scene or sample the input region while unchanged.
-    pub(crate) fn update(&self, c: &overlay_core::OverlayController, visible: bool) -> Option<Pace> {
+    pub(crate) fn update(&self, c: &overlay_core::OverlayController, visible: bool, tracking: bool) -> Option<Pace> {
         let m = &c.model;
         let now = self.started.elapsed();
         if let Some(item) = self.tray.borrow().upgrade() {
             item.frame(now.as_secs_f64(), m);
         }
-        let moving = visible && overlay_animating(m);
+        let motion = if visible {
+            overlay_motion(m, tracking && Self::fps_override().is_none())
+        } else {
+            Motion::Idle
+        };
         let mut cadence = self.cadence.borrow_mut();
         let was_active = cadence.pace.uses_display();
         // On Hyprland the CD tilts even outside its input region. Use
@@ -453,7 +460,7 @@ impl LinuxPlatform {
         if self.previous_pointer.replace(pointer) != pointer && visible && !m.vinyl {
             cadence.interact(now);
         }
-        cadence.update(now, visible, moving, !visible && c.menu_idle());
+        cadence.update(now, visible, motion, !visible && c.menu_idle());
         let pace = cadence.pace;
         drop(cadence);
         if !was_active && pace.uses_display() {
@@ -504,23 +511,35 @@ impl LinuxPlatform {
     }
 }
 
-fn overlay_animating(m: &overlay_core::Model) -> bool {
-    // A monitor can publish nonzero samples indefinitely below the visualizer's
-    // noise floor. Keep probing it while settled, including between FFT updates.
+fn overlay_motion(m: &overlay_core::Model, allow_steady: bool) -> Motion {
+    // Keep the faster clock through cueing, previews, record changes and
+    // the whole dropdown transition, including its independent controls.
+    if m.day_cycle_preview
+        || m.hand_on
+        || m.dock == overlay_core::Dock::Menubar
+        || m.record.progress(m.t) < 1.0
+        || m.knob.v.abs() > 0.001
+        || m.arm_lift.v.abs() > 0.001
+    {
+        return Motion::Animating;
+    }
+    if allow_steady && m.arm_held.is_none() && m.deck.is_playing() {
+        return Motion::Steady;
+    }
+    // Monitor samples below the visualizer noise floor can continue indefinitely.
+    // Settled probes still detect new audio and let visible meters finish decaying.
     let audio = &m.analyzer;
-    m.playback_animating()
+    if m.playback_animating()
         || audio.onset > 0.0001
         || audio.bands.iter().any(|&v| v > 0.0001)
         || audio.wave.iter().any(|v| v.abs() > 0.0001)
-        || m.day_cycle_preview
-        || m.hand_on
-        // Includes the whole dropdown transition and its independently animated controls.
-        || m.dock == overlay_core::Dock::Menubar
-        || m.record.progress(m.t) < 1.0
         || (m.record.now.is_some() && !m.record_still())
-        || m.knob.v.abs() > 0.001
         || m.arm_travel.v.abs() > 0.001
-        || m.arm_lift.v.abs() > 0.001
+    {
+        Motion::Animating
+    } else {
+        Motion::Idle
+    }
 }
 
 fn display_of(s: &crate::hyprland::Screen) -> Display {
@@ -673,25 +692,25 @@ mod tests {
         m.analyzer.silent = false;
         m.analyzer.level = 0.000032;
         m.analyzer.wave.fill(0.00001);
-        assert!(!overlay_animating(&m));
+        assert!(matches!(overlay_motion(&m, true), Motion::Idle));
 
         m.analyzer.level = 0.2;
-        assert!(overlay_animating(&m));
+        assert!(matches!(overlay_motion(&m, true), Motion::Animating));
         m.analyzer.level = 0.0;
         m.analyzer.silent = true;
         m.analyzer.bands[12] = 0.1;
-        assert!(overlay_animating(&m), "let the spectrum decay");
+        assert!(matches!(overlay_motion(&m, true), Motion::Animating), "let the spectrum decay");
         m.analyzer.bands.fill(0.0);
-        assert!(!overlay_animating(&m));
+        assert!(matches!(overlay_motion(&m, true), Motion::Idle));
 
         m.hand_on = true;
-        assert!(overlay_animating(&m));
+        assert!(matches!(overlay_motion(&m, true), Motion::Animating));
         m.hand_on = false;
         m.arm_travel.v = 0.2;
-        assert!(overlay_animating(&m));
+        assert!(matches!(overlay_motion(&m, true), Motion::Animating));
         m.arm_travel.v = 0.0;
         m.record.since = m.t;
-        assert!(overlay_animating(&m), "finish the transition to the new track");
+        assert!(matches!(overlay_motion(&m, true), Motion::Animating), "finish the transition to the new track");
     }
 
     #[test]

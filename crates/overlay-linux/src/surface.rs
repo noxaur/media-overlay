@@ -141,18 +141,17 @@ impl LayerSurface {
     /// Call it outside the controller's own frame (the hit test reads the controller).
     pub fn redraw(&self, controller: &overlay_core::OverlayController) {
         let Some(p) = self.st.platform.upgrade() else { return };
-        let Some(pace) = p.update(controller, self.st.visible.get()) else { return };
-        self.st.paint();
         // Disc rotation doesn't move the hit targets. A slowly tracking arm needs
         // far fewer grid samples than a drag, a cue or a docking transition.
         let m = &controller.model;
-        let tracking = pace == Pace::Playback
-            && m.dock != overlay_core::Dock::Menubar
+        let tracking = m.dock != overlay_core::Dock::Menubar
             && m.arm_travel.v.abs() < 1.0
             && m.deck_angle.v.abs() < 0.001
             && m.stash.v.abs() < 0.001
             && m.deck_presence.v.abs() < 0.001;
-        let every = if tracking { REGION_PLAYBACK } else { REGION_EVERY };
+        let Some(pace) = p.update(controller, self.st.visible.get(), tracking) else { return };
+        self.st.paint();
+        let every = if tracking && matches!(pace, Pace::Playback | Pace::Steady) { REGION_PLAYBACK } else { REGION_EVERY };
         let n = self.st.frames.get() + 1;
         if n >= every || pace == Pace::Settled || self.st.applied.borrow().is_none() {
             self.st.frames.set(0);
