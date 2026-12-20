@@ -19,7 +19,7 @@ use overlay_draw::{
 };
 use overlay_text::PlacedGlyph;
 
-use crate::flatten::{flatten, max_scale, Poly};
+use crate::flatten::{append, flatten, max_scale, Poly};
 use crate::irect::IRect;
 use crate::stroke::stroke;
 
@@ -793,8 +793,11 @@ impl Canvas for GpuCanvas<'_> {
         self.note_path(path);
         self.note(rule as u64);
         self.note_paint(paint);
-        let polys = flatten(path, &self.state.ctm, TOLERANCE);
-        self.paint_polys(&polys, rule, paint);
+        let mut contours = std::mem::take(&mut self.rec.data.contours);
+        append(path, &self.state.ctm, TOLERANCE, &mut contours);
+        self.paint_polys(contours.active(), rule, paint);
+        contours.reset();
+        self.rec.data.contours = contours;
     }
 
     fn stroke(&mut self, path: &Path, style: &StrokeStyle, paint: &Paint) {
@@ -805,14 +808,19 @@ impl Canvas for GpuCanvas<'_> {
         self.note_paint(paint);
         let ctm = self.state.ctm;
         let tol = TOLERANCE / max_scale(&ctm).max(1e-9);
-        let user = flatten(path, &Affine::IDENTITY, tol);
-        let mut outline = stroke(&user, style, tol);
-        for p in &mut outline {
+        let data = &mut self.rec.data;
+        append(path, &Affine::IDENTITY, tol, &mut data.contours);
+        let mut outline = std::mem::take(&mut data.outlines);
+        stroke(data.contours.active(), style, tol, &mut outline);
+        data.contours.reset();
+        for p in outline.active() {
             for q in &mut p.pts {
                 *q = ctm.apply(*q);
             }
         }
-        self.paint_polys(&outline, FillRule::NonZero, paint);
+        self.paint_polys(outline.active(), FillRule::NonZero, paint);
+        outline.reset();
+        self.rec.data.outlines = outline;
     }
 
     fn set_alpha(&mut self, alpha: f64) {
@@ -1004,30 +1012,34 @@ impl Canvas for GpuCanvas<'_> {
         self.note(family * 1000 + font.weight as u64 * 2 + font.monospaced_digits as u64);
         // Glyph outlines are filled like any other shape; colour glyphs (emoji) come as pictures.
         let at = Affine::translate(origin.x, origin.y).then(self.state.ctm);
-        let (mut polys, mut bitmaps) = (Vec::new(), Vec::new());
+        let mut contours = std::mem::take(&mut self.rec.data.contours);
+        let mut bitmaps = Vec::new();
         for g in &overlay_text::shape(text, font).glyphs {
             match g {
                 PlacedGlyph::Outline { path, pen, size } => {
-                    polys.extend(flatten(path, &Affine::scale(*size, *size).then(Affine::translate(pen.x, pen.y)).then(at), TOLERANCE));
+                    let transform = Affine::scale(*size, *size).then(Affine::translate(pen.x, pen.y)).then(at);
+                    append(path, &transform, TOLERANCE, &mut contours);
                 }
                 PlacedGlyph::Bitmap { image, rect } => bitmaps.push((image.clone(), Rect::new(rect.x + origin.x, rect.y + origin.y, rect.width, rect.height))),
             }
         }
-        let mut bounds = cells::bounds(&polys);
+        let polys = contours.active();
+        let mut bounds = cells::bounds(polys);
         for (_, r) in &bitmaps {
             bounds = bounds.union(&self.device_rect(*r));
         }
         let bounds = bounds.intersect(&self.state.clip.rect);
-        if bounds.is_empty() {
-            return;
+        if !bounds.is_empty() {
+            self.shadowed(bounds, |c| {
+                let spec = PaintSpec { rec: DrawRec { color: premul(color, c.state.alpha), ..DrawRec::default() }, tex: None };
+                c.fill_blended(polys, FillRule::NonZero, spec);
+                for (img, r) in &bitmaps {
+                    c.draw_image(img, *r);
+                }
+            });
         }
-        self.shadowed(bounds, |c| {
-            let spec = PaintSpec { rec: DrawRec { color: premul(color, c.state.alpha), ..DrawRec::default() }, tex: None };
-            c.fill_blended(&polys, FillRule::NonZero, spec);
-            for (img, r) in &bitmaps {
-                c.draw_image(img, *r);
-            }
-        });
+        contours.reset();
+        self.rec.data.contours = contours;
     }
 
     /// Drawn on the GPU in a submission of its own and read back: the caller wants pixels it can keep.

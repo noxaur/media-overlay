@@ -70,6 +70,8 @@ pub struct Data {
     pub words: Vec<u32>,
     /// Working space for `cells::bin`, kept with the data so it is reused from shape to shape.
     pub scratch: Scratch,
+    pub contours: crate::flatten::Polys,
+    pub outlines: crate::flatten::Polys,
     pub polygon: crate::flatten::Poly,
 }
 
