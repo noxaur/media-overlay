@@ -37,6 +37,8 @@ pub mod scene;
 #[cfg(target_os = "linux")]
 pub mod surface;
 #[cfg(target_os = "linux")]
+mod surface_drop;
+#[cfg(target_os = "linux")]
 pub mod panels;
 #[cfg(target_os = "linux")]
 pub mod tray;

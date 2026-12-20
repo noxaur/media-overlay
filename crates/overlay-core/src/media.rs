@@ -109,6 +109,8 @@ pub trait MediaController {
         false
     }
     fn toggle_like(&self) {}
+    /// Target Spotify even when another player owns the transport controls.
+    fn play_spotify(&self, _item: crate::spotify::SpotifyDrop) {}
     /// Bring the player to the front.
     fn show_app(&self);
     /// Whether the current player is Spotify. Called every frame.

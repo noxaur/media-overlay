@@ -119,6 +119,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Media Overlay asks Spotify to play tracks and artists you drop on the record.</string>
   <key>NSAudioCaptureUsageDescription</key><string>Media Overlay listens to what your Mac is playing so the scribble around the record can move with the music. Nothing is recorded or stored.</string>
 </dict>
 </plist>

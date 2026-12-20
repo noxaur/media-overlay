@@ -32,7 +32,17 @@ fn install_style() {
     let Some(display) = gtk4::gdk::Display::default() else { return };
     let css = gtk4::CssProvider::new();
     // load_from_data works on every GTK 4; load_from_string needs 4.12.
-    css.load_from_data("window.media-overlay { background: transparent; box-shadow: none; }");
+    // GTK's drop highlight would outline the entire transparent layer around the record.
+    css.load_from_data("
+        window.media-overlay { background: transparent; box-shadow: none; }
+        window.media-overlay .spotify-drop { transition: filter 120ms ease-out; }
+        window.media-overlay .spotify-drop:drop(active) {
+            outline: none;
+            box-shadow: none;
+            border-color: transparent;
+            filter: blur(5px);
+        }
+    ");
     gtk4::style_context_add_provider_for_display(&display, &css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 

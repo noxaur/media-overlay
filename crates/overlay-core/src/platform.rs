@@ -186,6 +186,8 @@ pub enum KeyPress {
 /// Adapters reach it through an `InputRef` and must not hold a borrow while showing a menu or running
 /// anything else that spins the event loop: take the entries, drop the borrow, then show them.
 pub trait OverlayInputHandler {
+    fn accepts_spotify_drops(&self) -> bool;
+    fn drop_spotify(&mut self, item: crate::spotify::SpotifyDrop) -> bool;
     fn pointer_down(&mut self, e: PointerEvent);
     fn pointer_dragged(&mut self, e: PointerEvent);
     fn pointer_up(&mut self, e: PointerEvent);

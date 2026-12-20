@@ -17,6 +17,7 @@ dispatch2 = "0.3"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
 objc2-quartz-core = "0.3"
+objc2-core-image = { version = "0.3", default-features = false, features = ["CIFilter"] }
 objc2-core-graphics = "0.3"
 objc2-core-foundation = "0.3"
 objc2-core-audio = "0.3"

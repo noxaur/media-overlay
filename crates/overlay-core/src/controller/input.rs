@@ -9,6 +9,18 @@ use crate::{
 };
 
 impl OverlayInputHandler for OverlayController {
+    fn accepts_spotify_drops(&self) -> bool {
+        self.model.flags.is_on(FeatureFlag::SPOTIFY_DROPS)
+    }
+
+    fn drop_spotify(&mut self, item: crate::spotify::SpotifyDrop) -> bool {
+        if !self.accepts_spotify_drops() {
+            return false;
+        }
+        self.model.deck.media.play_spotify(item);
+        true
+    }
+
     fn pointer_down(&mut self, event: PointerEvent) {
         let point = event.location;
         let center = self.center();
