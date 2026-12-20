@@ -13,26 +13,46 @@ use super::util::*;
 use crate::canvas::{Canvas, Font, Image};
 use crate::paint::{BlendMode, Color, FillRule, Path};
 use crate::scene::Lru;
-use crate::scene::cover::{adjusted, cover_image, default_cover, draw_image_fill};
+use crate::scene::cover::{adjusted_owned, cover_image, default_cover, draw_image_fill};
 
 pub(super) fn tint_bytes(tint: Color) -> [u32; 3] {
     [tint.r, tint.g, tint.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32)
 }
 
-/// The print and the label share a saturation pass. Only the outer print needs
-/// another pixel buffer when the room light changes.
-fn cover_pixels(src: &Image, crop: bool, saturation: f64, tint: Color) -> Image {
-    static ADJUSTED: Lru<(u64, bool, u64), Image> = Lru::new(1);
-    static TINTED: Lru<(u64, [u32; 3]), Image> = Lru::new(1);
-    let base = ADJUSTED.get_or((src.id, crop, saturation.to_bits()), || {
-        let src = if crop { square(src) } else { src.clone() };
-        adjusted(&src, saturation, 1.0)
-    });
-    let rgb = tint_bytes(tint);
-    if rgb == [255; 3] {
-        return base;
+// The label and print share adjusted pixels. The tinted print is needed across
+// frames only while a fading deck is drawn flat, without reusable layers.
+pub(super) struct CoverCache {
+    adjusted: Lru<(u64, bool, u64), Image>,
+    tinted: Lru<(u64, [u32; 3]), Image>,
+}
+
+pub(super) static COVERS: CoverCache = CoverCache::new();
+
+impl CoverCache {
+    const fn new() -> Self {
+        Self { adjusted: Lru::new(1), tinted: Lru::new(1) }
     }
-    TINTED.get_or((base.id, rgb), || tinted(base, rgb))
+
+    pub(super) fn clear(&self) {
+        self.adjusted.clear();
+        self.tinted.clear();
+    }
+
+    pub(super) fn release_tint(&self) {
+        self.tinted.clear();
+    }
+
+    fn pixels(&self, src: &Image, crop: bool, saturation: f64, tint: Color) -> Image {
+        let base = self.adjusted.get_or((src.id, crop, saturation.to_bits()), || {
+            let src = if crop { square(src) } else { src.clone() };
+            adjusted_owned(src, saturation, 1.0)
+        });
+        let rgb = tint_bytes(tint);
+        if rgb == [255; 3] {
+            return base;
+        }
+        self.tinted.get_or((base.id, rgb), || tinted(base, rgb))
+    }
 }
 
 pub fn draw_cover_tinted(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, saturation: f64, tint: Color) {
@@ -40,7 +60,7 @@ pub fn draw_cover_tinted(c: &mut dyn Canvas, info: &TrackInfo, rect: Rect, satur
         Some(img) => (img, true),
         None => (default_cover().clone(), false),
     };
-    let img = cover_pixels(&src, fill_rect && rect.width == rect.height, saturation, tint);
+    let img = COVERS.pixels(&src, fill_rect && rect.width == rect.height, saturation, tint);
     if fill_rect {
         draw_image_fill(c, &img, rect);
     } else {
@@ -249,10 +269,47 @@ pub fn draw_dust(c: &mut dyn Canvas, r: f64) {
 #[test]
 fn tint_does_not_change_the_shared_label_or_reuse_its_gpu_id() {
     let src = Image::from_premultiplied(2, 1, vec![175, 12, 33, 225, 25, 68, 82, 90]);
-    let label = cover_pixels(&src, false, 1.05, Color::WHITE);
-    let print = cover_pixels(&src, false, 1.05, Color::rgb(0.25, 0.5, 1.));
+    let label = COVERS.pixels(&src, false, 1.05, Color::WHITE);
+    let print = COVERS.pixels(&src, false, 1.05, Color::rgb(0.25, 0.5, 1.));
     assert_ne!(label.id, print.id);
-    let original = adjusted(&src, 1.05, 1.);
+    let original = crate::scene::cover::adjusted(&src, 1.05, 1.);
     assert_eq!(label.pixels, original.pixels);
     assert_eq!(print.pixels, tinted(original, [64, 128, 255]).pixels);
+}
+
+#[test]
+fn layered_print_releases_the_fade_buffer() {
+    let cache = CoverCache::new();
+    let src = default_cover();
+    let tint = Color::rgb(0.25, 0.5, 1.);
+    let print = cache.pixels(src, false, 1.05, tint);
+    let label = cache.pixels(src, false, 1.05, Color::WHITE);
+    let buffers = [&label, &print].map(|i| Arc::downgrade(&i.pixels));
+    let retained = || buffers.iter().filter_map(|p| p.upgrade()).map(|p| p.len()).sum::<usize>();
+    assert_ne!(print.pixels, label.pixels);
+    drop((label, print));
+    assert_eq!(retained(), 2 * 512 * 512 * 4);
+    cache.release_tint();
+    assert_eq!(retained(), 512 * 512 * 4);
+    cache.clear();
+    assert_eq!(retained(), 0);
+}
+
+#[test]
+fn fade_reuses_the_print_until_the_light_or_artwork_changes() {
+    let cache = CoverCache::new();
+    let first = Image::from_premultiplied(3, 1, vec![0, 0, 0, 0, 123, 80, 57, 145, 9, 7, 5, 12]);
+    let second = Image::from_premultiplied(1, 1, vec![24, 68, 78, 89]);
+    let warm = Color::rgb(1., 0.9, 0.8);
+    let cool = Color::rgb(0.8, 0.9, 1.);
+    let print = cache.pixels(&first, true, 1.05, warm);
+    assert_eq!(print.id, cache.pixels(&first, true, 1.05, warm).id);
+    let relit = cache.pixels(&first, true, 1.05, cool);
+    assert_ne!(print.id, relit.id);
+    let expected = crate::scene::cover::adjusted(&square(&first), 1.05, 1.);
+    assert_eq!(relit.pixels, tinted(expected, tint_bytes(cool)).pixels);
+    let next = cache.pixels(&second, true, 1.05, cool);
+    assert_ne!(next.id, relit.id);
+    assert_ne!(next.pixels, relit.pixels);
+    assert_eq!(cache.pixels(&first, true, 1.05, warm).pixels, print.pixels);
 }
