@@ -31,8 +31,8 @@ impl Pace {
             Self::Steady => 30.0,
             // Leave headroom under the controller's 50 ms maximum step.
             Self::Tray => 25.0,
-            // Probe for audio, volume and global pointer changes without painting.
-            Self::Settled => 10.0,
+            // Overlap the 42.7 ms monitor windows at 48 kHz without painting.
+            Self::Settled => 30.0,
             Self::QuietTray => 5.0,
         }
     }
@@ -163,6 +163,26 @@ impl Cadence {
 mod tests {
     use super::*;
     use Duration as D;
+
+    #[test]
+    fn settled_probes_catch_a_short_tone_between_frames() {
+        struct Monitor(usize);
+        impl overlay_core::AudioSource for Monitor {
+            fn sample_rate(&self) -> f64 { 48_000. }
+            fn latest_samples(&self, dst: &mut [f32]) {
+                for (age, sample) in dst.iter_mut().rev().enumerate() {
+                    // A 20 ms tone starts 10 ms after the previous probe.
+                    let t = self.0.saturating_sub(age);
+                    *sample = if (480..1440).contains(&t) { 0.1 * (t as f32 * 0.13).sin() } else { 0.00001 };
+                }
+            }
+        }
+        let mut analyzer = overlay_core::Analyzer::new();
+        let dt = Pace::Settled.period(120.).as_secs_f64();
+        analyzer.update(&Monitor(0), dt);
+        analyzer.update(&Monitor((dt * 48_000.).round() as usize), dt);
+        assert!(analyzer.level > 0.01, "missed the tone at {dt} s");
+    }
 
     #[test]
     fn steady_playback_follows_whole_refreshes_and_fallback_clock() {
