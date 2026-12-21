@@ -230,7 +230,7 @@ impl SettingsWindow {
         });
         // The page animates (the marker, the knob): redraw it with the display, up to thirty times a second.
         let (a, last) = (Rc::downgrade(&area), Cell::new(0i64));
-        window.add_tick_callback(move |_| {
+        window.add_tick_callback(move || {
             let t = glib::monotonic_time();
             if t - last.get() >= 33_000 {
                 last.set(t);

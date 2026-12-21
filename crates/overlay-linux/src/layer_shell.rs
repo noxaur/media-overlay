@@ -36,7 +36,7 @@ pub(crate) enum Event {
     Cancel,
 }
 type Handler = Box<dyn Fn(Event)>;
-type Tick = Rc<dyn Fn(i64) -> glib::ControlFlow>;
+type Tick = Rc<dyn Fn() -> glib::ControlFlow>;
 pub(crate) type OwnedWindow = Rc<Window>;
 pub(crate) struct Window {
     c: Rc<Client>,
@@ -291,7 +291,17 @@ impl Window {
             }
         }
     }
-    pub fn add_tick_callback(&self, f: impl Fn(i64) -> glib::ControlFlow + 'static) {
+    pub fn refresh_millihz(&self) -> i32 {
+        let outputs = self.c.outputs.borrow();
+        let monitor = self.monitor.borrow();
+        outputs
+            .iter()
+            .find(|(_, m, _)| Some(&m.name) == monitor.as_ref())
+            .or(outputs.first())
+            .map_or(0, |o| o.2)
+    }
+
+    pub fn add_tick_callback(&self, f: impl Fn() -> glib::ControlFlow + 'static) {
         self.tick.replace(Some(Rc::new(f)));
         self.update(|m| self.request_frame(m))
     }
@@ -307,15 +317,7 @@ impl Window {
         }
         let cb = self.tick.borrow().clone();
         if let Some(cb) = cb {
-            let micros = {
-                let outputs = self.c.outputs.borrow();
-                outputs
-                    .iter()
-                    .find(|(_, m, _)| Some(&m.name) == self.monitor.borrow().as_ref())
-                    .or(outputs.first())
-                    .map_or(0, |o| o.2)
-            };
-            if cb(micros) == glib::ControlFlow::Break {
+            if cb() == glib::ControlFlow::Break {
                 self.tick.take();
             } else {
                 self.update(|m| self.request_frame(m))

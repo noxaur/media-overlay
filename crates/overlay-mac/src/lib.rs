@@ -6,6 +6,7 @@
 #![cfg(target_os = "macos")]
 
 mod audio;
+mod cadence;
 mod canvas_view;
 mod draw;
 mod idle;

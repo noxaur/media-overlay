@@ -78,7 +78,7 @@ pub struct OverlayController {
     pub policy: DockingPolicy,
     me: Weak<RefCell<OverlayController>>,
 
-    last_time: f64,
+    last_time: Option<f64>,
     now: f64,
 
     // The projected drag chooses the target independently of these springs.
@@ -119,7 +119,7 @@ impl OverlayController {
                 surface: surface.clone(),
                 policy,
                 me: me.clone(),
-                last_time: 0.0,
+                last_time: None,
                 now: 0.0,
                 cx: Spring::new(0.0),
                 cy: Spring::new(0.0),
@@ -315,8 +315,8 @@ impl OverlayController {
 
     pub fn frame(&mut self, time: f64) {
         self.now = time;
-        let dt = if self.last_time == 0.0 { 1.0 / 60.0 } else { (self.now - self.last_time).clamp(1.0 / 240.0, 1.0 / 20.0) };
-        self.last_time = self.now;
+        // Preserve short frames on high-refresh displays while bounding gaps after sleep.
+        let dt = self.last_time.replace(time).map_or(1.0 / 60.0, |last| (time - last).clamp(0.0, 0.05));
 
         if self.flags_dirty.replace(false) {
             self.flags_changed();

@@ -78,7 +78,7 @@ pub(crate) struct Client {
     pub imports: RefCell<Imports>,
     pub modifiers: RefCell<Vec<u64>>,
     pub windows: RefCell<Vec<Weak<Window>>>,
-    pub outputs: RefCell<Vec<(WlOutput, HyprMonitor, i64)>>,
+    pub outputs: RefCell<Vec<(WlOutput, HyprMonitor, i32)>>,
     pointer: RefCell<Option<ThemedPointer<PointerData>>>,
 }
 impl Client {
@@ -225,8 +225,7 @@ impl DispatchState {
                     h.into(),
                 );
                 mon.focused = i == 0;
-                let rate = mode.map_or(0, |m| m.refresh_rate as i64);
-                Some((o, mon, if rate > 0 { 1_000_000_000 / rate } else { 0 }))
+                Some((o, mon, mode.map_or(0, |m| m.refresh_rate)))
             })
             .collect();
         self.client.outputs.replace(outputs);

@@ -8,13 +8,12 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
-use crate::layer_shell::Window;
 use overlay_core::geom::{pt, Point};
 use overlay_core::platform::{Display, PlatformCapabilities, PreferenceStore, StatusAreaItem, StatusPanel, Token};
 use overlay_core::OutputVolume;
 use overlay_core::{AudioSource, MediaController, Platform};
 
-use crate::cadence::{Cadence, Motion, Pace};
+use crate::cadence::Cadence;
 use crate::desktop::LinuxDesktop;
 use crate::hyprland::{HyprlandIpc, ScreenSpace};
 use crate::mainloop;
@@ -47,7 +46,6 @@ pub struct LinuxPlatform {
     space: RefCell<Option<(Instant, ScreenSpace)>>,
     cursor: Cell<Option<(Instant, Point)>>,
     cursor_still: Cell<bool>,
-    previous_pointer: Cell<Option<Point>>,
     hover_aligned: Cell<bool>,
     pending_hover: Cell<Option<Point>>,
     last_seen: Cell<Option<Point>>,
@@ -59,12 +57,9 @@ pub struct LinuxPlatform {
     tray_content: RefCell<Option<Rc<dyn TrayContent>>>,
     /// Radius around the window centre that stays clickable when nothing better is known.
     disc_hit_radius: Cell<f64>,
-    timer: RefCell<Option<glib::SourceId>>,
+    timer: RefCell<Option<glib::JoinHandle<()>>>,
     tick: RefCell<Option<FrameTick>>,
     cadence: RefCell<Cadence>,
-    window: RefCell<Weak<Window>>,
-    ticking: Cell<bool>,
-    vsync: Cell<Option<Instant>>,
 
     /// What the dropdown card and the settings page show, and the windows made from them.
     card_content: RefCell<Option<ContentRef>>,
@@ -92,7 +87,6 @@ impl LinuxPlatform {
             space: RefCell::new(None),
             cursor: Cell::new(None),
             cursor_still: Cell::new(false),
-            previous_pointer: Cell::new(None),
             hover_aligned: Cell::new(false),
             pending_hover: Cell::new(None),
             last_seen: Cell::new(None),
@@ -104,10 +98,7 @@ impl LinuxPlatform {
             disc_hit_radius: Cell::new(100.0),
             timer: RefCell::new(None),
             tick: RefCell::new(None),
-            vsync: Cell::new(None),
             cadence: RefCell::default(),
-            window: RefCell::default(),
-            ticking: Cell::new(false),
             card_content: RefCell::new(None),
             card: RefCell::new(Weak::new()),
             settings_content: RefCell::new(None),
@@ -347,15 +338,6 @@ impl LinuxPlatform {
         replies
     }
 
-    fn fps_override() -> Option<f64> {
-        static FPS: OnceLock<Option<f64>> = OnceLock::new();
-        *FPS.get_or_init(|| std::env::var("MO_MAX_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 10.0))
-    }
-
-    fn max_fps() -> f64 {
-        Self::fps_override().unwrap_or(120.0)
-    }
-
     /// One frame of the core and of everything drawn from it.
     fn run_frame(&self) {
         // No borrows across a controller callback: opening a menu can spin the main loop.
@@ -385,13 +367,10 @@ impl LinuxPlatform {
         }
     }
 
-    pub(crate) fn attach_window(&self, window: &Rc<Window>) {
-        self.window.replace(Rc::downgrade(window));
-    }
-
     pub(crate) fn interact(&self) {
-        self.cadence.borrow_mut().interact(self.started.elapsed());
-        self.start_ticks();
+        if self.cadence.borrow_mut().wake() && self.tick.borrow().is_some() {
+            self.arm_timer(Duration::ZERO);
+        }
     }
 
     fn invalidate_tray(&self) {
@@ -402,75 +381,15 @@ impl LinuxPlatform {
 
     pub(crate) fn wake(&self) {
         self.invalidate_tray();
-        self.cadence.borrow_mut().wake(self.started.elapsed());
-        self.start_ticks();
+        self.interact();
     }
 
-    fn start_ticks(&self) {
-        let Some(window) = self.window.borrow().upgrade() else { return };
-        if !window.is_visible() {
-            // A hidden window never gets a compositor callback.
-            if self.tick.borrow().is_some() {
-                let wait = self.cadence.borrow().remaining(self.started.elapsed(), Self::max_fps());
-                self.arm_timer(wait);
-            }
-            return;
-        }
-        if self.ticking.replace(true) {
-            return;
-        }
-        if self.tick.borrow().is_some() {
-            self.arm_timer(self.cadence.borrow().pace.period(Self::max_fps()));
-        }
-        let me = self.me.clone();
-        window.add_tick_callback(move |micros| {
-            let Some(p) = me.upgrade() else { return glib::ControlFlow::Break };
-            p.vsync.set(Some(Instant::now()));
-            let due = p.cadence.borrow_mut().vsync(micros, p.started.elapsed(), Self::max_fps());
-            if due {
-                p.run_frame();
-            }
-            if p.cadence.borrow().pace.uses_display() {
-                glib::ControlFlow::Continue
-            } else {
-                p.ticking.set(false);
-                glib::ControlFlow::Break
-            }
-        });
-    }
-
-    /// Observe the model after stepping it. Idle probes can restart the display
-    /// clock, but don't build a scene or sample the input region while unchanged.
-    pub(crate) fn update(&self, c: &overlay_core::OverlayController, visible: bool, tracking: bool) -> Option<Pace> {
-        let m = &c.model;
-        let now = self.started.elapsed();
+    /// The visible surface supplies its current Wayland mode on every frame.
+    pub(crate) fn update(&self, c: &overlay_core::OverlayController, refresh_millihz: Option<i32>) {
         if let Some(item) = self.tray.borrow().upgrade() {
-            item.frame(now.as_secs_f64(), m);
+            item.frame(self.started.elapsed().as_secs_f64(), &c.model);
         }
-        let motion = if visible {
-            overlay_motion(m, tracking && Self::fps_override().is_none())
-        } else {
-            Motion::Idle
-        };
-        let mut cadence = self.cadence.borrow_mut();
-        let was_active = cadence.pace.uses_display();
-        // On Hyprland the CD tilts even outside its input region. Use
-        // the position already sampled by the controller, without another IPC.
-        let pointer = self.cursor.get().map(|(_, p)| p);
-        if self.previous_pointer.replace(pointer) != pointer && visible && !m.vinyl {
-            cadence.interact(now);
-        }
-        cadence.update(now, visible, motion, !visible && c.menu_idle());
-        let pace = cadence.pace;
-        drop(cadence);
-        if !was_active && pace.uses_display() {
-            self.start_ticks();
-        }
-        if was_active && !pace.uses_display() {
-            self.vsync.set(None);
-            self.arm_timer(pace.period(Self::max_fps()));
-        }
-        (visible && (was_active || pace.uses_display())).then_some(pace)
+        self.cadence.borrow_mut().update(refresh_millihz, refresh_millihz.is_none() && c.menu_idle());
     }
 
     fn after_frame(&self) {
@@ -481,64 +400,25 @@ impl LinuxPlatform {
         self.redraw_status_panel();
     }
 
-    /// One source at a time. With a live display clock this is only a watchdog.
     fn arm_timer(&self, delay: Duration) {
         if let Some(old) = self.timer.take() {
-            old.remove();
+            old.abort();
         }
         let me = self.me.clone();
-        let delay = Duration::from_millis((delay.as_secs_f64() * 1000.0).ceil() as u64);
-        let id = glib::timeout_add_local_once(delay, move || {
+        // GLib timeouts round to whole milliseconds. Keep the sub-millisecond
+        // deadline in async-io and dispatch the frame on the main context.
+        let timer = async_io::Timer::after(delay);
+        let id = mainloop::spawn(async move {
+            timer.await;
             let Some(p) = me.upgrade() else { return };
             p.timer.take();
-            let watchdog = Duration::from_millis(80);
-            if p.vsync.get().is_some_and(|t| t.elapsed() < watchdog) {
-                p.arm_timer(watchdog);
-                return;
-            }
-            let remaining = p.cadence.borrow().remaining(p.started.elapsed(), Self::max_fps());
-            if !remaining.is_zero() {
-                p.arm_timer(remaining);
-                return;
-            }
             p.run_frame();
             if p.timer.borrow().is_none() {
-                let wait = p.cadence.borrow().remaining(p.started.elapsed(), Self::max_fps());
-                p.arm_timer(wait.max(Duration::from_millis(1)));
+                let wait = p.cadence.borrow_mut().next_delay(p.started.elapsed());
+                p.arm_timer(wait);
             }
         });
         self.timer.replace(Some(id));
-    }
-}
-
-fn overlay_motion(m: &overlay_core::Model, allow_steady: bool) -> Motion {
-    // Keep the faster clock through cueing, previews, record changes and
-    // the whole dropdown transition, including its independent controls.
-    if m.day_cycle_preview
-        || m.hand_on
-        || m.dock == overlay_core::Dock::Menubar
-        || m.record.progress(m.t) < 1.0
-        || m.knob.v.abs() > 0.001
-        || m.arm_lift.v.abs() > 0.001
-    {
-        return Motion::Animating;
-    }
-    if allow_steady && m.arm_held.is_none() && m.deck.is_playing() {
-        return Motion::Steady;
-    }
-    // Monitor samples below the visualizer noise floor can continue indefinitely.
-    // Settled probes still detect new audio and let visible meters finish decaying.
-    let audio = &m.analyzer;
-    if m.playback_animating()
-        || audio.onset > 0.0001
-        || audio.bands.iter().any(|&v| v > 0.0001)
-        || audio.wave.iter().any(|v| v.abs() > 0.0001)
-        || (m.record.now.is_some() && !m.record_still())
-        || m.arm_travel.v.abs() > 0.001
-    {
-        Motion::Animating
-    } else {
-        Motion::Idle
     }
 }
 
@@ -669,7 +549,7 @@ impl Platform for LinuxPlatform {
     fn start_frame_clock(&self, tick: Box<dyn FnMut(f64)>) {
         mainloop::init();
         *self.tick.borrow_mut() = Some(tick);
-        self.arm_timer(Pace::Playback.period(Self::max_fps()));
+        self.arm_timer(Duration::ZERO);
     }
 
     fn run_after(&self, delay: f64, f: Box<dyn FnOnce()>) {
@@ -685,33 +565,6 @@ impl Platform for LinuxPlatform {
 mod tests {
     use super::*;
     use overlay_core::{FeatureFlag, FeatureFlags};
-
-    #[test]
-    fn monitor_noise_settles_but_visible_motion_restarts_the_display() {
-        let mut m = overlay_core::Model::default();
-        m.analyzer.silent = false;
-        m.analyzer.level = 0.000032;
-        m.analyzer.wave.fill(0.00001);
-        assert!(matches!(overlay_motion(&m, true), Motion::Idle));
-
-        m.analyzer.level = 0.2;
-        assert!(matches!(overlay_motion(&m, true), Motion::Animating));
-        m.analyzer.level = 0.0;
-        m.analyzer.silent = true;
-        m.analyzer.bands[12] = 0.1;
-        assert!(matches!(overlay_motion(&m, true), Motion::Animating), "let the spectrum decay");
-        m.analyzer.bands.fill(0.0);
-        assert!(matches!(overlay_motion(&m, true), Motion::Idle));
-
-        m.hand_on = true;
-        assert!(matches!(overlay_motion(&m, true), Motion::Animating));
-        m.hand_on = false;
-        m.arm_travel.v = 0.2;
-        assert!(matches!(overlay_motion(&m, true), Motion::Animating));
-        m.arm_travel.v = 0.0;
-        m.record.since = m.t;
-        assert!(matches!(overlay_motion(&m, true), Motion::Animating), "finish the transition to the new track");
-    }
 
     #[test]
     fn hover_supplies_core_coordinates_without_overwriting_drag_positions() {

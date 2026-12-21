@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use overlay_core::geom::{pt, Point, Size};
 use overlay_core::platform::{with_input, InputRef, PointerCursor, PointerEvent, ScrollEvent, SurfaceLevel};
@@ -12,7 +13,6 @@ use smithay_client_toolkit::seat::{
     pointer::{AxisScroll, PointerEventKind as Kind},
 };
 
-use crate::cadence::Pace;
 use crate::layer_shell::{self, layer_window, place, Anchor, Event, Layer, OwnedWindow};
 use crate::menu;
 use crate::platform::LinuxPlatform;
@@ -21,26 +21,8 @@ use crate::region::{self, Cell as Rect};
 /// Draws one frame of the scene into the compositor it is given. False when it couldn't (the core is mid-frame).
 pub type SceneFn = Box<dyn Fn(&mut dyn overlay_draw::Compositor) -> bool>;
 
-/// How finely the input region follows the record, and how often (every n-th frame).
+/// Input-region grid spacing in logical pixels.
 const REGION_STEP: i32 = 5;
-const REGION_EVERY: u32 = 3;
-const REGION_PLAYBACK: u32 = 15;
-
-fn region_interval(pace: Pace, tracking: bool) -> u32 {
-    match pace {
-        // At 30 fps, 15 frames would leave the moving arm stale for half a second.
-        Pace::Steady if tracking => REGION_PLAYBACK / 2,
-        Pace::Playback if tracking => REGION_PLAYBACK,
-        _ => REGION_EVERY,
-    }
-}
-
-#[test]
-fn steady_tracking_updates_the_tonearm_hit_area_within_a_quarter_second() {
-    let interval = region_interval(Pace::Steady, true);
-    assert!(Pace::Steady.period(120.) * interval <= std::time::Duration::from_millis(250));
-    assert_eq!(region_interval(Pace::Steady, false), REGION_EVERY);
-}
 
 // Changing a layer window's output remaps it and ends Wayland's implicit pointer grab.
 // Leave the grabbed window in place and draw on a click-through window until release.
@@ -83,7 +65,7 @@ struct State {
     /// The region last handed to Wayland, so an unchanged one isn't sent again.
     applied: RefCell<Option<Vec<Rect>>>,
     grid: RefCell<overlay_core::controller::RegionCache>,
-    frames: Cell<u32>,
+    last_region: Cell<Option<Instant>>,
     window: OwnedWindow,
     scene: SceneFn,
 }
@@ -112,7 +94,6 @@ impl LayerSurface {
         window.set_anchor(Anchor::TOP | Anchor::LEFT);
         window.set_default_size(size.width as i32, size.height as i32);
 
-        platform.attach_window(&window);
         let st = Rc::new(State {
             platform: Rc::downgrade(platform),
             size,
@@ -132,7 +113,7 @@ impl LayerSurface {
             popover: RefCell::new(None),
             applied: RefCell::new(None),
             grid: RefCell::default(),
-            frames: Cell::new(0),
+            last_region: Cell::new(None),
             window,
             scene,
         });
@@ -157,6 +138,15 @@ impl LayerSurface {
     /// Call it outside the controller's own frame (the hit test reads the controller).
     pub fn redraw(&self, controller: &overlay_core::OverlayController) {
         let Some(p) = self.st.platform.upgrade() else { return };
+        let refresh = self.st.visible.get().then(|| {
+            let preview = self.st.preview.borrow();
+            preview.as_ref().map_or(&self.st.window, |p| &p.window).refresh_millihz()
+        });
+        p.update(controller, refresh);
+        if refresh.is_none() {
+            return;
+        }
+        self.st.paint();
         // Disc rotation doesn't move the hit targets. A slowly tracking arm needs
         // far fewer grid samples than a drag, a cue or a docking transition.
         let m = &controller.model;
@@ -165,15 +155,11 @@ impl LayerSurface {
             && m.deck_angle.v.abs() < 0.001
             && m.stash.v.abs() < 0.001
             && m.deck_presence.v.abs() < 0.001;
-        let Some(pace) = p.update(controller, self.st.visible.get(), tracking) else { return };
-        self.st.paint();
-        let every = region_interval(pace, tracking);
-        let n = self.st.frames.get() + 1;
-        if n >= every || pace == Pace::Settled || self.st.applied.borrow().is_none() {
-            self.st.frames.set(0);
+        let slow = tracking && !m.hand_on && m.arm_held.is_none() && !self.st.dragging.get();
+        let interval = Duration::from_millis(if slow { 240 } else { 25 });
+        if self.st.last_region.get().is_none_or(|t| t.elapsed() >= interval) || self.st.applied.borrow().is_none() {
+            self.st.last_region.set(Some(Instant::now()));
             self.st.apply_region(false);
-        } else {
-            self.st.frames.set(n);
         }
     }
 }

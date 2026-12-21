@@ -155,6 +155,7 @@ fn run() {
     }
 
     let controller = start_controller(model, &platform, &surface, &slot);
+    surface.follow_screen(&platform);
 
     // For screenshots: MO_OPEN_SETTINGS=1, or =light / =dark to force the look.
     if let Ok(look) = std::env::var("MO_OPEN_SETTINGS") {
