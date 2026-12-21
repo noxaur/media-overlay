@@ -95,7 +95,7 @@ mod tests {
     }
 
     #[test]
-    fn millisecond_timer_and_render_cost_do_not_accumulate_drift() {
+    fn timer_jitter_and_render_cost_do_not_accumulate_drift() {
         for hz in [60, 120, 144, 240] {
             let mut c = Cadence::default();
             let mut now = Duration::ZERO;
@@ -105,7 +105,7 @@ mod tests {
                 assert!(!c.wake());
                 now += Duration::from_millis(2);
                 let delay = c.next_delay(now);
-                now += Duration::from_millis(delay.as_nanos().div_ceil(1_000_000) as u64);
+                now += delay + Duration::from_micros(50);
             }
             assert!(now.abs_diff(Duration::from_secs(1)) <= Duration::from_millis(1));
         }

@@ -434,6 +434,19 @@ fn run_frames(p: &FakePlatform, from: f64, n: usize) -> f64 {
 }
 
 #[test]
+fn high_refresh_frames_preserve_elapsed_model_time() {
+    let (controller, platform, _, _) = rig();
+    let mut tick = platform.tick.borrow_mut();
+    let frame = tick.as_mut().unwrap();
+    frame(1.0);
+    let start = controller.borrow().model.t;
+    for i in 1..=359 {
+        frame(1.0 + f64::from(i) / 359.0);
+    }
+    assert!((controller.borrow().model.t - start - 1.0).abs() < 1e-9);
+}
+
+#[test]
 fn controller_starts_visible_near_the_right_edge() {
     let (c, p, s, _) = rig();
     assert!(s.visible.get());

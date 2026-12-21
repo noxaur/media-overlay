@@ -146,7 +146,7 @@ fn run() {
                 if animating {
                     p.redraw_settings();
                 }
-                p.update_clock(&surface, idle == Some(true) && !animating);
+                p.set_menu_idle(idle == Some(true) && !animating);
             }
             if visible {
                 read(&slot, |c| surface.render(|comp| draw_overlay(&c.model, comp, size)));
@@ -155,6 +155,7 @@ fn run() {
     }
 
     let controller = start_controller(model, &platform, &surface, &slot);
+    surface.follow_screen(&platform);
 
     // For screenshots: MO_OPEN_SETTINGS=1, or =light / =dark to force the look.
     if let Ok(look) = std::env::var("MO_OPEN_SETTINGS") {

@@ -1,7 +1,8 @@
 //! The floating record's window: a borderless, transparent, always-on-top panel with a layer-hosting view
 //! on top that both shows the scene's CALayers and receives every mouse and key event.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, OnceCell};
+use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -14,7 +15,7 @@ use objc2_app_kit::{
     NSAppearanceCustomization,
     NSCursor, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel, NSPopUpMenuWindowLevel, NSView, NSWindowCollectionBehavior,
 };
-use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use overlay_core::geom::Point;
 use overlay_core::platform::{
     with_input, InputRef, OverlayInputHandler, OverlaySurface, PointerCursor, PointerEvent, ScrollEvent, SurfaceLevel,
@@ -23,7 +24,7 @@ use overlay_draw::Compositor;
 
 use crate::layers::LayerCompositor;
 use crate::menu::{show_menu, MenuAt};
-use crate::util::{is_dark, key_press, mtm, ns_point, point, Panel};
+use crate::util::{is_dark, key_press, mtm, ns_point, point, Panel, Target};
 
 pub struct InputIvars {
     input: RefCell<Option<InputRef>>,
@@ -177,6 +178,7 @@ impl InputView {
 /// The overlay window on macOS: a `Panel` whose content is a stack of CALayers, with the input view on top.
 pub struct MacSurface {
     panel: Retained<Panel>,
+    screen_observer: OnceCell<Retained<Target>>,
     size: NSSize,
     zoom: Cell<f64>,
     view: Retained<InputView>,
@@ -201,17 +203,48 @@ impl MacSurface {
         let layers = std::rc::Rc::new(RefCell::new(LayerCompositor::new(root)));
         // Pictures the GPU finishes between frames go straight to the layers.
         crate::draw::set_overlay(std::rc::Rc::downgrade(&layers));
-        MacSurface { panel, view, layers, size: ns, zoom: Cell::new(1.0) }
+        MacSurface { panel, view, layers, size: ns, zoom: Cell::new(1.0), screen_observer: OnceCell::new() }
     }
 
-    pub(crate) fn screen(&self) -> Option<Retained<objc2_app_kit::NSScreen>> {
-        self.panel.screen()
+    /// The old display link may stop firing when a monitor disconnects.
+    /// Let AppKit move the clock with the panel even in that case.
+    pub fn follow_screen(&self, platform: &Rc<crate::MacPlatform>) {
+        self.screen_observer.get_or_init(|| {
+            let panel = self.panel.clone();
+            let platform = Rc::downgrade(platform);
+            let sync = move || {
+                if let (Some(platform), Some(screen)) = (platform.upgrade(), panel.screen()) {
+                    platform.follow_screen(screen);
+                }
+            };
+            sync();
+            let observer = Target::new(mtm(), move |_| sync());
+            // AppKit posts window notifications on the main thread. Target's
+            // fire: takes the notification object and is retained until Drop.
+            unsafe {
+                NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                    &observer,
+                    objc2::sel!(fire:),
+                    Some(objc2_app_kit::NSWindowDidChangeScreenNotification),
+                    Some(&self.panel),
+                );
+            }
+            observer
+        });
     }
 
     /// Draws one frame of the scene into the window's layers.
     pub fn render(&self, f: impl FnOnce(&mut dyn Compositor)) {
         let scale = self.panel.backingScaleFactor();
         self.layers.borrow_mut().frame(scale, self.zoom.get(), f);
+    }
+}
+
+impl Drop for MacSurface {
+    fn drop(&mut self) {
+        if let Some(observer) = self.screen_observer.get() {
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer) };
+        }
     }
 }
 

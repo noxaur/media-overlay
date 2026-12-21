@@ -57,7 +57,7 @@ pub struct LinuxPlatform {
     tray_content: RefCell<Option<Rc<dyn TrayContent>>>,
     /// Radius around the window centre that stays clickable when nothing better is known.
     disc_hit_radius: Cell<f64>,
-    timer: RefCell<Option<glib::SourceId>>,
+    timer: RefCell<Option<glib::JoinHandle<()>>>,
     tick: RefCell<Option<FrameTick>>,
     cadence: RefCell<Cadence>,
 
@@ -402,11 +402,14 @@ impl LinuxPlatform {
 
     fn arm_timer(&self, delay: Duration) {
         if let Some(old) = self.timer.take() {
-            old.remove();
+            old.abort();
         }
         let me = self.me.clone();
-        let delay = Duration::from_millis(delay.as_nanos().div_ceil(1_000_000) as u64);
-        let id = glib::timeout_add_local_once(delay, move || {
+        // GLib timeouts round to whole milliseconds. Keep the sub-millisecond
+        // deadline in async-io and dispatch the frame on the main context.
+        let timer = async_io::Timer::after(delay);
+        let id = mainloop::spawn(async move {
+            timer.await;
             let Some(p) = me.upgrade() else { return };
             p.timer.take();
             p.run_frame();

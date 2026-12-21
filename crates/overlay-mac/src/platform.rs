@@ -97,13 +97,18 @@ impl MacPlatform {
         redraw(&self.panel);
     }
 
-    pub fn update_clock(&self, surface: &crate::MacSurface, idle: bool) {
-        if let Some(clock) = self.clock.borrow_mut().as_mut() {
-            if let Some(screen) = surface.screen().filter(|s| *s != clock.screen) {
-                clock.link.invalidate();
-                clock.link = FrameClock::display_link(&screen, &clock.target);
-                clock.screen = screen;
-            }
+    pub(crate) fn follow_screen(&self, screen: Retained<NSScreen>) {
+        let mut clock = self.clock.borrow_mut();
+        let Some(clock) = clock.as_mut() else { return };
+        if screen != clock.screen {
+            clock.link.invalidate();
+            clock.link = FrameClock::display_link(&screen, &clock.target);
+            clock.screen = screen;
+        }
+    }
+
+    pub fn set_menu_idle(&self, idle: bool) {
+        if let Some(clock) = self.clock.borrow().as_ref() {
             crate::idle::set_idle(&clock.link, idle);
         }
     }
@@ -296,7 +301,7 @@ impl FrameClock {
         let target = Target::new(mtm, move |link| {
             // A frame can fire inside a nested run loop (menu tracking) while another is mid-way; skip that one.
             if let (Ok(mut tick), Some(link)) = (tick.try_borrow_mut(), link.and_then(|l| l.downcast_ref::<CADisplayLink>())) {
-                if !cadence.due(link.duration()) {
+                if !cadence.due(link.timestamp(), link.targetTimestamp()) {
                     return;
                 }
                 crate::draw::with_frame(|| {
