@@ -97,8 +97,13 @@ impl MacPlatform {
         redraw(&self.panel);
     }
 
-    pub fn set_menu_idle(&self, idle: bool) {
-        if let Some(clock) = self.clock.borrow().as_ref() {
+    pub fn update_clock(&self, surface: &crate::MacSurface, idle: bool) {
+        if let Some(clock) = self.clock.borrow_mut().as_mut() {
+            if let Some(screen) = surface.screen().filter(|s| *s != clock.screen) {
+                clock.link.invalidate();
+                clock.link = FrameClock::display_link(&screen, &clock.target);
+                clock.screen = screen;
+            }
             crate::idle::set_idle(&clock.link, idle);
         }
     }
@@ -279,16 +284,21 @@ impl Drop for ClickMonitor {
 /// Common modes keep it running during menu tracking.
 struct FrameClock {
     link: Retained<CADisplayLink>,
-    _target: Retained<Target>,
+    target: Retained<Target>,
+    screen: Retained<NSScreen>,
 }
 
 impl FrameClock {
     fn new(tick: Box<dyn FnMut(f64)>, after: Rc<RefCell<Option<AfterFrame>>>) -> FrameClock {
         let mtm = mtm();
         let tick = RefCell::new(tick);
+        let cadence = crate::cadence::Cadence::default();
         let target = Target::new(mtm, move |link| {
             // A frame can fire inside a nested run loop (menu tracking) while another is mid-way; skip that one.
             if let (Ok(mut tick), Some(link)) = (tick.try_borrow_mut(), link.and_then(|l| l.downcast_ref::<CADisplayLink>())) {
+                if !cadence.due(link.duration()) {
+                    return;
+                }
                 crate::draw::with_frame(|| {
                     tick(link.timestamp());
                     if let Ok(after) = after.try_borrow() {
@@ -300,10 +310,15 @@ impl FrameClock {
             }
         });
         let screen = NSScreen::mainScreen(mtm).or_else(|| NSScreen::screens(mtm).iter().next()).expect("no screen");
-        let link = unsafe { screen.displayLinkWithTarget_selector(&target, sel!(fire:)) };
+        let link = Self::display_link(&screen, &target);
+        FrameClock { link, target, screen }
+    }
+
+    fn display_link(screen: &NSScreen, target: &Target) -> Retained<CADisplayLink> {
+        let link = unsafe { screen.displayLinkWithTarget_selector(target, sel!(fire:)) };
         unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
         crate::idle::register(&link);
-        FrameClock { link, _target: target }
+        link
     }
 }
 

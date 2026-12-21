@@ -204,6 +204,10 @@ impl MacSurface {
         MacSurface { panel, view, layers, size: ns, zoom: Cell::new(1.0) }
     }
 
+    pub(crate) fn screen(&self) -> Option<Retained<objc2_app_kit::NSScreen>> {
+        self.panel.screen()
+    }
+
     /// Draws one frame of the scene into the window's layers.
     pub fn render(&self, f: impl FnOnce(&mut dyn Compositor)) {
         let scale = self.panel.backingScaleFactor();

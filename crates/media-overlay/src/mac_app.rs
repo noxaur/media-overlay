@@ -146,7 +146,7 @@ fn run() {
                 if animating {
                     p.redraw_settings();
                 }
-                p.set_menu_idle(idle == Some(true) && !animating);
+                p.update_clock(&surface, idle == Some(true) && !animating);
             }
             if visible {
                 read(&slot, |c| surface.render(|comp| draw_overlay(&c.model, comp, size)));

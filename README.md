@@ -26,6 +26,8 @@ The overlay does not perform well and I do not recommend that you install it. It
 - Toggle the current song in Spotify’s Liked Songs with **Settings → Desktop → Spotify heart**. This optional vinyl key uses Accessibility access on macOS. Linux supports Spotify windows on X11 and XWayland, plus native Wayland windows on Hyprland.
 - Resize the player or tuck it into the edge of your screen.
 
+While visible, the overlay targets one frame per second below its monitor’s refresh rate, even when playback is paused. For example, a 144 Hz display targets 143 FPS.
+
 ## Linux
 
 The overlay uses native Wayland through Smithay Client Toolkit. It needs a compositor with layer-shell and viewporter support, such as Hyprland or Sway, and a Vulkan driver. On unsupported desktops it falls back to terminal mode.
